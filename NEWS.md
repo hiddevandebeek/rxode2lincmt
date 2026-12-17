@@ -2,6 +2,13 @@
 
 ## Performance
 
+- The second-order (Hessian) row of an ordinary step is evaluated in closed
+  form on the theta-keyed window (its constants and their first and second
+  parameter derivatives, filled once per window) instead of a nested
+  forward-mode pass of the whole kernel per direction pair.  Confluence bands,
+  steady-state rows and `ka == k10` keep the nested path.  Results agree to
+  round-off (relative 1e-13).
+
 - The second-order (Hessian) and eta-space nested passes build the carried
   amounts in closed form.  Each pass differentiates along one inner and one
   outer direction, so the carry `A + J d + 1/2 d' H d` reduces to

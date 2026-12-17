@@ -1417,11 +1417,9 @@ static void linCmtJetSeed(const linCmtWin &w, int oral0, int k, int l, double dt
   } else {
     for (int i = 0; i < n; i++) {
       S.L[i] = linCmtJ(w.L[i], w.dL[k][i], w.dL[l][i], w.d2L[k][l][i]);
-      for (int c = 0; c < n; c++) {
-        for (int r = 0; r < n; r++) {
-          S.C[c][r][i] = linCmtJ(w.C[c][r][i], w.dC[k][c][r][i],
-                                 w.dC[l][c][r][i], w.d2C[k][l][c][r][i]);
-        }
+      for (int r = 0; r < n; r++) {
+        S.C[0][r][i] = linCmtJ(w.C[0][r][i], w.dC[k][0][r][i], w.dC[l][0][r][i],
+                               w.d2C[k][l][0][r][i]);
       }
     }
   }
@@ -1440,21 +1438,6 @@ static inline linCmtJet2 linCmtJetSpec(const linCmtJetSet &S, int c, int r,
 // Ea_i = (E_i - expa)/(ka - L_i)
 static inline void linCmtJetEa(const linCmtJetSet &S, linCmtJet2 *Ea) {
   for (int i = 0; i < S.n; i++) Ea[i] = (S.E[i] - S.expa)/(S.ka - S.L[i]);
-}
-
-// The interval's transition matrix on jets.
-static void linCmtJetPhi(const linCmtJetSet &S, int oral0,
-                         linCmtJet2 (*phi)[RX_LINWIN_MAXM]) {
-  const int n = S.n;
-  for (int r = 0; r < n; r++) {
-    for (int c = 0; c < n; c++) phi[oral0 + r][oral0 + c] = linCmtJetSpec(S, c, r, S.E);
-  }
-  if (oral0) {
-    linCmtJet2 Ea[3];
-    linCmtJetEa(S, Ea);
-    for (int r = 0; r < n; r++) phi[oral0 + r][0] = S.ka*linCmtJetSpec(S, 0, r, Ea);
-    phi[0][0] = S.expa;
-  }
 }
 
 // The rate terms of the step (depot transfer and infusion) on jets.
@@ -1567,52 +1550,176 @@ static bool linCmtHessClosedForm(const stan::math::linCmtStan &lc, const linCmtW
            stan::math::linCmtStan::linCmtRateBand(L, ncmt, oral0 != 0, w.ka, true, lc.dt_));
 }
 
-// One pair: the amounts after the step as jets, seeded with the carried
-// amounts' first and symmetrised second derivatives.
-static void linCmtHessPairRet(const linCmtJetSet &S, int oral0, int m,
-                              const linCmtJet2 *yp, double rDepot, double R, bool affine,
-                              linCmtJet2 *ret) {
-  linCmtJet2 phi[RX_LINWIN_MAXM][RX_LINWIN_MAXM], bv[RX_LINWIN_MAXM];
-  for (int r = 0; r < m; r++) {
-    bv[r] = linCmtJ(0.0);
-    for (int c = 0; c < m; c++) phi[r][c] = linCmtJ(0.0);
+// Everything of one row that does not depend on the direction pair: the
+// transition matrix, the rate terms and the amounts' first derivatives
+// (the first-order assembly), the spectral matrices and their contraction
+// with the carried amounts.
+typedef struct {
+  int n, oral0, m, q, idx[RX_LINWIN_MAXP];
+  double rDepot, R, dt;
+  bool affine;
+  double y0[RX_LINWIN_MAXM], fx[RX_LINWIN_MAXM], Jr[RX_LINWIN_MAXP][RX_LINWIN_MAXM];
+  double phi[RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+  double dphi[RX_LINWIN_MAXP][RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+  double bv[RX_LINWIN_MAXM], dbv[RX_LINWIN_MAXP][RX_LINWIN_MAXM];
+  double Cl[3][3][3], dCl[RX_LINWIN_MAXP][3][3][3];
+  double U[3][3], U1[RX_LINWIN_MAXP][3][3];
+  linCmtRowExp e;
+} linCmtHessRec;
+
+// Whether the step has rate terms (the first-order row's rule).
+static bool linCmtHessAffine(int ncmt, double rDepot, double R) {
+  return (rDepot != 0.0) || (ncmt == 1 ? (fabs(R) > sqrt(DBL_EPSILON)) : (R > 0.0));
+}
+
+// The spectral matrices C_c[r][i] (1 for one compartment) and their first
+// derivatives in the requested directions.
+static void linCmtHessSpectral(const linCmtWin &w, linCmtHessRec &h) {
+  const int n = h.n;
+  for (int c = 0; c < n; c++) {
+    for (int r = 0; r < n; r++) {
+      for (int i = 0; i < n; i++) {
+        h.Cl[c][r][i] = (n == 1) ? 1.0 : w.C[c][r][i];
+        for (int s = 0; s < h.q; s++) {
+          h.dCl[h.idx[s]][c][r][i] = (n == 1) ? 0.0 : w.dC[h.idx[s]][c][r][i];
+        }
+      }
+    }
   }
-  linCmtJetPhi(S, oral0, phi);
-  if (affine) linCmtJetAffine(S, oral0, rDepot, R, bv);
-  for (int r = 0; r < m; r++) {
-    linCmtJet2 v = bv[r];
-    for (int c = 0; c < m; c++) v = v + phi[r][c]*yp[c];
-    ret[r] = v;
+  for (int r = 0; r < n; r++) {
+    for (int i = 0; i < n; i++) {
+      h.U[r][i] = 0.0;
+      for (int s = 0; s < h.q; s++) h.U1[h.idx[s]][r][i] = 0.0;
+      for (int c = 0; c < n; c++) {
+        h.U[r][i] += h.Cl[c][r][i]*h.y0[h.oral0 + c];
+        for (int s = 0; s < h.q; s++) {
+          const int j = h.idx[s];
+          h.U1[j][r][i] += h.dCl[j][c][r][i]*h.y0[h.oral0 + c];
+        }
+      }
+    }
   }
 }
 
-// The carried amounts of one pair: A, the Jacobian columns k and l and the
-// symmetrised carried Hessian entry.
-static void linCmtHessSeedYp(const stan::math::linCmtStan &lc,
-                             const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
-                             const double *Hlast, bool quadCarry, int k, int l,
-                             linCmtJet2 *yp) {
-  const int m = lc.ncmt_ + lc.oral0_, n = 2*lc.ncmt_ + lc.oral0_;
-  for (int i = 0; i < m; i++) {
-    double c = 0.0;
-    if (quadCarry && Hlast != NULL) {
-      const double *Hi = Hlast + (size_t)i*n*n;
-      c = 0.5*(Hi[k + l*n] + Hi[l + k*n]);
+// The amounts' value and first derivatives from the assembled matrices.
+static void linCmtHessFirst(const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                            linCmtHessRec &h) {
+  for (int r = 0; r < h.m; r++) {
+    double v = h.affine ? h.bv[r] : 0.0;
+    for (int c = 0; c < h.m; c++) v += h.phi[r][c]*h.y0[c];
+    h.fx[r] = v;
+    for (int s = 0; s < h.q; s++) {
+      const int j = h.idx[s];
+      double d = h.affine ? h.dbv[j][r] : 0.0;
+      for (int c = 0; c < h.m; c++) d += h.phi[r][c]*J(c, j) + h.dphi[j][r][c]*h.y0[c];
+      h.Jr[j][r] = d;
     }
-    yp[i] = linCmtJ(lc.A_[i], J(i, k), J(i, l), c);
+  }
+}
+
+static void linCmtHessRowFill(stan::math::linCmtStan &lc, linCmtWin &w,
+                              const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                              const int *idx, int q, linCmtHessRec &h) {
+  h.n = lc.ncmt_; h.oral0 = lc.oral0_; h.m = h.n + h.oral0; h.q = q; h.dt = lc.dt_;
+  for (int s = 0; s < q; s++) h.idx[s] = idx[s];
+  for (int c = 0; c < h.m; c++) h.y0[c] = lc.A_[c];
+  h.rDepot = h.oral0 ? lc.rate_[0] : 0.0;
+  h.R = lc.rate_[h.oral0] + h.rDepot;
+  h.affine = linCmtHessAffine(h.n, h.rDepot, h.R);
+  h.e.have = 0;
+  h.e.expa = 0.0;
+  linCmtPhiAssemble(w, h.e, h.n, h.oral0, h.m, h.n, -1, idx, q, h.dt, h.phi, h.dphi);
+  if (h.affine) {
+    linCmtPhiAffine(w, h.e, h.n, h.oral0, h.m, h.n, -1, idx, q, h.dt, lc.rate_, h.rDepot,
+                    h.R, h.bv, h.dbv);
+  }
+  linCmtHessSpectral(w, h);
+  linCmtHessFirst(J, h);
+}
+
+// d2/dk dl of exp(-L_i dt) from the row's exponential.
+static inline double linCmtHessE2(const linCmtWin &w, const linCmtHessRec &h, int k, int l, int i) {
+  const double dLk = (h.n == 1) ? w.dk10[k] : w.dL[k][i];
+  const double dLl = (h.n == 1) ? w.dk10[l] : w.dL[l][i];
+  const double d2L = (h.n == 1) ? w.d2k10[k][l] : w.d2L[k][l][i];
+  return h.e.E[i]*((h.dt*dLk)*(h.dt*dLl) - h.dt*d2L);
+}
+
+// The disposition block's second derivative acting on the carried amounts:
+// sum_i of E_i U2 + E_l U1_k + E_k U1_l + E_kl U over the spectral
+// decomposition (U = C y, U1_k = dC_k y, U2 = d2C_kl y).
+static void linCmtHessDisp(const linCmtWin &w, const linCmtHessRec &h, int k, int l,
+                           double *z) {
+  const int n = h.n;
+  for (int r = 0; r < n; r++) {
+    double v = 0.0;
+    for (int i = 0; i < n; i++) {
+      double u2 = 0.0;
+      if (n > 1) {
+        for (int c = 0; c < n; c++) u2 += w.d2C[k][l][c][r][i]*h.y0[h.oral0 + c];
+      }
+      v += h.e.E[i]*u2 + h.e.dE[l][i]*h.U1[k][r][i] + h.e.dE[k][i]*h.U1[l][r][i] +
+        linCmtHessE2(w, h, k, l, i)*h.U[r][i];
+    }
+    z[h.oral0 + r] = v;
+  }
+}
+
+// The depot column and the rate terms on jets (they only involve C_1 and the
+// depot's exponential).
+static void linCmtHessDepotRate(const linCmtWin &w, const linCmtHessRec &h, int k, int l,
+                                double *z) {
+  linCmtJetSet S;
+  linCmtJet2 bv[RX_LINWIN_MAXM];
+  linCmtJetSeed(w, h.oral0, k, l, h.dt, S);
+  if (h.oral0) {
+    linCmtJet2 Ea[3];
+    linCmtJetEa(S, Ea);
+    z[0] = h.y0[0]*S.expa.ab;
+    for (int r = 0; r < h.n; r++) z[1 + r] += h.y0[0]*(S.ka*linCmtJetSpec(S, 0, r, Ea)).ab;
+  }
+  if (!h.affine) return;
+  for (int r = 0; r < h.m; r++) bv[r] = linCmtJ(0.0);
+  linCmtJetAffine(S, h.oral0, h.rDepot, h.R, bv);
+  for (int r = 0; r < h.m; r++) z[r] += bv[r].ab;
+}
+
+// One pair's second derivatives of the amounts: second-order transition
+// terms on the carried amounts, first-order ones on their Jacobian columns
+// and the transition matrix on their carried Hessian entry.
+static void linCmtHessPair(const linCmtWin &w, const linCmtHessRec &h,
+                           const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                           const double *Hsym, int k, int l, double *z) {
+  for (int r = 0; r < h.m; r++) z[r] = 0.0;
+  linCmtHessDisp(w, h, k, l, z);
+  linCmtHessDepotRate(w, h, k, l, z);
+  for (int r = 0; r < h.m; r++) {
+    for (int c = 0; c < h.m; c++) {
+      z[r] += h.dphi[k][r][c]*J(c, l) + h.dphi[l][r][c]*J(c, k) + h.phi[r][c]*Hsym[c];
+    }
+  }
+}
+
+// The carried amounts' Hessian entry (symmetrised) of one pair.
+static void linCmtHessCarry(int m, int n, const double *Hlast, bool quadCarry, int k, int l,
+                            double *Hsym) {
+  for (int i = 0; i < m; i++) {
+    const double *Hi = (quadCarry && Hlast != NULL) ? Hlast + (size_t)i*n*n : NULL;
+    Hsym[i] = Hi == NULL ? 0.0 : 0.5*(Hi[k + l*n] + Hi[l + k*n]);
   }
 }
 
 // One pair's results into the outputs; a == 0 / b == 0 mark the first pair
 // of a row (fx) and of a column (the Jacobian), as linCmtFwdHess writes them.
-static void linCmtHessStorePair(const linCmtJet2 *ret, int m, int n, int k, int l, int a,
-                                int b, Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
+static void linCmtHessStorePair(const linCmtHessRec &h, const double *z, int n, int k, int l,
+                                int a, int b,
+                                Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                 Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &Jout,
                                 double *Hout) {
-  for (int c = 0; c < m; c++) {
-    Hout[(size_t)c*n*n + k + l*n] = Hout[(size_t)c*n*n + l + k*n] = ret[c].ab;
-    if (a == 0) Jout(c, l) = ret[c].b;
-    if (a == 0 && b == 0) fx(c) = ret[c].v;
+  for (int c = 0; c < h.m; c++) {
+    Hout[(size_t)c*n*n + k + l*n] = Hout[(size_t)c*n*n + l + k*n] = z[c];
+    if (a == 0) Jout(c, l) = h.Jr[l][c];
+    if (a == 0 && b == 0) fx(c) = h.fx[c];
   }
 }
 
@@ -1626,9 +1733,12 @@ static void linCmtHessZero(int m, int n, Eigen::Matrix<double, Eigen::Dynamic, 1
   if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
 }
 
-// Whether the step has rate terms (the first-order row's rule).
-static bool linCmtHessAffine(int ncmt, double rDepot, double R) {
-  return (rDepot != 0.0) || (ncmt == 1 ? (fabs(R) > sqrt(DBL_EPSILON)) : (R > 0.0));
+// The central concentration's Hessian entry of one pair.
+static double linCmtHessConc(const linCmtHessRec &h, const stan::math::linCmtStan &lc,
+                             const double *theta, const double *z, int k, int l) {
+  const int o = h.oral0;
+  const linCmtJet2 ret = linCmtJ(h.fx[o], h.Jr[k][o], h.Jr[l][o], z[o]);
+  return (ret/linCmtJetVc(lc.ncmt_, lc.trans_, theta, k, l)).ab;
 }
 
 static bool linCmtHessAnalyticRow(stan::math::linCmtStan &lc, linCmtWin &w,
@@ -1637,7 +1747,7 @@ static bool linCmtHessAnalyticRow(stan::math::linCmtStan &lc, linCmtWin &w,
                                   Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                   Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &Jout,
                                   double *Hout, double *HcOut) {
-  const int ncmt = lc.ncmt_, oral0 = lc.oral0_, m = ncmt + oral0, n = 2*ncmt + oral0;
+  const int ncmt = lc.ncmt_, m = ncmt + lc.oral0_, n = 2*ncmt + lc.oral0_;
   int idx[7];
   const int q = lc.hessIndices(idx);
   if (!linCmtHessAnalytic || q == 0 || lc.type_ != linCmtNormal ||
@@ -1650,22 +1760,18 @@ static bool linCmtHessAnalyticRow(stan::math::linCmtStan &lc, linCmtWin &w,
   if (w.d2Nd != nd) linCmtWinFill2(w, nd, idx, q);
   Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
   lc.restoreJacTo(lc.A_, J);
-  const double rDepot = oral0 ? lc.rate_[0] : 0.0;
-  const double R = lc.rate_[oral0] + rDepot;
-  const bool affine = linCmtHessAffine(ncmt, rDepot, R);
+  linCmtHessRec h;
+  linCmtHessRowFill(lc, w, J, idx, q, h);
   linCmtHessZero(m, n, fx, Jout, Hout, HcOut);
-  linCmtJetSet S;
-  linCmtJet2 yp[RX_LINWIN_MAXM], ret[RX_LINWIN_MAXM];
+  double z[RX_LINWIN_MAXM], Hsym[RX_LINWIN_MAXM];
   for (int a = 0; a < q; a++) {
     for (int b = a; b < q; b++) {
       const int k = idx[a], l = idx[b];
-      linCmtHessSeedYp(lc, J, Hlast, quadCarry, k, l, yp);
-      linCmtJetSeed(w, oral0, k, l, lc.dt_, S);
-      linCmtHessPairRet(S, oral0, m, yp, rDepot, R, affine, ret);
-      linCmtHessStorePair(ret, m, n, k, l, a, b, fx, Jout, Hout);
+      linCmtHessCarry(m, n, Hlast, quadCarry, k, l, Hsym);
+      linCmtHessPair(w, h, J, Hsym, k, l, z);
+      linCmtHessStorePair(h, z, n, k, l, a, b, fx, Jout, Hout);
       if (HcOut != NULL) {
-        const linCmtJet2 cp = ret[oral0]/linCmtJetVc(ncmt, lc.trans_, theta0.data(), k, l);
-        HcOut[k + l*n] = HcOut[l + k*n] = cp.ab;
+        HcOut[k + l*n] = HcOut[l + k*n] = linCmtHessConc(h, lc, theta0.data(), z, k, l);
       }
     }
   }

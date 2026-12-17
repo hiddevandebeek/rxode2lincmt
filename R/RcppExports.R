@@ -171,14 +171,16 @@ linCmtModelDouble <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, rateNV, n
 #'   column-major `n x n` block per amount (`m` amounts, `n` parameters)
 #' @param quadCarry logical; use the quadratic carry-forward of the starting
 #'   amounts.  `FALSE` uses the linear carry of the first-order path.
+#' @param analytic logical; take the closed-form second-order row on the
+#'   window where it applies.  `FALSE` always uses nested forward-mode AD.
 #' @return list with `val` (central concentration), `Jg` (its gradient),
 #'   `Hc` (its `n x n` Hessian), `fx` (amounts after the step), `J`
 #'   (`m x n` Jacobian), `H` (`n x n x m` array of amount Hessians) and
 #'   `Alast` (carried state for the next call)
 #' @keywords internal
 #' @export
-linCmtModelHess <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rateNV, ncmt, oral0, trans, type = 0L, tau = 0.0, tinf = 0.0, amt = 0.0, bolusCmt = 0L, ndiff = 0L, quadCarry = TRUE) {
-    .Call(`_rxode2lincmt_linCmtModelHess`, dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rateNV, ncmt, oral0, trans, type, tau, tinf, amt, bolusCmt, ndiff, quadCarry)
+linCmtModelHess <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rateNV, ncmt, oral0, trans, type = 0L, tau = 0.0, tinf = 0.0, amt = 0.0, bolusCmt = 0L, ndiff = 0L, quadCarry = TRUE, analytic = TRUE) {
+    .Call(`_rxode2lincmt_linCmtModelHess`, dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rateNV, ncmt, oral0, trans, type, tau, tinf, amt, bolusCmt, ndiff, quadCarry, analytic)
 }
 
 #' Value-path constant cache against the uncached kernel (test hook)

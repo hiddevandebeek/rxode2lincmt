@@ -122,8 +122,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // linCmtModelHess
-List linCmtModelHess(double dt, double p1, double v1, double p2, double p3, double p4, double p5, double ka, NumericVector alastNV, NumericVector alastH, NumericVector rateNV, const int ncmt, const int oral0, const int trans, int type, double tau, double tinf, double amt, int bolusCmt, int ndiff, bool quadCarry);
-RcppExport SEXP _rxode2lincmt_linCmtModelHess(SEXP dtSEXP, SEXP p1SEXP, SEXP v1SEXP, SEXP p2SEXP, SEXP p3SEXP, SEXP p4SEXP, SEXP p5SEXP, SEXP kaSEXP, SEXP alastNVSEXP, SEXP alastHSEXP, SEXP rateNVSEXP, SEXP ncmtSEXP, SEXP oral0SEXP, SEXP transSEXP, SEXP typeSEXP, SEXP tauSEXP, SEXP tinfSEXP, SEXP amtSEXP, SEXP bolusCmtSEXP, SEXP ndiffSEXP, SEXP quadCarrySEXP) {
+List linCmtModelHess(double dt, double p1, double v1, double p2, double p3, double p4, double p5, double ka, NumericVector alastNV, NumericVector alastH, NumericVector rateNV, const int ncmt, const int oral0, const int trans, int type, double tau, double tinf, double amt, int bolusCmt, int ndiff, bool quadCarry, bool analytic);
+RcppExport SEXP _rxode2lincmt_linCmtModelHess(SEXP dtSEXP, SEXP p1SEXP, SEXP v1SEXP, SEXP p2SEXP, SEXP p3SEXP, SEXP p4SEXP, SEXP p5SEXP, SEXP kaSEXP, SEXP alastNVSEXP, SEXP alastHSEXP, SEXP rateNVSEXP, SEXP ncmtSEXP, SEXP oral0SEXP, SEXP transSEXP, SEXP typeSEXP, SEXP tauSEXP, SEXP tinfSEXP, SEXP amtSEXP, SEXP bolusCmtSEXP, SEXP ndiffSEXP, SEXP quadCarrySEXP, SEXP analyticSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -148,7 +148,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type bolusCmt(bolusCmtSEXP);
     Rcpp::traits::input_parameter< int >::type ndiff(ndiffSEXP);
     Rcpp::traits::input_parameter< bool >::type quadCarry(quadCarrySEXP);
-    rcpp_result_gen = Rcpp::wrap(linCmtModelHess(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rateNV, ncmt, oral0, trans, type, tau, tinf, amt, bolusCmt, ndiff, quadCarry));
+    Rcpp::traits::input_parameter< bool >::type analytic(analyticSEXP);
+    rcpp_result_gen = Rcpp::wrap(linCmtModelHess(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rateNV, ncmt, oral0, trans, type, tau, tinf, amt, bolusCmt, ndiff, quadCarry, analytic));
     return rcpp_result_gen;
 END_RCPP
 }

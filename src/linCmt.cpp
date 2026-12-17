@@ -238,6 +238,9 @@ extern "C" void ensureLinCmtA(int nCores) {
 #define RX_LINWIN_SLOTS (RX_LINWIN_DELTAS + 1)
 
 typedef stan::math::fvar<double> linCmtFv;
+typedef stan::math::fvar<linCmtFv> linCmtFvv;
+// Second-order rows: closed form on the window (set from the test hook only)
+static int linCmtHessAnalytic = 1;
 
 // The theta-only constants of the closed form (the elimination constant, or
 // the eigen-decomposition L/C of the 2/3-cmt system, plus ka) and their
@@ -328,6 +331,13 @@ typedef struct {
   int phiANd;
   double phi[RX_LINWIN_SLOTS][RX_LINWIN_MAXM][RX_LINWIN_MAXM];
   double dPhi[RX_LINWIN_SLOTS][RX_LINWIN_MAXP][RX_LINWIN_MAXM][RX_LINWIN_MAXM];
+  // Second parameter derivatives of the constants above, filled once per
+  // window by the first second-order row (linCmtHessAnalyticRow) for the
+  // direction pairs of the mask d2Nd (-1: not filled).
+  int d2Nd;
+  double d2k10[RX_LINWIN_MAXP][RX_LINWIN_MAXP];
+  double d2L[RX_LINWIN_MAXP][RX_LINWIN_MAXP][3];
+  double d2C[RX_LINWIN_MAXP][RX_LINWIN_MAXP][3][3][3];
 } linCmtWin;
 
 // Global linear compartment B model object
@@ -757,6 +767,7 @@ static void linCmtWinFill(stan::math::linCmtStan &lc, linCmtWin &w,
   w.phiLastIdx = -1;
   for (int s = 0; s < RX_LINWIN_SLOTS; s++) w.phiBuilt[s] = w.phiABuilt[s] = 0;
   w.phiANd = -1;
+  w.d2Nd = -1;
   {
     const char *e = getenv("RX_LINCMT_DELTA_MEMO");
     w.deltaMemoOn = !(e != NULL && e[0] == 'o' && e[1] == 'f' && e[2] == 'f');
@@ -1347,6 +1358,283 @@ static bool linCmtPhiAnalyticRow(linB_t &lcb, linCmtWin &w, int ncmt, int oral0,
   return true;
 }
 
+// ---- Second-order row on the window (rxode2lincmt#17) ----------------------
+//
+// One step's second parameter derivatives of the amounts after the step, from
+// the window's constants and their first and second derivatives, instead of
+// nested fvar<fvar> passes through the whole kernel (which repeat the
+// macros2micros and eigen-decomposition work for every direction pair).  A
+// pair's quantities are carried as a jet (value, d/dk, d/dl, d2/dk dl) through
+// the same closed form as the first-order assembly above.
+
+typedef struct { double v, a, b, ab; } linCmtJet2;
+
+static inline linCmtJet2 linCmtJ(double v, double a = 0.0, double b = 0.0,
+                                 double ab = 0.0) {
+  linCmtJet2 r = {v, a, b, ab};
+  return r;
+}
+static inline linCmtJet2 operator+(const linCmtJet2 &x, const linCmtJet2 &y) {
+  return linCmtJ(x.v + y.v, x.a + y.a, x.b + y.b, x.ab + y.ab);
+}
+static inline linCmtJet2 operator-(const linCmtJet2 &x, const linCmtJet2 &y) {
+  return linCmtJ(x.v - y.v, x.a - y.a, x.b - y.b, x.ab - y.ab);
+}
+static inline linCmtJet2 operator*(const linCmtJet2 &x, const linCmtJet2 &y) {
+  return linCmtJ(x.v*y.v, x.a*y.v + x.v*y.a, x.b*y.v + x.v*y.b,
+                 x.ab*y.v + x.a*y.b + x.b*y.a + x.v*y.ab);
+}
+static inline linCmtJet2 operator*(double s, const linCmtJet2 &x) {
+  return linCmtJ(s*x.v, s*x.a, s*x.b, s*x.ab);
+}
+static inline linCmtJet2 operator/(const linCmtJet2 &x, const linCmtJet2 &y) {
+  const double q = x.v/y.v, qa = (x.a - q*y.a)/y.v, qb = (x.b - q*y.b)/y.v;
+  return linCmtJ(q, qa, qb, (x.ab - qa*y.b - qb*y.a - q*y.ab)/y.v);
+}
+// exp(-L*dt)
+static inline linCmtJet2 linCmtJetExpNeg(const linCmtJet2 &L, double dt) {
+  const double E = exp((-L.v)*dt), ua = (-L.a)*dt, ub = (-L.b)*dt;
+  return linCmtJ(E, E*ua, E*ub, E*((-L.ab)*dt + ua*ub));
+}
+
+// One direction pair's constants and exponentials as jets.  One compartment
+// is the n = 1 case of the spectral form (L = k10, C = 1).
+typedef struct {
+  int n;
+  linCmtJet2 L[3], C[3][3][3], E[3], ka, expa;
+} linCmtJetSet;
+
+static void linCmtJetSeed(const linCmtWin &w, int oral0, int k, int l, double dt,
+                          linCmtJetSet &S) {
+  const int n = w.ncmt;
+  S.n = n;
+  S.ka = linCmtJ(w.ka, w.dka[k], w.dka[l], 0.0);
+  if (n == 1) {
+    S.L[0] = linCmtJ(w.k10, w.dk10[k], w.dk10[l], w.d2k10[k][l]);
+    S.C[0][0][0] = linCmtJ(1.0);
+  } else {
+    for (int i = 0; i < n; i++) {
+      S.L[i] = linCmtJ(w.L[i], w.dL[k][i], w.dL[l][i], w.d2L[k][l][i]);
+      for (int c = 0; c < n; c++) {
+        for (int r = 0; r < n; r++) {
+          S.C[c][r][i] = linCmtJ(w.C[c][r][i], w.dC[k][c][r][i],
+                                 w.dC[l][c][r][i], w.d2C[k][l][c][r][i]);
+        }
+      }
+    }
+  }
+  for (int i = 0; i < n; i++) S.E[i] = linCmtJetExpNeg(S.L[i], dt);
+  if (oral0) S.expa = linCmtJetExpNeg(S.ka, dt);
+}
+
+// sum_i C_c[r][i] f_i
+static inline linCmtJet2 linCmtJetSpec(const linCmtJetSet &S, int c, int r,
+                                       const linCmtJet2 *f) {
+  linCmtJet2 v = linCmtJ(0.0);
+  for (int i = 0; i < S.n; i++) v = v + S.C[c][r][i]*f[i];
+  return v;
+}
+
+// Ea_i = (E_i - expa)/(ka - L_i)
+static inline void linCmtJetEa(const linCmtJetSet &S, linCmtJet2 *Ea) {
+  for (int i = 0; i < S.n; i++) Ea[i] = (S.E[i] - S.expa)/(S.ka - S.L[i]);
+}
+
+// The interval's transition matrix on jets.
+static void linCmtJetPhi(const linCmtJetSet &S, int oral0,
+                         linCmtJet2 (*phi)[RX_LINWIN_MAXM]) {
+  const int n = S.n;
+  for (int r = 0; r < n; r++) {
+    for (int c = 0; c < n; c++) phi[oral0 + r][oral0 + c] = linCmtJetSpec(S, c, r, S.E);
+  }
+  if (oral0) {
+    linCmtJet2 Ea[3];
+    linCmtJetEa(S, Ea);
+    for (int r = 0; r < n; r++) phi[oral0 + r][0] = S.ka*linCmtJetSpec(S, 0, r, Ea);
+    phi[0][0] = S.expa;
+  }
+}
+
+// The rate terms of the step (depot transfer and infusion) on jets.
+static void linCmtJetAffine(const linCmtJetSet &S, int oral0, double rDepot,
+                            double R, linCmtJet2 *bv) {
+  const int n = S.n;
+  const linCmtJet2 one = linCmtJ(1.0);
+  if (rDepot != 0.0) {
+    linCmtJet2 Ea[3];
+    linCmtJetEa(S, Ea);
+    bv[0] = bv[0] + rDepot*((one - S.expa)/S.ka);
+    for (int r = 0; r < n; r++) {
+      bv[oral0 + r] = bv[oral0 + r] + (-rDepot)*linCmtJetSpec(S, 0, r, Ea);
+    }
+  }
+  linCmtJet2 Rm[3];
+  for (int i = 0; i < n; i++) Rm[i] = (one - S.E[i])/S.L[i];
+  for (int r = 0; r < n; r++) bv[oral0 + r] = bv[oral0 + r] + R*linCmtJetSpec(S, 0, r, Rm);
+}
+
+// Central volume (getVcT) on jets in directions k and l of theta.
+static linCmtJet2 linCmtJetVc(int ncmt, int trans, const double *th, int k, int l) {
+  const linCmtJet2 one = linCmtJ(1.0);
+  linCmtJet2 t[6];
+  for (int i = 0; i < 6; i++) {
+    t[i] = linCmtJ(i < 2*ncmt ? th[i] : 0.0, i == k ? 1.0 : 0.0, i == l ? 1.0 : 0.0);
+  }
+  switch (ncmt*100 + trans) {
+  case 311: return one/(one/t[1] + t[3] + t[5]);
+  case 211: return one/(one/t[1] + t[3]);
+  case 310: return one/(t[1] + t[3] + t[5]);
+  case 210: return one/(t[1] + t[3]);
+  case 110: return one/t[1];
+  default: return t[1];
+  }
+}
+
+static void linCmtWinStore2(linCmtWin &w, int k, int l,
+                            const stan::math::solComp2struct<linCmtFvv> &s) {
+  for (int i = 0; i < 2; i++) {
+    w.d2L[k][l][i] = w.d2L[l][k][i] = s.L(i, 0).d_.d_;
+    for (int r = 0; r < 2; r++) {
+      w.d2C[k][l][0][r][i] = w.d2C[l][k][0][r][i] = s.C1(r, i).d_.d_;
+      w.d2C[k][l][1][r][i] = w.d2C[l][k][1][r][i] = s.C2(r, i).d_.d_;
+    }
+  }
+}
+
+static void linCmtWinStore2(linCmtWin &w, int k, int l,
+                            const stan::math::solComp3struct<linCmtFvv> &s) {
+  for (int i = 0; i < 3; i++) {
+    w.d2L[k][l][i] = w.d2L[l][k][i] = s.L(i, 0).d_.d_;
+    for (int r = 0; r < 3; r++) {
+      w.d2C[k][l][0][r][i] = w.d2C[l][k][0][r][i] = s.C1(r, i).d_.d_;
+      w.d2C[k][l][1][r][i] = w.d2C[l][k][1][r][i] = s.C2(r, i).d_.d_;
+      w.d2C[k][l][2][r][i] = w.d2C[l][k][2][r][i] = s.C3(r, i).d_.d_;
+    }
+  }
+}
+
+// Second derivatives of the window constants for the direction pairs of the
+// mask nd: nested forward passes through macros2micros and the
+// eigen-decomposition, once per window rather than once per row.
+static void linCmtWinFill2(linCmtWin &w, int nd, const int *idx, int q) {
+  const int npars = w.npars;
+  Eigen::Matrix<linCmtFvv, Eigen::Dynamic, 1> th(npars);
+  for (int a = 0; a < q; a++) {
+    for (int b = a; b < q; b++) {
+      const int k = idx[a], l = idx[b];
+      for (int i = 0; i < npars; i++) {
+        th(i) = linCmtFvv(linCmtFv(w.theta[i], i == l ? 1.0 : 0.0),
+                          linCmtFv(i == k ? 1.0 : 0.0, 0.0));
+      }
+      Eigen::Matrix<linCmtFvv, Eigen::Dynamic, 2> g =
+        stan::math::macros2micros(th, w.ncmt, w.trans);
+      if (w.ncmt == 1) {
+        w.d2k10[k][l] = w.d2k10[l][k] = g(0, 1).d_.d_;
+      } else if (w.ncmt == 2) {
+        linCmtWinStore2(w, k, l, stan::math::computeSolComp2(g(0, 1), g(1, 0), g(1, 1)));
+      } else {
+        linCmtWinStore2(w, k, l, stan::math::computeSolComp3(g(0, 1), g(1, 0), g(1, 1),
+                                                             g(2, 0), g(2, 1)));
+      }
+    }
+  }
+  w.d2Nd = nd;
+}
+
+// The window for this theta, with its second derivatives; false when the
+// closed form does not apply (the caller takes the nested-AD path): not an
+// ordinary row, a confluence band, a failed decomposition, ka == k10.
+static bool linCmtHessWindow(stan::math::linCmtStan &lc, linCmtWin &w,
+                             const double *th, const int *idx, int q, int nd) {
+  const int ncmt = lc.ncmt_, oral0 = lc.oral0_, npars = lc.getNpars();
+  if (lc.type_ != linCmtNormal || npars > RX_LINWIN_MAXP || ncmt + oral0 > RX_LINWIN_MAXM) {
+    return false;
+  }
+  if (!w.valid || w.ncmt != ncmt || w.oral0 != oral0 || w.trans != lc.trans_ ||
+      w.npars != npars || memcmp(w.theta, th, npars*sizeof(double)) != 0) {
+    linCmtWinFill(lc, w, th, ncmt, oral0, lc.trans_);
+  }
+  double L[3];
+  for (int i = 0; i < ncmt; i++) L[i] = (ncmt == 1) ? w.k10 : w.L[i];
+  for (int i = 0; i < ncmt; i++) if (!R_FINITE(L[i])) return false;
+  if (oral0 && ncmt == 1 && fabs(w.ka - w.k10) <= sqrt(DBL_EPSILON)) return false;
+  if (lc.dt_ > 0.0 &&
+      stan::math::linCmtStan::linCmtRateBand(L, ncmt, oral0 != 0, w.ka, true, lc.dt_)) {
+    return false;
+  }
+  if (w.d2Nd != nd) linCmtWinFill2(w, nd, idx, q);
+  return true;
+}
+
+// One pair: the amounts after the step as jets, seeded with the carried
+// amounts' first and symmetrised second derivatives.
+static void linCmtHessPairRet(const linCmtWin &w, const linCmtJetSet &S, int oral0, int m,
+                              const linCmtJet2 *yp, double rDepot, double R, bool affine,
+                              linCmtJet2 *ret) {
+  linCmtJet2 phi[RX_LINWIN_MAXM][RX_LINWIN_MAXM], bv[RX_LINWIN_MAXM];
+  for (int r = 0; r < m; r++) {
+    bv[r] = linCmtJ(0.0);
+    for (int c = 0; c < m; c++) phi[r][c] = linCmtJ(0.0);
+  }
+  linCmtJetPhi(S, oral0, phi);
+  if (affine) linCmtJetAffine(S, oral0, rDepot, R, bv);
+  for (int r = 0; r < m; r++) {
+    linCmtJet2 v = bv[r];
+    for (int c = 0; c < m; c++) v = v + phi[r][c]*yp[c];
+    ret[r] = v;
+  }
+  (void)w;
+}
+
+static bool linCmtHessAnalyticRow(stan::math::linCmtStan &lc, linCmtWin &w,
+                                  const Eigen::Matrix<double, Eigen::Dynamic, 1> &theta0,
+                                  const double *Hlast, bool quadCarry,
+                                  Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
+                                  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &Jout,
+                                  double *Hout, double *HcOut) {
+  if (!linCmtHessAnalytic) return false;
+  const int ncmt = lc.ncmt_, oral0 = lc.oral0_, m = ncmt + oral0, n = 2*ncmt + oral0;
+  int idx[7];
+  const int q = lc.hessIndices(idx);
+  if (q == 0) return false;
+  if (!linCmtHessWindow(lc, w, theta0.data(), idx, q, lc.numDiff_ == 0 ? 127 : lc.numDiff_)) {
+    return false;
+  }
+  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
+  lc.restoreJacTo(lc.A_, J);
+  const double rDepot = oral0 ? lc.rate_[0] : 0.0;
+  const double R = lc.rate_[oral0] + rDepot;
+  const bool affine = (rDepot != 0.0) || (ncmt == 1 ? (fabs(R) > sqrt(DBL_EPSILON)) : (R > 0.0));
+  fx.resize(m);
+  Jout = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>::Zero(m, n);
+  std::fill(Hout, Hout + (size_t)m*n*n, 0.0);
+  if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
+  linCmtJetSet S;
+  linCmtJet2 yp[RX_LINWIN_MAXM], ret[RX_LINWIN_MAXM];
+  for (int a = 0; a < q; a++) {
+    for (int b = a; b < q; b++) {
+      const int k = idx[a], l = idx[b];
+      for (int i = 0; i < m; i++) {
+        const double *Hi = Hlast == NULL ? NULL : Hlast + (size_t)i*n*n;
+        const double c = (quadCarry && Hlast != NULL) ? 0.5*(Hi[k + l*n] + Hi[l + k*n]) : 0.0;
+        yp[i] = linCmtJ(lc.A_[i], J(i, k), J(i, l), c);
+      }
+      linCmtJetSeed(w, oral0, k, l, lc.dt_, S);
+      linCmtHessPairRet(w, S, oral0, m, yp, rDepot, R, affine, ret);
+      for (int c = 0; c < m; c++) {
+        Hout[(size_t)c*n*n + k + l*n] = Hout[(size_t)c*n*n + l + k*n] = ret[c].ab;
+        if (a == 0) Jout(c, l) = ret[c].b;
+        if (a == 0 && b == 0) fx(c) = ret[c].v;
+      }
+      if (HcOut != NULL) {
+        const linCmtJet2 cp = ret[oral0]/linCmtJetVc(ncmt, lc.trans_, theta0.data(), k, l);
+        HcOut[k + l*n] = HcOut[l + k*n] = cp.ab;
+      }
+    }
+  }
+  return true;
+}
+
 // Multi-directional (dualN) row tail: the same window+tail evaluation the
 // per-direction fvar loop below performs, but with every requested direction
 // carried as a separate tangent through ONE pass.  The closed form -- the
@@ -1928,6 +2216,8 @@ RObject linCmtModelDouble(double dt,
 //'   column-major `n x n` block per amount (`m` amounts, `n` parameters)
 //' @param quadCarry logical; use the quadratic carry-forward of the starting
 //'   amounts.  `FALSE` uses the linear carry of the first-order path.
+//' @param analytic logical; take the closed-form second-order row on the
+//'   window where it applies.  `FALSE` always uses nested forward-mode AD.
 //' @return list with `val` (central concentration), `Jg` (its gradient),
 //'   `Hc` (its `n x n` Hessian), `fx` (amounts after the step), `J`
 //'   (`m x n` Jacobian), `H` (`n x n x m` array of amount Hessians) and
@@ -1944,7 +2234,7 @@ List linCmtModelHess(double dt,
                      const int ncmt, const int oral0, const int trans,
                      int type = 0, double tau = 0.0, double tinf = 0.0,
                      double amt = 0.0, int bolusCmt = 0, int ndiff = 0,
-                     bool quadCarry = true) {
+                     bool quadCarry = true, bool analytic = true) {
   stan::math::linCmtStan lc(ncmt, oral0, trans, true, type, ndiff);
   if (type == linCmtSsInf) {
     lc.setSsInf(tinf, tau);
@@ -1976,7 +2266,12 @@ List linCmtModelHess(double dt,
   Eigen::Matrix<double, -1, -1> J;
   NumericVector H(m*n*n);
   NumericMatrix Hc(n, n);
-  lc.linCmtFwdHess(theta0, &alastH[0], quadCarry, fx, J, &H[0], &Hc[0]);
+  linCmtWin win{};
+  linCmtHessAnalytic = analytic ? 1 : 0;
+  if (!linCmtHessAnalyticRow(lc, win, theta0, &alastH[0], quadCarry, fx, J, &H[0], &Hc[0])) {
+    lc.linCmtFwdHess(theta0, &alastH[0], quadCarry, fx, J, &H[0], &Hc[0]);
+  }
+  linCmtHessAnalytic = 1;
   H.attr("dim") = IntegerVector::create(n, n, m);
   for (int i = 0; i < m; i++) asave[i] = fx(i);
   lc.saveJac(J);
@@ -4068,7 +4363,10 @@ static inline void linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
   Eigen::Matrix<double, Eigen::Dynamic, 1> fx;
   Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
-  lcb.lc.linCmtFwdHess(th0, Hprev, true, fx, J, slot, slot + (size_t)m*n*n);
+  if (!linCmtHessAnalyticRow(lcb.lc, wsp.win, th0, Hprev, true, fx, J, slot,
+                             slot + (size_t)m*n*n)) {
+    lcb.lc.linCmtFwdHess(th0, Hprev, true, fx, J, slot, slot + (size_t)m*n*n);
+  }
   wsp.hessHave[idx] = 1;
   wsp.hessCur = idx;
   wsp.hessLast = idx;

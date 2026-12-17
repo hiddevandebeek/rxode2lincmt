@@ -25,7 +25,8 @@ linCmtModelHess(
   amt = 0,
   bolusCmt = 0L,
   ndiff = 0L,
-  quadCarry = TRUE
+  quadCarry = TRUE,
+  analytic = TRUE
 )
 }
 \arguments{
@@ -67,6 +68,9 @@ steady-state bolus}
 
 \item{quadCarry}{logical; use the quadratic carry-forward of the starting
 amounts.  \code{FALSE} uses the linear carry of the first-order path.}
+
+\item{analytic}{logical; take the closed-form second-order row on the
+window where it applies.  \code{FALSE} always uses nested forward-mode AD.}
 }
 \value{
 list with \code{val} (central concentration), \code{Jg} (its gradient),

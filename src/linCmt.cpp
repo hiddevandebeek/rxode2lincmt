@@ -1616,6 +1616,21 @@ static void linCmtHessStorePair(const linCmtJet2 *ret, int m, int n, int k, int 
   }
 }
 
+// Zero the outputs the pair loop writes entries into.
+static void linCmtHessZero(int m, int n, Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
+                           Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &Jout,
+                           double *Hout, double *HcOut) {
+  fx.resize(m);
+  Jout = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>::Zero(m, n);
+  std::fill(Hout, Hout + (size_t)m*n*n, 0.0);
+  if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
+}
+
+// Whether the step has rate terms (the first-order row's rule).
+static bool linCmtHessAffine(int ncmt, double rDepot, double R) {
+  return (rDepot != 0.0) || (ncmt == 1 ? (fabs(R) > sqrt(DBL_EPSILON)) : (R > 0.0));
+}
+
 static bool linCmtHessAnalyticRow(stan::math::linCmtStan &lc, linCmtWin &w,
                                   const Eigen::Matrix<double, Eigen::Dynamic, 1> &theta0,
                                   const double *Hlast, bool quadCarry,
@@ -1637,11 +1652,8 @@ static bool linCmtHessAnalyticRow(stan::math::linCmtStan &lc, linCmtWin &w,
   lc.restoreJacTo(lc.A_, J);
   const double rDepot = oral0 ? lc.rate_[0] : 0.0;
   const double R = lc.rate_[oral0] + rDepot;
-  const bool affine = (rDepot != 0.0) || (ncmt == 1 ? (fabs(R) > sqrt(DBL_EPSILON)) : (R > 0.0));
-  fx.resize(m);
-  Jout = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>::Zero(m, n);
-  std::fill(Hout, Hout + (size_t)m*n*n, 0.0);
-  if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
+  const bool affine = linCmtHessAffine(ncmt, rDepot, R);
+  linCmtHessZero(m, n, fx, Jout, Hout, HcOut);
   linCmtJetSet S;
   linCmtJet2 yp[RX_LINWIN_MAXM], ret[RX_LINWIN_MAXM];
   for (int a = 0; a < q; a++) {

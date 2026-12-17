@@ -73,8 +73,12 @@ for (.cs in .haCases) {
       .lab <- paste0(.cs$name, " ", .kind, " trans ", .trans)
       test_that(paste("closed-form second-order row matches nested AD:", .lab), {
         .reg <- .haReg(.cs$oral0, .cs$ncmt, .kind)
+        .linCmtSeqStats(TRUE)
         .a <- .haChain(.cs$theta, .cs$ncmt, .cs$oral0, .trans, .reg, TRUE)
+        expect_equal(.linCmtSeqStats()[["hessAnalyticRows"]], length(.reg))
+        .linCmtSeqStats(TRUE)
         .b <- .haChain(.cs$theta, .cs$ncmt, .cs$oral0, .trans, .reg, FALSE)
+        expect_equal(.linCmtSeqStats()[["hessAnalyticRows"]], 0L)
         for (.s in seq_along(.reg)) {
           expect_lt(.haErr(.a[[.s]]$fx, .b[[.s]]$fx), 1e-12)
           expect_lt(.haErr(.a[[.s]]$J, .b[[.s]]$J), 1e-12)
@@ -101,7 +105,9 @@ test_that("closed-form second-order row honours a direction mask", {
 
 test_that("closed-form second-order row falls back near ka == k10", {
   .reg <- .haReg(1L, 1L, "bolus")
+  .linCmtSeqStats(TRUE)
   .a <- .haChain(c(2, 20, 0.1), 1L, 1L, 1L, .reg, TRUE)
+  expect_equal(.linCmtSeqStats()[["hessAnalyticRows"]], 0L)
   .b <- .haChain(c(2, 20, 0.1), 1L, 1L, 1L, .reg, FALSE)
   for (.s in seq_along(.reg)) {
     expect_lt(.haErr(.a[[.s]]$H, .b[[.s]]$H), 1e-12)

@@ -23,6 +23,7 @@ SEXP _rxode2lincmt_hasLinCmtIni(void);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_expmFrechet(SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
@@ -63,6 +64,7 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_hasCarryAccessors", (DL_FUNC) &_rxode2lincmt_hasCarryAccessors, 0},
   {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
+  {"_rxode2lincmt_expmFrechet", (DL_FUNC) &_rxode2lincmt_expmFrechet, 4},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},

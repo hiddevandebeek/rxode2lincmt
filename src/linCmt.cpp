@@ -250,6 +250,9 @@ typedef struct {
   double theta[RX_LINWIN_MAXP];
   double k10, dk10[RX_LINWIN_MAXP];
   double ka, dka[RX_LINWIN_MAXP];
+  // The other micro constants (k12, k21, k13, k31) and their derivatives, for
+  // the band rows (linCmtBandRow).
+  double kk[4], dkk[RX_LINWIN_MAXP][4];
   double L[3], dL[RX_LINWIN_MAXP][3];
   double C[3][3][3], dC[RX_LINWIN_MAXP][3][3][3];
   // Delta-keyed memo of the tail's dt-dependent exponentials: for a row
@@ -690,6 +693,19 @@ IntegerVector linCmtSeqStats(bool reset = false) {
   return r;
 }
 
+// The micro constants k10, k12, k21, k13, k31 and their derivative in direction j.
+static void linCmtWinMicro(linCmtWin &w, const Eigen::Matrix<linCmtFv, Eigen::Dynamic, 2> &gF,
+                           int j, int ncmt) {
+  w.dk10[j] = gF(0, 1).d_;
+  if (j == 0) w.k10 = gF(0, 1).val_;
+  for (int i = 0; i < 4; i++) {
+    const int r = 1 + i/2, q = i%2;
+    linCmtFv kv = (ncmt > r) ? gF(r, q) : linCmtFv(0.0, 0.0);
+    w.dkk[j][i] = kv.d_;
+    if (j == 0) w.kk[i] = kv.val_;
+  }
+}
+
 // Window constants and their derivative in each parameter direction, by
 // npars forward-mode passes through macros2micros and the
 // eigen-decomposition (once per window; the per-row cost is in the tail).
@@ -706,6 +722,7 @@ static void linCmtWinFill(stan::math::linCmtStan &lc, linCmtWin &w,
     linCmtFv kaV = oral0 ? thetaF(ncmt*2, 0) : linCmtFv(0.0, 0.0);
     w.dka[j] = kaV.d_;
     if (j == 0) w.ka = kaV.val_;
+    linCmtWinMicro(w, gF, j, ncmt);
     if (ncmt == 1) {
       w.dk10[j] = gF(0, 1).d_;
       if (j == 0) w.k10 = gF(0, 1).val_;
@@ -1477,6 +1494,54 @@ static int linCmtAblateMode() {
   return mode;
 }
 
+// A row in a confluence band (nlmixr2/rxode2lincmt#18): the window's tails use
+// the closed forms, so such a row leaves them (same rule as linCmtStan{1,2,3}).
+static bool linCmtWinBand(const stan::math::linCmtStan &lc, const linCmtWin &w, int ncmt, int oral0) {
+  double L[3];
+  if (ncmt == 1) L[0] = w.k10;
+  else for (int i = 0; i < ncmt; i++) L[i] = w.L[i];
+  return lc.dt_ > 0.0 &&
+    stan::math::linCmtStan::linCmtRateBand(L, ncmt, oral0 != 0, w.ka, true, lc.dt_);
+}
+
+// The band row on doubles: x = exp(A dt) y + int_0^dt exp(A s) r ds and its
+// derivative in each requested direction, from one computeExpmFrechet of the
+// augmented generator [[A, r], [0, 0]] along the window's dA/dtheta_j.
+// false: nothing requested.
+static bool linCmtBandRow(linB_t &lcb, const linCmtWin &w, int ncmt, int oral0, int npars,
+                          int nd, int m,
+                          const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> &J,
+                          const double *ypv, double dt, const double *rate) {
+  typedef stan::math::linCmtStan lcs;
+  lcs::linCmtMat dB[RX_LINEXP_D];
+  int jIdx[RX_LINWIN_MAXP], nreq = 0;
+  for (int j = 0; j < npars; j++) {
+    int bit = (oral0 && j == 2*ncmt) ? diffKa : (diffP1 << j);
+    if ((nd & bit) == 0) continue;
+    const double q[6] = {w.dk10[j], w.dkk[j][0], w.dkk[j][1], w.dkk[j][2], w.dkk[j][3], w.dka[j]};
+    dB[nreq] = lcs::linCmtGenD(ncmt, oral0, q);
+    jIdx[nreq++] = j;
+  }
+  if (nreq == 0) return false;
+  const double q0[6] = {w.k10, w.kk[0], w.kk[1], w.kk[2], w.kk[3], w.ka};
+  lcs::linCmtMat B = lcs::linCmtGenD(ncmt, oral0, q0);
+  for (int i = 0; i <= oral0; i++) B(i, m) = rate[i];
+  lcs::linCmtVMat V = lcs::linCmtVMat::Zero(m + 1, 1 + nreq);
+  V(m, 0) = 1.0;
+  for (int i = 0; i < m; i++) {
+    V(i, 0) = ypv[i];
+    for (int s = 0; s < nreq; s++) V(i, 1 + s) = J(i, jIdx[s]);
+  }
+  lcs::linCmtExpD ex = stan::math::computeExpmFrechet<double>(B, dB, nreq, dt, V, 1);
+  lcb.fx.resize(m);
+  for (int i = 0; i < m; i++) {
+    lcb.fx(i, 0) = ex.EV(i, 0);
+    lcb.lc.Asave_[i] = ex.EV(i, 0);
+    for (int s = 0; s < nreq; s++) lcb.Js(i, s) = ex.dEV[s](i, 0) + ex.EV(i, 1 + s);
+  }
+  return true;
+}
+
 // Sequential window+tail row Jacobian (the amortization the hybrid's
 // observation phase already uses, applied to EVERY ordinary row): the
 // theta-only constants (k10 or the eigen-decomposition L/C, and ka) and
@@ -1503,23 +1568,12 @@ static bool linCmtSeqTailJac(linB_t &lcb, linCmtBind &wsp, int phiCtl,
       w.npars != npars || memcmp(w.theta, thetaD, npars*sizeof(double)) != 0) {
     linCmtWinFill(lc, w, thetaD, ncmt, oral0, trans);
   }
-  {
-    // The window's tails use the closed forms; a row in a confluence band
-    // (nlmixr2/rxode2lincmt#18) takes the full path, which routes it through
-    // the generator.  Same rule as linCmtStan{1,2,3}.
-    double L[3];
-    if (ncmt == 1) L[0] = w.k10;
-    else for (int i = 0; i < ncmt; i++) L[i] = w.L[i];
-    if (lc.dt_ > 0.0 &&
-        stan::math::linCmtStan::linCmtRateBand(L, ncmt, oral0 != 0, w.ka, true, lc.dt_)) {
-      return false;
-    }
-  }
+  const bool band = linCmtWinBand(lc, w, ncmt, oral0);
   // One delta-memo lookup per row; every requested direction reuses the
   // slot (the exponentials are shared, only the tangent differs by j).
   int memoOn = (linCmtDeltaMemoForce >= 0) ? linCmtDeltaMemoForce : w.deltaMemoOn;
   int dHit = 0, dCross = 0;
-  int dSlot = memoOn ? linCmtWinDeltaSlot(w, lc.dt_, idx, &dHit, &dCross) : -1;
+  int dSlot = (memoOn && !band) ? linCmtWinDeltaSlot(w, lc.dt_, idx, &dHit, &dCross) : -1;
   // double Alast reconstruction once per row (shared by every direction);
   // J's columns align with linCmtFillTheta's order (ka last when oral).
   lc.restoreJacTo(lc.A_, lc.fwdJ_);
@@ -1535,6 +1589,9 @@ static bool linCmtSeqTailJac(linB_t &lcb, linCmtBind &wsp, int phiCtl,
   }
   int nd = lc.numDiff_;
   if (nd == 0) nd = 127;
+  // Band rows: the generator's exponential and its derivatives in real
+  // arithmetic (no rate differences, no eigen-decomposition).
+  if (band) return linCmtBandRow(lcb, w, ncmt, oral0, npars, nd, m, J, ypv, lc.dt_, lc.rate_);
   int si = 0;
   bool first = true;
   const int ablate = linCmtAblateMode();
@@ -4751,4 +4808,33 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   default:
     return NA_REAL;
   }
+}
+
+// exp(B t) and its derivative along dB: fwd = 0 from the Frechet recurrence in
+// double, fwd = 1 by running the same kernel on stan::math::fvar<double> with
+// the tangent dB (a test of the scalar-type template).
+extern "C" SEXP _rxode2lincmt_expmFrechet(SEXP BS, SEXP dBS, SEXP tS, SEXP fwdS) {
+BEGIN_RCPP
+  Rcpp::NumericMatrix Bm(BS), dBm(dBS);
+  int n = Bm.nrow();
+  double t = REAL(tS)[0];
+  Rcpp::NumericMatrix E(n, n), dE(n, n);
+  if (INTEGER(fwdS)[0] == 0) {
+    typedef stan::math::expmFrechetStruct<double>::mat mat;
+    mat B(n, n), dB[1] = {mat(n, n)};
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) { B(i, j) = Bm(i, j); dB[0](i, j) = dBm(i, j); }
+    stan::math::expmFrechetStruct<double> r =
+      stan::math::computeExpmFrechet<double>(B, dB, 1, t, mat::Identity(n, n), n);
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) { E(i, j) = r.EV(i, j); dE(i, j) = r.dEV[0](i, j); }
+  } else {
+    typedef stan::math::fvar<double> fv;
+    typedef stan::math::expmFrechetStruct<fv>::mat mat;
+    mat B(n, n);
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) B(i, j) = fv(Bm(i, j), dBm(i, j));
+    stan::math::expmFrechetStruct<fv> r =
+      stan::math::computeExpmFrechet<fv>(B, NULL, 0, t, mat::Identity(n, n), n);
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) { E(i, j) = r.EV(i, j).val_; dE(i, j) = r.EV(i, j).d_; }
+  }
+  return Rcpp::List::create(Rcpp::_["E"] = E, Rcpp::_["dE"] = dE);
+END_RCPP
 }

@@ -35,6 +35,8 @@
 #include <stan/math/fwd/functor/apply_scalar_unary.hpp>
 
 
+#include "linCmtExpm.h"
+
 #define min2( a , b )  ( (a) < (b) ? (a) : (b) )
 #define max2( a , b )  ( (a) > (b) ? (a) : (b) )
 
@@ -96,6 +98,13 @@ namespace stan {
     //
     // This was observed after solving a few systems manually
     //
+
+    // Scalar types the real-arithmetic band kernels serve: ok, and the number
+    // of tangent directions (the generic code serves the others).
+    template <typename T> struct linCmtTan { enum { ok = 0, nd = 0 }; };
+    template <> struct linCmtTan<double> { enum { ok = 1, nd = 0 }; };
+    template <> struct linCmtTan<fvar<double> > { enum { ok = 1, nd = 1 }; };
+    template <int N> struct linCmtTan<dualN<N> > { enum { ok = 1, nd = N }; };
 
     struct linCmtStan {
       int ncmt_, oral0_, trans_, id_;
@@ -1294,10 +1303,186 @@ namespace stan {
         return x;
       }
 
+
+      // ---- Real-arithmetic band kernels ------------------------------------
+      //
+      // For double, fvar<double> and dualN the band step and steady states run
+      // on plain doubles: computeExpmFrechet (linCmtExpm.h) returns exp(A t) applied to the
+      // state and its derivative along each tangent of the micro constants, and the
+      // tangents of the result are assembled from those.  Other scalar types
+      // (reverse mode, nested forward mode) keep the generic code above.
+      static inline double linCmtTanOf(double, int) { return 0.0; }
+      static inline double linCmtTanOf(const stan::math::fvar<double>& x, int) { return x.d_; }
+      template <int N>
+      static inline double linCmtTanOf(const stan::math::dualN<N>& x, int k) { return x.d_[k]; }
+      static inline void linCmtPutT(double& x, double v, const double *) { x = v; }
+      static inline void linCmtPutT(stan::math::fvar<double>& x, double v, const double *d) {
+        x = stan::math::fvar<double>(v, d[0]);
+      }
+      template <int N>
+      static inline void linCmtPutT(stan::math::dualN<N>& x, double v, const double *d) {
+        x.v_ = v;
+        for (int k = 0; k < N; k++) x.d_[k] = d[k];
+      }
+
+      typedef stan::math::expmFrechetStruct<double> linCmtExpD;
+      typedef linCmtExpD::mat linCmtMat;
+      typedef linCmtExpD::vmat linCmtVMat;
+      typedef Eigen::Matrix<double, Eigen::Dynamic, 1, 0, RX_LINEXP_N, 1> linCmtVec;
+
+      // Micro constants (k10, k12, k21, k13, k31, ka) and their tangents.
+      struct linCmtMicroD {
+        double v[6];
+        double d[RX_LINEXP_D][6];
+      };
+
+      template <typename T>
+      void linCmtMicroOf(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, const T& ka,
+                         linCmtMicroD& p) const {
+        const int nd = linCmtTan<T>::nd;
+        T x[6] = {g(0, 1), T(0.0), T(0.0), T(0.0), T(0.0), ka};
+        if (ncmt_ >= 2) { x[1] = g(1, 0); x[2] = g(1, 1); }
+        if (ncmt_ >= 3) { x[3] = g(2, 0); x[4] = g(2, 1); }
+        for (int i = 0; i < 6; i++) {
+          p.v[i] = linCmtVal(x[i]);
+          for (int k = 0; k < nd; k++) p.d[k][i] = linCmtTanOf(x[i], k);
+        }
+      }
+
+      // The generator (linear in the constants q) in the augmented layout:
+      // (m+1) x (m+1), the input-rate column zero.
+      static linCmtMat linCmtGenD(int ncmt, int oral0, const double *q) {
+        const int m = ncmt + oral0, c = oral0;
+        linCmtMat A = linCmtMat::Zero(m + 1, m + 1);
+        double out = q[0];
+        if (oral0) { A(0, 0) = -q[5]; A(c, 0) = q[5]; }
+        if (ncmt >= 2) {
+          out += q[1];
+          A(c, c + 1) = q[2]; A(c + 1, c) = q[1]; A(c + 1, c + 1) = -q[2];
+        }
+        if (ncmt >= 3) {
+          out += q[3];
+          A(c, c + 2) = q[4]; A(c + 2, c) = q[3]; A(c + 2, c + 2) = -q[4];
+        }
+        A(c, c) = -out;
+        return A;
+      }
+
+      // One band step on doubles: ret = exp(A dt) yp + int exp(A s) r ds, with
+      // the tangents of the constants and of yp carried through.
+      template <typename T>
+      void linCmtStanReal(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, const T* yp, const T& ka,
+                          T* ret) const {
+        const int nd = linCmtTan<T>::nd, m = ncmt_ + oral0_;
+        linCmtMicroD p;
+        linCmtMicroOf<T>(g, ka, p);
+        linCmtMat B = linCmtGenD(ncmt_, oral0_, p.v), dB[RX_LINEXP_D];
+        for (int i = 0; i <= oral0_; i++) B(i, m) = rate_[i];
+        for (int k = 0; k < nd; k++) dB[k] = linCmtGenD(ncmt_, oral0_, p.d[k]);
+        // V: the state and the tangents of the state, one column each
+        linCmtVMat V = linCmtVMat::Zero(m + 1, 1 + nd);
+        V(m, 0) = 1.0;
+        for (int j = 0; j < m; j++) {
+          V(j, 0) = linCmtVal(yp[j]);
+          for (int k = 0; k < nd; k++) V(j, 1 + k) = linCmtTanOf(yp[j], k);
+        }
+        linCmtExpD ex = stan::math::computeExpmFrechet<double>(B, dB, nd, dt_, V, 1);
+        for (int i = 0; i < m; i++) {
+          double v = ex.EV(i, 0), d[RX_LINEXP_D];
+          for (int k = 0; k < nd; k++) d[k] = ex.dEV[k](i, 0) + ex.EV(i, 1 + k);
+          linCmtPutT(ret[i], v, d);
+        }
+      }
+
+      // The steady-state system M x = b on doubles and its derivatives
+      // dM[k] x + M dx[k] = db[k] (A, dA: the generator and its tangents;
+      // Bon: the generator with the input rates r in the extra column).
+      struct linCmtSsSys {
+        linCmtMat M, dM[RX_LINEXP_D];
+        linCmtVec b, db[RX_LINEXP_D];
+      };
+
+      // infinite infusion: A x = -r
+      void linCmtSsSysInf8(int nd, const double *r, const linCmtMat& A, const linCmtMat *dA,
+                           linCmtSsSys& s) const {
+        const int m = ncmt_ + oral0_;
+        s.M = -A.topLeftCorner(m, m);
+        s.b = linCmtVec::Zero(m);
+        for (int i = 0; i < m; i++) s.b(i) = r[i];
+        for (int k = 0; k < nd; k++) {
+          s.dM[k] = -dA[k].topLeftCorner(m, m);
+          s.db[k] = linCmtVec::Zero(m);
+        }
+      }
+
+      // bolus: (I - exp(A tau)) x = dose
+      void linCmtSsSysBolus(int nd, const linCmtMat& A, const linCmtMat *dA, linCmtSsSys& s) const {
+        const int m = ncmt_ + oral0_;
+        const linCmtVMat I = linCmtVMat::Identity(m + 1, m + 1);
+        linCmtExpD on = stan::math::computeExpmFrechet<double>(A, dA, nd, tau_, I, m + 1);
+        s.M = linCmtMat::Identity(m, m) - on.EV.topLeftCorner(m, m);
+        s.b = linCmtVec::Zero(m);
+        s.b(bolusCmt_) = bolusAmt_;
+        for (int k = 0; k < nd; k++) {
+          s.dM[k] = -on.dEV[k].topLeftCorner(m, m);
+          s.db[k] = linCmtVec::Zero(m);
+        }
+      }
+
+      // infusion: (I - Poff Pon) x = Poff uon, over the infusion and the rest of the interval
+      void linCmtSsSysInf(int nd, const double *r, const linCmtMat& A, const linCmtMat *dA,
+                          linCmtSsSys& s) const {
+        const int m = ncmt_ + oral0_;
+        const linCmtVMat I = linCmtVMat::Identity(m + 1, m + 1);
+        linCmtMat Bon = A;
+        for (int i = 0; i < m; i++) Bon(i, m) = r[i];
+        linCmtExpD on = stan::math::computeExpmFrechet<double>(Bon, dA, nd, tinf_, I, m + 1);
+        linCmtExpD off = stan::math::computeExpmFrechet<double>(A, dA, nd, tau_ - tinf_, I, m + 1);
+        linCmtMat Po = off.EV.topLeftCorner(m, m), Pn = on.EV.topLeftCorner(m, m);
+        linCmtVec un = on.EV.col(m).head(m);
+        s.M = linCmtMat::Identity(m, m) - Po*Pn;
+        s.b = Po*un;
+        for (int k = 0; k < nd; k++) {
+          linCmtMat dPo = off.dEV[k].topLeftCorner(m, m), dPn = on.dEV[k].topLeftCorner(m, m);
+          s.dM[k] = -(dPo*Pn + Po*dPn);
+          s.db[k] = dPo*un + Po*linCmtVec(on.dEV[k].col(m).head(m));
+        }
+      }
+
+      // Steady state of a band on doubles (r: the input rates, kind as in
+      // linCmtSsGeneric): x = M^-1 b and dx = M^-1 (db - dM x).
+      template <typename T>
+      void linCmtSsReal(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, const T& ka,
+                        const double *r, int kind, Eigen::Matrix<T, Eigen::Dynamic, 1>& ret) const {
+        const int nd = linCmtTan<T>::nd, m = ncmt_ + oral0_;
+        linCmtMicroD p;
+        linCmtMicroOf<T>(g, ka, p);
+        linCmtMat A = linCmtGenD(ncmt_, oral0_, p.v), dA[RX_LINEXP_D];
+        for (int k = 0; k < nd; k++) dA[k] = linCmtGenD(ncmt_, oral0_, p.d[k]);
+        linCmtSsSys s;
+        if (kind == linCmtSsInf8) linCmtSsSysInf8(nd, r, A, dA, s);
+        else if (kind == linCmtSsBolus) linCmtSsSysBolus(nd, A, dA, s);
+        else linCmtSsSysInf(nd, r, A, dA, s);
+        Eigen::PartialPivLU<linCmtMat> lu(s.M);
+        linCmtVec x = lu.solve(s.b);
+        linCmtVec dx[RX_LINEXP_D];
+        for (int k = 0; k < nd; k++) dx[k] = lu.solve(linCmtVec(s.db[k] - s.dM[k]*x));
+        ret.resize(m);
+        for (int i = 0; i < m; i++) {
+          double d[RX_LINEXP_D];
+          for (int k = 0; k < nd; k++) d[k] = dx[k](i);
+          linCmtPutT(ret(i), x(i), d);
+        }
+      }
+
       // One step through the generator (a banded time-propagation step).
       template <typename T>
       void linCmtStanExpm(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
                           const T* yp, const T& ka, T* ret) const {
+        if constexpr (linCmtTan<T>::ok) {
+          linCmtStanReal<T>(g, yp, ka, ret);
+          return;
+        }
         int m = ncmt_ + oral0_;
         Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> A = linCmtGenerator<T>(g, ka), Phi;
         Eigen::Matrix<T, Eigen::Dynamic, 1> u;
@@ -1319,30 +1504,27 @@ namespace stan {
       //              start; q = one interval from 0 with the infusion)
       //   infinite:  A x = -r
       // Returns true when it handled the call.
+      // The input rates (double) of the steady state the closed forms take: a
+      // bolus into the depot or central compartment (nothing in r); the depot
+      // rate if positive, else the central rate.  Anything else is left to the
+      // closed forms (NA): false.
+      bool linCmtSsInput(int kind, double *r) const {
+        for (int i = 0; i < RX_LINEXP_N; i++) r[i] = 0.0;
+        if (kind == linCmtSsBolus) return bolusCmt_ >= 0 && bolusCmt_ <= oral0_;
+        if (rate_[0] > 0) r[0] = rate_[0];
+        else if (oral0_ && rate_[1] > 0) r[1] = rate_[1];
+        else return false;
+        return true;
+      }
+
+      // The generic scalar types (reverse mode, nested forward mode): the same
+      // systems on T, by the dense generator exponential.
       template <typename T>
-      bool linCmtSsGeneric(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka,
-                           Eigen::Matrix<T, Eigen::Dynamic, 1>& ret, int kind) const {
-        double L[3];
-        int nL = 0;
-        bool ok = linCmtRatesD(g, L, nL);
-        if (ok && !linCmtRateBand(L, nL, oral0_ != 0, linCmtVal(ka), false,
-                                  kind == linCmtSsInf8 ? 0.0 : tau_)) {
-          return false;
-        }
+      void linCmtSsAD(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka, const double *rd,
+                      Eigen::Matrix<T, Eigen::Dynamic, 1>& ret, int kind) const {
         int m = ncmt_ + oral0_;
-        // The dose the closed forms take: a bolus into the depot or central
-        // compartment; the depot rate if positive, else the central rate.
-        // Anything else is left to the closed forms (NA).
         std::vector<T> r(m, T(0.0)), z(m, T(0.0));
-        if (kind == linCmtSsBolus) {
-          if (bolusCmt_ < 0 || bolusCmt_ > oral0_) return false;
-        } else if (rate_[0] > 0) {
-          r[0] = T(rate_[0]);
-        } else if (oral0_ && rate_[1] > 0) {
-          r[1] = T(rate_[1]);
-        } else {
-          return false;
-        }
+        for (int i = 0; i < m; i++) r[i] = T(rd[i]);
         Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> A = linCmtGenerator<T>(g, ka);
         Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> I =
           Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>::Identity(m, m);
@@ -1364,6 +1546,21 @@ namespace stan {
         }
         ret.resize(m);
         for (int i = 0; i < m; i++) ret(i) = x(i);
+      }
+
+      template <typename T>
+      bool linCmtSsGeneric(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka,
+                           Eigen::Matrix<T, Eigen::Dynamic, 1>& ret, int kind) const {
+        double L[3], rd[RX_LINEXP_N];
+        int nL = 0;
+        bool ok = linCmtRatesD(g, L, nL);
+        if (ok && !linCmtRateBand(L, nL, oral0_ != 0, linCmtVal(ka), false,
+                                  kind == linCmtSsInf8 ? 0.0 : tau_)) {
+          return false;
+        }
+        if (!linCmtSsInput(kind, rd)) return false;
+        if constexpr (linCmtTan<T>::ok) linCmtSsReal<T>(g, ka, rd, kind, ret);
+        else linCmtSsAD<T>(g, ka, rd, ret, kind);
         return true;
       }
 

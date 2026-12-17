@@ -1393,21 +1393,15 @@ static inline linCmtJet2 operator/(const linCmtJet2 &x, const linCmtJet2 &y) {
   const double q = x.v/y.v, qa = (x.a - q*y.a)/y.v, qb = (x.b - q*y.b)/y.v;
   return linCmtJ(q, qa, qb, (x.ab - qa*y.b - qb*y.a - q*y.ab)/y.v);
 }
-// exp(-L*dt)
-static inline linCmtJet2 linCmtJetExpNeg(const linCmtJet2 &L, double dt) {
-  const double E = exp((-L.v)*dt), ua = (-L.a)*dt, ub = (-L.b)*dt;
-  return linCmtJ(E, E*ua, E*ub, E*((-L.ab)*dt + ua*ub));
-}
-
-// One direction pair's constants and exponentials as jets.  One compartment
+// One direction pair's constants and exponentials as jets (the exponentials
+// come from the row).  One compartment
 // is the n = 1 case of the spectral form (L = k10, C = 1).
 typedef struct {
   int n;
   linCmtJet2 L[3], C[3][3][3], E[3], ka, expa;
 } linCmtJetSet;
 
-static void linCmtJetSeed(const linCmtWin &w, int oral0, int k, int l, double dt,
-                          linCmtJetSet &S) {
+static void linCmtJetSeed(const linCmtWin &w, int k, int l, linCmtJetSet &S) {
   const int n = w.ncmt;
   S.n = n;
   S.ka = linCmtJ(w.ka, w.dka[k], w.dka[l], 0.0);
@@ -1423,8 +1417,6 @@ static void linCmtJetSeed(const linCmtWin &w, int oral0, int k, int l, double dt
       }
     }
   }
-  for (int i = 0; i < n; i++) S.E[i] = linCmtJetExpNeg(S.L[i], dt);
-  if (oral0) S.expa = linCmtJetExpNeg(S.ka, dt);
 }
 
 // sum_i C_c[r][i] f_i
@@ -1669,10 +1661,16 @@ static void linCmtHessDisp(const linCmtWin &w, const linCmtHessRec &h, int k, in
 // depot's exponential).
 static void linCmtHessDepotRate(const linCmtWin &w, const linCmtHessRec &h, int k, int l,
                                 double *z) {
+  if (!h.oral0 && !h.affine) return;
   linCmtJetSet S;
   linCmtJet2 bv[RX_LINWIN_MAXM];
-  linCmtJetSeed(w, h.oral0, k, l, h.dt, S);
+  linCmtJetSeed(w, k, l, S);
+  for (int i = 0; i < h.n; i++) {
+    S.E[i] = linCmtJ(h.e.E[i], h.e.dE[k][i], h.e.dE[l][i], linCmtHessE2(w, h, k, l, i));
+  }
   if (h.oral0) {
+    S.expa = linCmtJ(h.e.expa, h.e.dexpa[k], h.e.dexpa[l],
+                     h.e.expa*((h.dt*w.dka[k])*(h.dt*w.dka[l])));
     linCmtJet2 Ea[3];
     linCmtJetEa(S, Ea);
     z[0] = h.y0[0]*S.expa.ab;

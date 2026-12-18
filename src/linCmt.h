@@ -111,6 +111,10 @@ namespace stan {
       int bolusCmt_ = 0;
       int type_ = 0;
       int numDiff_ = 0;
+      long long shapeKey_ = 0;  // the four shape fields packed (isSame is one compare)
+      static long long packShape(int ncmt, int oral0, int trans, int numDiff) {
+        return ((long long)numDiff << 24) | ((long long)trans << 16) | ((long long)oral0 << 8) | ncmt;
+      }
 
       bool isAD_ = false;
       bool scaleSetup_ = false;
@@ -153,10 +157,10 @@ namespace stan {
         CtxKey() : n(0) {}
         void clear() { n = 0; }
         void push_back(double x) { v[n++] = x; }
+        void append(const double *x, int k) { memcpy(v + n, x, (size_t)k*sizeof(double)); n += k; }
+        // bitwise: a NaN key entry matches itself (one rebuild fewer), -0 and +0 differ (never wrong)
         bool operator==(const CtxKey& o) const {
-          if (n != o.n) return false;
-          for (int i = 0; i < n; i++) if (v[i] != o.v[i]) return false;
-          return true;
+          return n == o.n && memcmp(v, o.v, (size_t)n*sizeof(double)) == 0;
         }
       };
       template <typename T> struct ThetaCtx {
@@ -215,7 +219,8 @@ namespace stan {
         trans_(trans),
         grad_(grad),
         type_(type),
-        numDiff_(numDiff)
+        numDiff_(numDiff),
+        shapeKey_(packShape(ncmt, oral0, trans, numDiff))
       { }
 
       //' The initialization of this class without arguments
@@ -226,7 +231,8 @@ namespace stan {
         trans_(0),
         grad_(false),
         type_(0),
-        numDiff_(0)
+        numDiff_(0),
+        shapeKey_(packShape(0, 0, 0, 0))
       { }
 
       // This resents the flags so that scales ar
@@ -297,6 +303,7 @@ namespace stan {
         trans_ = trans;
         type_  = type;
         numDiff_ = numDiff;
+        shapeKey_ = packShape(ncmt, oral0, trans, numDiff);
         if (grad_) {
           resizeModel();
         }
@@ -903,8 +910,7 @@ namespace stan {
       //'
       bool isSame(const int ncmt, const int oral0, const int trans,
                   const int numDiff) {
-        return (ncmt == ncmt_ && oral0 == oral0_ && trans_ == trans &&
-                numDiff_ == numDiff);
+        return shapeKey_ == packShape(ncmt, oral0, trans, numDiff);
       }
 
       //' Get the number of parameters
@@ -1745,8 +1751,8 @@ namespace stan {
         fx.resize(m);
         ctxKeyBegin();
         ctxKey_.push_back(p);
-        for (int j = 0; j < p; j++) ctxKey_.push_back(thetaIn(j, 0));
-        for (int j = 0; j < trueTheta_.size(); j++) ctxKey_.push_back(trueTheta_(j, 0));
+        ctxKey_.append(thetaIn.data(), p);
+        ctxKey_.append(trueTheta_.data(), (int)trueTheta_.size());
         if (ctxStale(cx)) dualCtxBuild<N>(thetaIn, p);
         if (type_ == linCmtNormal) dualCarryYp<N>(cx);
         linCmtKernel<dv>(cx.dp, cx.yp, cx.ret, &cx.pc);

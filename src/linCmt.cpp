@@ -397,7 +397,7 @@ static inline void linCmtBpubHessRx(rx_solve *rx, linCmtBind &wsp) {
   if (RXS(rx, ndiff) & diffHess) linCmtBpubHess(wsp);
 }
 
-static inline linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
+static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) == NULL) {
     IND(ind, linCmtBind) = (void*) new linCmtBind();
   }
@@ -2958,7 +2958,10 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
       wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
       wsp.solveThHave.resize(idx + 1, 0);
     }
-    for (int i = 0; i < 7; i++) wsp.solveTh[(size_t)idx*7 + i] = i < theta.size() ? theta(i) : 0.0;
+    double *st = &wsp.solveTh[(size_t)idx*7];
+    const int nth = (int)theta.size();
+    memcpy(st, theta.data(), (size_t)nth*sizeof(double));
+    for (int i = nth; i < 7; i++) st[i] = 0.0;
     wsp.solveThHave[idx] = 1;
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;

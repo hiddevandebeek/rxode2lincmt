@@ -411,7 +411,7 @@ namespace lck {
   }
 
   // y = f(A) [y0; 1] (input rates rd to the depot, rc to the central)
-  template <class T> void apply(const Prop<T>& p, const T *y0, double rd, double rc,
+  template <class T> void applyProp(const Prop<T>& p, const T *y0, double rd, double rc,
                                 T *y) {
     T w[MS], a = 1.0;
     const bool inf = rd != 0.0 || rc != 0.0;
@@ -426,7 +426,7 @@ namespace lck {
                                     double t, T *y) {
     Prop<T> p;
     makeProp(p, dp, rd != 0.0 || rc != 0.0, t);
-    apply(p, y0, rd, rc, y);
+    applyProp(p, y0, rd, rc, y);
   }
 
   // The divided differences of the last few distinct (dt, infusion) of one theta
@@ -463,7 +463,7 @@ namespace lck {
       pc.e[slot].inf = inf;
       for (int k = 0; k < p.m; ++k) pc.e[slot].f[k] = p.f[k];
     }
-    apply(p, y0, rd, rc, y);
+    applyProp(p, y0, rd, rc, y);
   }
 
   // x = M^-1 b, M n x n (Gaussian elimination without pivoting: M = I - Phi is
@@ -489,7 +489,7 @@ namespace lck {
     T M[MS][MS], e[MS], col[MS];
     for (int j = 0; j < p.n; ++j) {
       for (int i = 0; i < p.n; ++i) e[i] = (i == j) ? 1.0 : 0.0;
-      apply(p, e, 0.0, 0.0, col);
+      applyProp(p, e, 0.0, 0.0, col);
       for (int i = 0; i < p.n; ++i) M[i][j] = -col[i];
     }
     solveSmall(M, z, p.n);

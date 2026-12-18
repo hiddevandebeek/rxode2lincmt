@@ -162,16 +162,58 @@ namespace lck {
     }
   };
 
-  // one interval: amounts (depot cur[0], modes cur[1..]) over dt, with the running central infusion rc
-  template <int NC, class T> inline void eigStep(const EigSys<T>& s, const EigTab<T>& t, double rc, T *cur) {
+  // one interval: amounts (depot cur[0], modes cur[1..]) over dt with the input rate rr = rd + rc.  A depot infusion
+  // rd is the shift d~ = d - rd/ka of the depot (d~' = -ka d~, constant input r_j rd into the modes)
+  template <int NC, class T> inline void eigStep(const EigSys<T>& s, const EigTab<T>& t, double rr, T *cur) {
     T nz[NC];
     for (int j = 0; j < NC; ++j) {
       nz[j] = t.E[j] * cur[1 + j];
       if (s.oral) nz[j] += t.KG[j] * cur[0];
-      if (t.inf) nz[j] += rc * t.RG0[j];
+      if (t.inf) nz[j] += rr * t.RG0[j];
     }
     if (s.oral) cur[0] = t.Ed * cur[0];
     for (int j = 0; j < NC; ++j) cur[1 + j] = nz[j];
+  }
+  template <int NC, class T> inline void eigAdvance(const EigSys<T>& s, EigCache<T>& ch, T *cur, double dt, double rd,
+                                                    double rc) {
+    const EigTab<T>& t = ch.get(s, dt, rd != 0.0 || rc != 0.0);
+    if (rd == 0.0) { eigStep<NC>(s, t, rc, cur); return; }
+    const T sh = rd / s.ka;
+    cur[0] -= sh;
+    eigStep<NC>(s, t, rd + rc, cur);
+    cur[0] += sh;
+  }
+  template <class T> inline void eigDose(const EigSys<T>& s, double amt, int cmt, T *cur) {
+    if (amt == 0.0) return;
+    if (s.oral && cmt == 0) cur[0] += amt;
+    else for (int j = 0; j < s.nc; ++j) cur[1 + j] += s.r[j] * amt;
+  }
+  // 1 - exp(x) (negated): em[j] = expm1(mu_j tau), edm = expm1(-ka tau)
+  // steady state: y = (I - Phi(tau))^-1 z, diagonal in the modes (depot first: Phi is triangular)
+  template <int NC, class T> void eigSsSolve(const EigSys<T>& s, EigCache<T>& ch, double tau, T *cur) {
+    const EigTab<T>& t = ch.get(s, tau, false);
+    if (s.oral) cur[0] = cur[0] / (-expm1T(T(-s.ka * tau)));
+    for (int j = 0; j < NC; ++j) {
+      T z = cur[1 + j];
+      if (s.oral) z += t.KG[j] * cur[0];
+      cur[1 + j] = z / (-expm1T(T(s.mu[j] * tau)));
+    }
+  }
+  // the state at the start of a record: dose, or the steady state of its kind (1 bolus, 2 infusion, 3 infinite)
+  template <int NC, class T> void eigStart(const EigSys<T>& s, EigCache<T>& ch, const Rec& rc, T *cur) {
+    if (rc.ss == 0) { eigDose(s, rc.amt, rc.cmt, cur); return; }
+    for (int i = 0; i <= NC; ++i) cur[i] = 0.0;
+    if (rc.ss == 3) {
+      if (s.oral) cur[0] = rc.rd / s.ka;
+      for (int j = 0; j < NC; ++j) cur[1 + j] = -(s.r[j] * (rc.rd + rc.rc)) / s.mu[j];
+      return;
+    }
+    if (rc.ss == 1) eigDose(s, rc.amt, rc.cmt, cur);
+    else {
+      eigAdvance<NC>(s, ch, cur, rc.tinf, rc.rd, rc.rc);
+      if (rc.tau > rc.tinf) eigAdvance<NC>(s, ch, cur, rc.tau - rc.tinf, 0.0, 0.0);
+    }
+    eigSsSolve<NC>(s, ch, rc.tau, cur);
   }
 
   // forward: stage amounts (depot, modes) before each interval, after the dose; yc: central amounts after
@@ -184,12 +226,9 @@ namespace lck {
     for (int i = 0; i < S; ++i) cur[i] = 0.0;
     for (size_t k = 0; k < R.size(); ++k) {
       const Rec& rc = R[k];
-      if (rc.amt != 0.0) {
-        if (s.oral && rc.cmt == 0) cur[0] += rc.amt;
-        else for (int j = 0; j < NC; ++j) cur[1 + j] += s.r[j] * rc.amt;
-      }
+      eigStart<NC>(s, ch, rc, cur);
       for (int i = 0; i < S; ++i) w[k * S + i] = cur[i];
-      eigStep<NC>(s, ch.get(s, rc.dt, rc.rc != 0.0), rc.rc, cur);
+      eigAdvance<NC>(s, ch, cur, rc.dt, rc.rd, rc.rc);
       if (!yc) continue;
       if constexpr (NC < 3) {
         T y = cur[1];
@@ -240,41 +279,159 @@ namespace lck {
       }
   }
 
-  // one record of the sweep: M += u_i (w_j G_ij + ...), the depot, then u -> E u
-  template <int NC, class T, class C> inline void eigRecord(const EigSys<T>& s, const EigTab<T>& t, const Rec& rc,
-                                                            const T *wk, C *u, C& ud, C (*M)[3], C& bka) {
-    const bool inf = rc.rc != 0.0;
-    const T kd = s.oral ? T(s.ka * wk[0]) : T(0.0);
+  template <class T, class C> struct EigRecBar { C dose, lag, start, stop, rc, rd, ssStop; };
+  template <int NC, class T, class C> inline void eigDot(C& r, const C *u, const T *coef) {
+    for (int j = 0; j < NC; ++j) { if (j == 0) cmul(r, u[0], coef[0]); else cmadd(r, u[j], coef[j]); }
+  }
+
+  // bars of the rates of one interval and the stop term, from the costate at its end (u, ud)
+  template <int NC, class T, class C> void eigEndBars(const EigSys<T>& s, const EigTab<T>& t, double rd, double rc,
+                                                      const C *u, const C& ud, C& rcB, C& rdB, C& stop) {
+    C x;
+    czero(x);
+    if (t.inf) { eigDot<NC>(x, u, t.RG0); cadd(rcB, x); cadd(rdB, x); }
+    if (rd != 0.0 || rc != 0.0) {
+      C y;
+      eigDot<NC>(y, u, s.r);
+      cmadd(stop, y, T(rc));
+      cmadd(stop, ud, T(rd));
+    }
+    if (!s.oral) return;
+    cmadd(rdB, ud, T(t.dt * eigPhi(T(s.ka * t.dt))));
+    C kg;
+    eigDot<NC>(kg, u, t.KG);
+    cmadd(rdB, kg, T(-1.0 / s.ka));
+  }
+
+  // one interval of the sweep, w the physical amounts at its start: M += u_i (w_j G_ij + ...), the depot, u -> Phi' u
+  template <int NC, class T, class C> inline void eigRecord(const EigSys<T>& s, const EigTab<T>& t, double rd,
+                                                            double rc, const T *wk, C *u, C& ud, C (*M)[3], C& bka) {
+    const bool inf = rd != 0.0 || rc != 0.0;
+    const T d0 = rd != 0.0 ? T(wk[0] - rd / s.ka) : wk[0];
+    const T kd = s.oral ? T(s.ka * d0) : T(0.0);
     for (int i = 0; i < NC; ++i)
       for (int j = 0; j < NC; ++j) {
         T e = wk[1 + j] * t.G[i][j];
         if (s.oral) e += kd * t.RHd[i][j];
-        if (inf) e += rc.rc * t.RH0[i][j];
+        if (inf) e += (rd + rc) * t.RH0[i][j];
         cmadd(M[i][j], u[i], e);
       }
-    if (s.oral) eigDepot<NC>(s, t, wk[0], u, ud, bka);
+    const C ue = ud;
+    if (s.oral) eigDepot<NC>(s, t, d0, u, ud, bka);
     for (int j = 0; j < NC; ++j) cmul(u[j], u[j], t.E[j]);
+    if (rd != 0.0) {  // the shift rd/ka depends on ka: (rd/ka^2)(ud_start - ud_end)
+      C df;
+      csub(df, ud, ue);
+      cmadd(bka, df, T(rd / (s.ka * s.ka)));
+    }
+  }
+  template <int NC, class T, class C> struct EigSweep {
+    const EigSys<T>& s;
+    EigCache<T>& ch;
+    C u[3], ud, M[3][3], bka;
+    EigSweep(const EigSys<T>& s_, EigCache<T>& c_) : s(s_), ch(c_) {
+      czero(ud); czero(bka);
+      for (int i = 0; i < 3; ++i) { czero(u[i]); for (int j = 0; j < 3; ++j) czero(M[i][j]); }
+    }
+    void zeroU() { czero(ud); for (int i = 0; i < 3; ++i) czero(u[i]); }
+    // an interval of length dt from the physical amounts w (virtual or real), with its bars
+    void interval(double dt, double rd, double rc, const T *w, EigRecBar<T, C> *b, C *ssStop = nullptr) {
+      const EigTab<T>& t = ch.get(s, dt, rd != 0.0 || rc != 0.0);
+      if (b) eigEndBars<NC>(s, t, rd, rc, u, ud, b->rc, b->rd, ssStop ? *ssStop : b->stop);
+      eigRecord<NC>(s, t, rd, rc, w, u, ud, M, bka);
+    }
+  };
+
+  // dose and event-time bars from the costate (u, ud) at the start of a record, after its dose
+  template <int NC, class T, class C> void eigStartBars(const EigSys<T>& s, const Rec& rc, const C *u, const C& ud,
+                                                        EigRecBar<T, C>& b) {
+    C y;
+    eigDot<NC>(y, u, s.r);
+    const bool dep = s.oral && rc.cmt == 0;
+    if (dep) b.dose = ud; else b.dose = y;
+    if (rc.amt != 0.0) {  // -u'(A d) for a bolus at a parameter-dependent time
+      if (dep) { csub(b.lag, y, ud); cmul(b.lag, b.lag, T(-s.ka * rc.amt)); }
+      else {
+        T c[3];
+        for (int j = 0; j < NC; ++j) c[j] = -(s.mu[j] * s.r[j]) * rc.amt;
+        eigDot<NC>(b.lag, u, c);
+      }
+    }
+    if (rc.rd != 0.0 || rc.rc != 0.0) {
+      czero(b.start);
+      cmadd(b.start, y, T(-rc.rc));
+      cmadd(b.start, ud, T(-rc.rd));
+    }
   }
 
-  // backward sweep: seeds sc (weight on the central amount after each record), sd (depot); micro bars
+  // the steady-state record: v = (I - Phi')^-1 u, then the virtual cycle with costate v (the carry is cut)
+  template <int NC, class T, class C> void eigSsSolveAdj(const EigSys<T>& s, EigCache<T>& ch, double tau, C *u, C& ud) {
+    const EigTab<T>& t = ch.get(s, tau, false);
+    C acc;
+    czero(acc);
+    for (int j = 0; j < NC; ++j) {
+      cmul(u[j], u[j], T(-1.0 / expm1T(T(s.mu[j] * tau))));
+      if (s.oral) cmadd(acc, u[j], t.KG[j]);
+    }
+    if (s.oral) { cadd(ud, acc); cmul(ud, ud, T(-1.0 / expm1T(T(-s.ka * tau)))); }
+  }
+  template <int NC, class T, class C> void eigSsInfAdj(const EigSys<T>& s, const Rec& rc, const T *wk, EigSweep<NC, T, C>& sw,
+                                                       EigRecBar<T, C> *b) {
+    for (int i = 0; i < NC; ++i)
+      for (int j = 0; j < NC; ++j) cmadd(sw.M[i][j], sw.u[i], T(-wk[1 + j] / s.mu[i]));
+    if (s.oral) cmadd(sw.bka, sw.ud, T(-rc.rd / (s.ka * s.ka)));
+    if (!b) return;
+    T c[3];
+    for (int j = 0; j < NC; ++j) c[j] = -s.r[j] / s.mu[j];
+    C x;
+    eigDot<NC>(x, sw.u, c);
+    cadd(b->rc, x);
+    cadd(b->rd, x);
+    if (s.oral) cmadd(b->rd, sw.ud, T(1.0 / s.ka));
+  }
+  template <int NC, class T, class C> void eigSsAdj(const Rec& rc, const T *wk, EigSweep<NC, T, C>& sw,
+                                                    EigRecBar<T, C> *b) {
+    const EigSys<T>& s = sw.s;
+    if (rc.ss == 3) { eigSsInfAdj<NC>(s, rc, wk, sw, b); sw.zeroU(); return; }
+    eigSsSolveAdj<NC>(s, sw.ch, rc.tau, sw.u, sw.ud);
+    if (rc.ss == 1) {
+      if (b) { C y; eigDot<NC>(y, sw.u, s.r); b->dose = (s.oral && rc.cmt == 0) ? sw.ud : y; }
+      sw.interval(rc.tau, 0.0, 0.0, wk, nullptr);
+    } else {
+      T wB[NC + 1];
+      for (int i = 0; i <= NC; ++i) wB[i] = wk[i];
+      eigAdvance<NC>(s, sw.ch, wB, rc.tinf, rc.rd, rc.rc);
+      if (rc.tau > rc.tinf) sw.interval(rc.tau - rc.tinf, 0.0, 0.0, wB, nullptr);
+      sw.interval(rc.tinf, rc.rd, rc.rc, wk, b, b ? &b->ssStop : nullptr);
+    }
+    sw.zeroU();
+  }
+
+  // backward sweep: seeds sc (weight on the central amount after each record), sd (depot); micro bars.
+  // rb (optional): per record the bars of the dose (per unit amount; F bar = dose * amt), of a bolus time (lag),
+  // of an infusion start / stop time (the caller picks the records), of the rates rc, rd, and of the ss stop time
   template <int NC, class T, class C> void eigReverseN(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R,
                                                        const std::vector<T>& w, const std::vector<C>& sc,
-                                                       const std::vector<C>& sd, EigBars<C>& b) {
+                                                       const std::vector<C>& sd, EigBars<C>& b,
+                                                       std::vector<EigRecBar<T, C> > *rb) {
     constexpr int S = NC + 1;
-    C u[3], ud, M[3][3], bka, Ab[3][3];
-    czero(ud); czero(bka);
-    for (int i = 0; i < 3; ++i) { czero(u[i]); for (int j = 0; j < 3; ++j) czero(M[i][j]); }
+    EigSweep<NC, T, C> sw(s, ch);
+    C Ab[3][3];
+    if (rb) { rb->resize(R.size()); for (auto& x : *rb) { C z; czero(z); x = EigRecBar<T, C>{z, z, z, z, z, z, z}; } }
     for (size_t k = R.size(); k-- > 0;) {
       const Rec& rc = R[k];
       for (int j = 0; j < NC; ++j) {
-        if constexpr (NC < 3) cadd(u[j], sc[k]);
-        else cmadd(u[j], sc[k], s.V[0][j]);
+        if constexpr (NC < 3) cadd(sw.u[j], sc[k]);
+        else cmadd(sw.u[j], sc[k], s.V[0][j]);
       }
-      cadd(ud, sd[k]);
-      eigRecord<NC>(s, ch.get(s, rc.dt, rc.rc != 0.0), rc, &w[k * S], u, ud, M, bka);
+      cadd(sw.ud, sd[k]);
+      EigRecBar<T, C> *bk = rb ? &(*rb)[k] : nullptr;
+      sw.interval(rc.dt, rc.rd, rc.rc, &w[k * S], bk);
+      if (bk) eigStartBars<NC>(s, rc, sw.u, sw.ud, *bk);
+      if (rc.ss != 0) eigSsAdj<NC>(rc, &w[k * S], sw, bk);
     }
-    eigMapBars<NC>(s, M, Ab);
-    b.ka = bka;
+    eigMapBars<NC>(s, sw.M, Ab);
+    b.ka = sw.bka;
     cneg(b.k10, Ab[0][0]);
     czero(b.k12); czero(b.k21); czero(b.k13); czero(b.k31);
     if (NC > 1) { csub(b.k12, Ab[1][0], Ab[0][0]); csub(b.k21, Ab[0][1], Ab[1][1]); }
@@ -282,10 +439,11 @@ namespace lck {
   }
   template <class T, class C> void eigReverse(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R,
                                               const std::vector<T>& w, const std::vector<C>& sc,
-                                              const std::vector<C>& sd, EigBars<C>& b) {
-    if (s.nc == 1) eigReverseN<1>(s, ch, R, w, sc, sd, b);
-    else if (s.nc == 2) eigReverseN<2>(s, ch, R, w, sc, sd, b);
-    else eigReverseN<3>(s, ch, R, w, sc, sd, b);
+                                              const std::vector<C>& sd, EigBars<C>& b,
+                                              std::vector<EigRecBar<T, C> > *rb = nullptr) {
+    if (s.nc == 1) eigReverseN<1>(s, ch, R, w, sc, sd, b, rb);
+    else if (s.nc == 2) eigReverseN<2>(s, ch, R, w, sc, sd, b, rb);
+    else eigReverseN<3>(s, ch, R, w, sc, sd, b, rb);
   }
 
 }  // namespace lck

@@ -305,7 +305,8 @@ namespace stan {
       }
     }
     // a / b with ib = inv(b) built once: the product of the operator/ above, the value the plain quotient
-    template <int NM, int ORD, int NE> RX_JET_AI jet<NM, ORD, NE> divInv(const jet<NM, ORD, NE>& a, const jet<NM, ORD, NE>& ib, double bv) {
+    template <int NM, int ORD, int NE>
+    RX_JET_AI jet<NM, ORD, NE> divInv(const jet<NM, ORD, NE>& a, const jet<NM, ORD, NE>& ib, double bv) {
       jet<NM, ORD, NE> r = a * ib;
       r.v_ = a.v_ / bv;
       return r;

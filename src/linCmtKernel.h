@@ -248,6 +248,12 @@ namespace lck {
             for (int m = 0; m <= M; ++m) a.G[l][p][r][m] = 0.0;
   }
 
+  // the third-derivative row l of serSum: G[l] += c * a.G[l][.][.][m]
+  inline void serSum3(const SerJet& a, int k, int m, double c, int l, double G[KS][KS][KS]) {
+    for (int p = 0; p < k; ++p)
+      for (int r = 0; r < k; ++r) G[l][p][r] += c * a.G[l][p][r][m];
+  }
+
   // s(z) = sum_m h_m(z) / (m+k)! with its gradient and Hessian in the inputs
   inline void serSum(const SerJet& a, int k, int M, int ord, double *s, double *g,
                      double H[KS][KS], double G[KS][KS][KS]) {
@@ -268,9 +274,7 @@ namespace lck {
       for (int l = 0; l < k; ++l) {
         g[l] += c * a.g[l][m];
         if (ord > 1) for (int p = 0; p < k; ++p) H[l][p] += c * a.H[l][p][m];
-        if (ord > 2)
-          for (int p = 0; p < k; ++p)
-            for (int r = 0; r < k; ++r) G[l][p][r] += c * a.G[l][p][r][m];
+        if (ord > 2) serSum3(a, k, m, c, l, G);
       }
     }
   }

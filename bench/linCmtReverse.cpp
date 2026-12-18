@@ -143,19 +143,24 @@ template <int N> double testB(Model<N>& M, int scen, int q, const int *etaIdx) {
 int main(int argc, char **argv) {
   int which = argc > 1 ? atoi(argv[1]) : 0;
   if (argc > 4) { g_part = atoi(argv[3]); int reps = atoi(argv[4]), sc = argc > 5 ? atoi(argv[5]) : 0; double s = 0, e;
-    const int eta1[3] = {0, 1, 2}, eta2[3] = {0, 1, 4};
+    const int eta1[3] = {0, 1, 2}, eta2[3] = {0, 1, 4}, eta3[3] = {0, 1, 6};
     for (int r = 0; r < reps; ++r) {
       if (which == 0) { Model<3> M = {1, 1, {0.2, 10, 1.5}}; s += atoi(argv[2]) ? testB<3>(M, sc, 3, eta1) : testA<3>(M, sc, &e); }
+      else if (which == 3) { Model<7> M = {3, 1, {4, 40, 8, 80, 3, 200, 1}}; s += atoi(argv[2]) ? testB<7>(M, sc, 3, eta3) : testA<7>(M, sc, &e); }
       else { Model<5> M = {2, 1, {4, 40, 8, 80, 1}}; s += atoi(argv[2]) ? testB<5>(M, sc, 3, eta2) : testA<5>(M, sc, &e); }
     }
     printf("%g\n", s); return 0; }
-  const int eta1[3] = {0, 1, 2}, eta2[3] = {0, 1, 4};
+  const int eta1[3] = {0, 1, 2}, eta2[3] = {0, 1, 4}, eta3[3] = {0, 1, 6};
   for (int scen = 0; scen < 4; ++scen) {
     double e;
     if (which == 0 || which == 2) {
       Model<3> M = {1, 1, {0.2, 10, which == 2 ? 0.02 : 1.5}}; double sc = testA<3>(M, scen, &e);
       printf("P1%s scen %d |ref| %.3g (a) rel err %.2e", which == 2 ? " ka==k10" : "", scen, sc, e);
       printf("  (b) rel err %.2e\n", testB<3>(M, scen, 3, eta1));
+    } else if (which == 3) {
+      Model<7> M = {3, 1, {4, 40, 8, 80, 3, 200, 1}}; testA<7>(M, scen, &e);
+      printf("P3 scen %d (a) rel err %.2e", scen, e);
+      printf("  (b) rel err %.2e\n", testB<7>(M, scen, 3, eta3));
     } else {
       Model<5> M = {2, 1, {4, 40, 8, 80, 1}}; testA<5>(M, scen, &e);
       printf("P2 scen %d (a) rel err %.2e", scen, e);

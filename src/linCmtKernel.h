@@ -21,7 +21,7 @@ namespace stan { namespace math {
 
 namespace lck {
 
-  constexpr int MS = 5;  // states (depot, central, 2 peripherals) + input slot
+  constexpr int MS = 6;  // states (depot, central, 2 peripherals) + input slot + the repeated node of the reverse
 
   inline double val(double x) { return x; }
   template <class U> inline double val(const U& x) { return val(x.val()); }
@@ -301,7 +301,7 @@ namespace lck {
 
   // f[k] = divided difference of x_0..x_k, level by level in one row: level
   // len overwrites cur[i] = f[x_i..x_(i+len)] from cur[i], cur[i+1]
-  template <class T> void ddRow(Prop<T>& p, double t) {
+  template <class T> void ddRow(Prop<T>& p, double t, int rep = -1) {
     using std::exp;
     T cur[MS];
     for (int i = 0; i < p.m; ++i) cur[i] = exp(p.x[i] * t);
@@ -310,7 +310,8 @@ namespace lck {
       for (int i = 0; i + len < p.m; ++i) {
         const int j = i + len;
         const double sv = val(p.x[i]) - val(p.x[j]);
-        if (sv * t < ZTH) cur[i] = ddSeries(p.x, i, j, t);
+        if (i == rep && j == i + 1) cur[i] = t * cur[i];  // the node repeated by the reverse: f[x, x]
+        else if (sv * t < ZTH) cur[i] = ddSeries(p.x, i, j, t);
         else if constexpr (InvDiv<T>::v) cur[i] = divInv(cur[i] - cur[i + 1], p.ix[i * MS + j], sv);
         else cur[i] = (cur[i] - cur[i + 1]) / (p.x[i] - p.x[j]);
       }

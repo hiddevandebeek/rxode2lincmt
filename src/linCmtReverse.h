@@ -69,6 +69,7 @@ namespace lck {
     double t = -1.0;
     bool inf = false;
     T d[MS][MS];  // d[i][k] for node i of p.x
+    Prop<T> pr;   // the interval's propagator (divided differences f), kept with the table
   };
 
   template <class T> void nodeTab(const Prop<T>& p, double t, bool inf, NodeTab<T>& nt) {
@@ -82,7 +83,7 @@ namespace lck {
       Prop<T> q = p;
       q.x = xs;
       q.m = p.m + 1;
-      ddRow(q, t);
+      ddRow(q, t, i);
       for (int k = i; k < p.m; ++k) nt.d[i][k] = q.f[k + 1];
     }
   }
@@ -98,7 +99,8 @@ namespace lck {
                                   const T *yb, T *y0b, RevAcc<T>& acc, const NodeTab<T> *tab = nullptr) {
     Prop<T> p;
     const bool inf = rd != 0.0 || rc != 0.0;
-    makeProp(p, dp, inf, t);
+    if (tab != nullptr) p = tab->pr;
+    else makeProp(p, dp, inf, t);
     const int n = p.n, m = p.m, off = inf ? 0 : 1;
     T w[MS][MS], a[MS], fb[MS];
     a[0] = 1.0;
@@ -233,6 +235,7 @@ namespace lck {
     makeProp(p, dp, inf, r.dt);
     cache.emplace_back();
     nodeTab(p, r.dt, inf, cache.back());
+    cache.back().pr = p;
     return &cache.back();
   }
 

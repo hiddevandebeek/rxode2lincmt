@@ -174,11 +174,27 @@ namespace stan {
       };
       // one Hessian context per jet width (the driver takes the smallest
       // width that holds the differentiated directions)
+      // and per eta-pair pruning width NE (0 = every pair; see hessIndices)
       ThetaCtx<stan::math::jet2<3> > hessCtx3_;
       ThetaCtx<stan::math::jet2<5> > hessCtx5_;
       ThetaCtx<stan::math::jet2<7> > hessCtx7_;
-      template <int NM> ThetaCtx<stan::math::jet2<NM> >& hessCtx() {
-        if constexpr (NM == 3) return hessCtx3_;
+      ThetaCtx<stan::math::jet2<3, 1> > hessCtx31_;
+      ThetaCtx<stan::math::jet2<5, 2> > hessCtx52_;
+      ThetaCtx<stan::math::jet2<5, 3> > hessCtx53_;
+      ThetaCtx<stan::math::jet2<7, 3> > hessCtx73_;
+      ThetaCtx<stan::math::jet2<7, 4> > hessCtx74_;
+      ThetaCtx<stan::math::jet2<7, 5> > hessCtx75_;
+      template <int NM, int NE> ThetaCtx<stan::math::jet2<NM, NE> >& hessCtxPruned() {
+        if constexpr (NM == 3) return hessCtx31_;
+        else if constexpr (NM == 5 && NE == 2) return hessCtx52_;
+        else if constexpr (NM == 5) return hessCtx53_;
+        else if constexpr (NE == 3) return hessCtx73_;
+        else if constexpr (NE == 4) return hessCtx74_;
+        else return hessCtx75_;
+      }
+      template <int NM, int NE> ThetaCtx<stan::math::jet2<NM, NE> >& hessCtx() {
+        if constexpr (NE > 0) return hessCtxPruned<NM, NE>();
+        else if constexpr (NM == 3) return hessCtx3_;
         else if constexpr (NM == 5) return hessCtx5_;
         else return hessCtx7_;
       }
@@ -1456,12 +1472,12 @@ namespace stan {
 
       // The Hessian pass's context: theta as a jet over the q seeded
       // directions idx, its micro constants and disposition.
-      template <int NM>
+      template <int NM, int NE>
       void hessCtxBuild(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
                         const int *idx, int q) {
-        typedef stan::math::jet2<NM> jet2t;
+        typedef stan::math::jet2<NM, NE> jet2t;
         const int n = ncmt_*2 + oral0_;
-        ThetaCtx<jet2t>& cx = hessCtx<NM>();
+        ThetaCtx<jet2t>& cx = hessCtx<NM, NE>();
         cx.pc.clear();
         cx.th.resize(n);
         for (int i = 0; i < n; i++) cx.th(i) = jet2t(theta0(i));
@@ -1494,11 +1510,11 @@ namespace stan {
       // Carried amounts of the one second-order pass of linCmtFwdHess: the jet
       // over the q differentiated directions idx carries A + J d + 1/2 d' H d
       // as value A, gradient J(i, idx) and Hessian (H_kl + H_lk) / 2.
-      template <int NM>
+      template <int NM, int NE>
       void hessCarryYp(const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& J,
                        const double *Hlast, bool quadCarry, const int *idx, int q,
-                       Eigen::Matrix<stan::math::jet2<NM>, Eigen::Dynamic, 1>& yp) const {
-        typedef stan::math::jet2<NM> jet2t;
+                       Eigen::Matrix<stan::math::jet2<NM, NE>, Eigen::Dynamic, 1>& yp) const {
+        typedef stan::math::jet2<NM, NE> jet2t;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
         yp.resize(m);
@@ -1506,7 +1522,7 @@ namespace stan {
           jet2t y(A_[i]);
           for (int a = 0; a < q; a++) {
             y.g_[a] = J(i, idx[a]);
-            if (!quadCarry || Hlast == NULL) continue;
+            if (!quadCarry || Hlast == NULL || a >= jet2t::NR) continue;
             const double *Hi = Hlast + (size_t)i*n*n;
             for (int b = a; b < q; b++)
               y.h_[jet2t::at(a, b)] = 0.5*(Hi[idx[a] + idx[b]*n] + Hi[idx[b] + idx[a]*n]);
@@ -1604,16 +1620,44 @@ namespace stan {
         *val = cp.v_;
       }
 
-      // Full-theta indices differentiated under the ndiff mask (0 = all).
-      int hessIndices(int *idxOut) const {
-        int nd = numDiff_ == 0 ? 127 : numDiff_;
+      // Full-theta indices differentiated under the ndiff mask (0 = all).  The
+      // host marks the parameters that carry a random effect in the bits above
+      // diffHess (the diff bits shifted left by 8, linCmtDiffConstant.h): every
+      // second-order read it makes has one of them as an index, so they take
+      // the first lanes (*ne of them) and the jet drops the pairs of two other
+      // lanes.  No mark: the parameters in order, ka last, every pair kept.
+      int slotBit(int slot) const {
         static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
-        int c = 0;
+        return slot == 2*ncmt_ ? diffKa : bits[slot];
+      }
+      int hessIndices(int *idxOut, int *ne) const {
+        const int nd = numDiff_ == 0 ? 127 : (numDiff_ & 127);
+        const int em = numDiff_ == 0 ? 0 : ((numDiff_ >> 8) & nd);
+        static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
+        int slots[7], c = 0;
         for (int j = 0; j < 2*ncmt_; j++) {
-          if ((nd & bits[j]) != 0) idxOut[c++] = j;
+          if ((nd & bits[j]) != 0) slots[c++] = j;
         }
-        if (oral0_ && (nd & diffKa) != 0) idxOut[c++] = 2*ncmt_;
+        if (oral0_ && (nd & diffKa) != 0) slots[c++] = 2*ncmt_;
+        int e = 0;
+        for (int a = 0; a < c; a++) {
+          if ((em & slotBit(slots[a])) != 0) idxOut[e++] = slots[a];
+        }
+        // the others after the marked ones, in their own order
+        for (int a = 0, w = e; a < c; a++) {
+          if ((em & slotBit(slots[a])) == 0) idxOut[w++] = slots[a];
+        }
+        *ne = e;
         return c;
+      }
+
+      // The jet's pruning width for q lanes of which the first ne are marked: a
+      // width the kernel is built for that holds them, 0 when no pair can go.
+      static int hessPrune(int q, int ne) {
+        if (ne <= 0 || ne > q - 2) return 0;
+        if (q <= 3) return 1;
+        if (q <= 5) return ne <= 2 ? 2 : 3;
+        return ne <= 3 ? 3 : (ne == 4 ? 4 : 5);
       }
 
       // Value, Jacobian and Hessian of the amounts after one step, plus the
@@ -1621,32 +1665,44 @@ namespace stan {
       // Hlast/Hout hold m column-major n x n blocks (block i = amount i);
       // HcOut is n x n.  Only the ndiff-masked entries are differentiated
       // (one jet pass over the q of them); the rest are 0, matching the
-      // zero Jacobian columns updateJfromJs() leaves.  Writes nothing into
+      // zero Jacobian columns updateJfromJs() leaves.  Pairs of two lanes the
+      // host did not mark (hessIndices) are 0 as well.  Writes nothing into
       // Asave_.
       void linCmtFwdHess(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
                          const double *Hlast, bool quadCarry,
                          Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
                          Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Jout,
                          double *Hout, double *HcOut) {
-        int idx[7];
-        const int q = hessIndices(idx);
-        if (q <= 3) hessPass<3>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
-        else if (q <= 5) hessPass<5>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
-        else hessPass<7>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
+        int idx[7], ne = 0;
+        const int q = hessIndices(idx, &ne);
+        const int w = hessPrune(q, ne);
+#define RX_HESS_PASS(NM, NE) hessPass<NM, NE>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut)
+        if (q <= 3) { if (w == 1) RX_HESS_PASS(3, 1); else RX_HESS_PASS(3, 0); }
+        else if (q <= 5) {
+          if (w == 2) RX_HESS_PASS(5, 2);
+          else if (w == 3) RX_HESS_PASS(5, 3);
+          else RX_HESS_PASS(5, 0);
+        } else {
+          if (w == 3) RX_HESS_PASS(7, 3);
+          else if (w == 4) RX_HESS_PASS(7, 4);
+          else if (w == 5) RX_HESS_PASS(7, 5);
+          else RX_HESS_PASS(7, 0);
+        }
+#undef RX_HESS_PASS
       }
 
-      template <int NM>
+      template <int NM, int NE>
       void hessPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
                     const double *Hlast, bool quadCarry, const int *idx, int q,
                     Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
                     Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Jout,
                     double *Hout, double *HcOut) {
-        typedef stan::math::jet2<NM> jet2t;
+        typedef stan::math::jet2<NM, NE> jet2t;
         int m = ncmt_ + oral0_;
         int n = ncmt_*2 + oral0_;
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
         restoreJacTo(&A_[0], J);
-        ThetaCtx<jet2t>& cx = hessCtx<NM>();
+        ThetaCtx<jet2t>& cx = hessCtx<NM, NE>();
         Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret = cx.ret;
         Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ypf = cx.yp;
         ret.resize(m);
@@ -1657,16 +1713,17 @@ namespace stan {
         if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
         ctxKeyBegin();
         ctxKey_.push_back(q);
+        ctxKey_.push_back(NE);
         for (int a = 0; a < q; a++) ctxKey_.push_back(idx[a]);
         for (int i = 0; i < n; i++) ctxKey_.push_back(theta0(i));
-        if (ctxStale(cx)) hessCtxBuild<NM>(theta0, idx, q);
-        hessCarryYp<NM>(J, Hlast, quadCarry, idx, q, ypf);
+        if (ctxStale(cx)) hessCtxBuild<NM, NE>(theta0, idx, q);
+        hessCarryYp<NM, NE>(J, Hlast, quadCarry, idx, q, ypf);
         linCmtKernel<jet2t>(cx.dp, ypf, ret, &cx.pc);
         for (int c = 0; c < m; c++) fx(c) = ret(c).v_;
         jet2t cp;
         if (HcOut != NULL) cp = ret(oral0_) / cx.vc;
         for (int a = 0; a < q; a++) {
-          for (int b = a; b < q; b++) {
+          for (int b = a; b < q && a < jet2t::NR; b++) {
             const int k = idx[a], l = idx[b], at = jet2t::at(a, b);
             for (int c = 0; c < m; c++) {
               Hout[(size_t)c*n*n + k + l*n] = ret(c).h_[at];

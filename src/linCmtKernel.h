@@ -15,7 +15,7 @@
 #include <cmath>
 
 namespace stan { namespace math {
-  template <int NM, int ORD> struct jet;
+  template <int NM, int ORD, int NE> struct jet;
   template <typename T> struct fvar;
 } }
 
@@ -44,12 +44,12 @@ namespace lck {
   // (the series below is lifted to that order, not evaluated on T)
   template <class T> struct Ord { enum { v = 2 }; };
   template <> struct Ord<double> { enum { v = 0 }; };
-  template <int NM, int ORD> struct Ord<stan::math::jet<NM, ORD> > { enum { v = ORD }; };
+  template <int NM, int ORD, int NE> struct Ord<stan::math::jet<NM, ORD, NE> > { enum { v = ORD }; };
   template <> struct Ord<stan::math::fvar<double> > { enum { v = 1 }; };
 
   // second-order jets divide by a reciprocal built once per theta (divInv in linCmtJet.h)
   template <class T> struct InvDiv { enum { v = 0 }; };
-  template <int NM> struct InvDiv<stan::math::jet<NM, 2> > { enum { v = 1 }; };
+  template <int NM, int NE> struct InvDiv<stan::math::jet<NM, 2, NE> > { enum { v = 1 }; };
 
   template <class T> struct Micro {
     int ncmt, oral;

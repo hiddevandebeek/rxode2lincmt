@@ -18,7 +18,45 @@
 namespace stan {
   namespace math {
 
-    template <int NM, int ORD>
+    // the third-order slots of a jet over NM directions of which the first NE are "marked": the monomials
+    // a <= b <= c with a < NE, with the packed indices of the three pairs (second-order slots)
+    constexpr int tri3At(int nm, int i, int j) {
+      if (i > j) { const int s = i; i = j; j = s; }
+      return i * nm - i * (i - 1) / 2 + (j - i);
+    }
+    template <int NM, int NE>
+    struct Tri3 {
+      static constexpr int count() {
+        int c = 0;
+        for (int a = 0; a < NE; ++a) for (int b = a; b < NM; ++b) for (int d = b; d < NM; ++d) ++c;
+        return c;
+      }
+      static constexpr int N = count();
+      struct Slot { int i, j, k, ij, ik, jk; };
+      Slot s[N > 0 ? N : 1];
+      constexpr Tri3() : s() {
+        int c = 0;
+        for (int a = 0; a < NE; ++a)
+          for (int b = a; b < NM; ++b)
+            for (int d = b; d < NM; ++d)
+              s[c++] = Slot{a, b, d, tri3At(NM, a, b), tri3At(NM, a, d), tri3At(NM, b, d)};
+      }
+      // slot of the monomial (a, b, d) in any order, -1 when not carried
+      static int find(int a, int b, int d) {
+        int x[3] = {a, b, d};
+        for (int i = 0; i < 3; ++i)
+          for (int j = i + 1; j < 3; ++j)
+            if (x[j] < x[i]) { const int t = x[i]; x[i] = x[j]; x[j] = t; }
+        int c = 0;
+        for (int p = 0; p < NE; ++p)
+          for (int q = p; q < NM; ++q)
+            for (int r = q; r < NM; ++r, ++c) if (p == x[0] && q == x[1] && r == x[2]) return c;
+        return -1;
+      }
+    };
+    template <int NM, int NE> inline constexpr Tri3<NM, NE> tri3Tab{};
+
+    template <int NM, int ORD, int NE = 0>
     struct jet {
       static constexpr int NH = ORD > 1 ? NM * (NM + 1) / 2 : 0;
       double v_;
@@ -27,6 +65,11 @@ namespace stan {
       double g_[NP];
       static constexpr int NHP = (NH + 1) / 2 * 2;  // padded to vector pairs
       double h_[NHP > 0 ? NHP : 1];  // packed upper triangle, row by row
+      // ORD 3: the third derivatives d3/(x_a x_b x_c), a <= b <= c, kept only when a < NE (at least one of
+      // the first NE directions is in the monomial); the others are not carried
+      static constexpr int NT = ORD > 2 ? Tri3<NM, NE>::N : 0;
+      static constexpr int NTP = (NT + 1) / 2 * 2;
+      double t_[NTP > 0 ? NTP : 1];
 
       // Left uninitialised: the kernel's work arrays are written before they are read
       // (a zeroing constructor cost more than the arithmetic on the short lanes).
@@ -39,6 +82,7 @@ namespace stan {
       inline void clear() {
         for (int i = 0; i < NP; ++i) g_[i] = 0.0;
         for (int i = 0; i < NHP; ++i) h_[i] = 0.0;
+        if constexpr (ORD > 2) for (int i = 0; i < NTP; ++i) t_[i] = 0.0;
       }
       inline double val() const { return v_; }
       static inline jet seed(double v, int j) {
@@ -66,19 +110,47 @@ namespace stan {
     // the template width: fully unrolled)
 #define RX_JET_UNROLL _Pragma("GCC unroll 16")
 
-    // r = f(a) from f, f', f'': g = f' a.g, h = f' a.h + f'' a.g a.g'
-    template <int NM, int ORD>
-    inline jet<NM, ORD> jetLift(const jet<NM, ORD>& a, double f, double f1, double f2) {
-      jet<NM, ORD> r(f, typename jet<NM, ORD>::Raw());
+    // third-order part of a product: d3(ab) = a b3 + a3 b + sum over the 3 splits of (a1 b2 + a2 b1);
+    // ACC adds to out (madd), else assigns
+    template <bool ACC, int NM, int NE>
+    inline __attribute__((always_inline)) void t3Prod(double *out, const double *at, const double *bt,
+                                                    const double *ag, const double *ah, double av,
+                                                    const double *bg, const double *bh, double bv) {
+      constexpr const Tri3<NM, NE>& tb = tri3Tab<NM, NE>;
+      _Pragma("GCC unroll 8")
+      for (int t = 0; t < Tri3<NM, NE>::N; ++t) {
+        const auto& q = tb.s[t];
+        const double v = av * bt[t] + at[t] * bv + ag[q.i] * bh[q.jk] + ag[q.j] * bh[q.ik] + ag[q.k] * bh[q.ij] +
+                         ah[q.ij] * bg[q.k] + ah[q.ik] * bg[q.j] + ah[q.jk] * bg[q.i];
+        if constexpr (ACC) out[t] += v; else out[t] = v;
+      }
+    }
+    // third-order part of f(a): f1 a3 + f2 (a1 a2 over the 3 splits) + f3 a1 a1 a1
+    template <int NM, int NE>
+    inline __attribute__((always_inline)) void t3Lift(double *out, const double *at, const double *ag,
+                                                    const double *ah, double f1, double f2, double f3) {
+      constexpr const Tri3<NM, NE>& tb = tri3Tab<NM, NE>;
+      _Pragma("GCC unroll 8")
+      for (int t = 0; t < Tri3<NM, NE>::N; ++t) {
+        const auto& q = tb.s[t];
+        out[t] = f1 * at[t] + f2 * (ag[q.i] * ah[q.jk] + ag[q.j] * ah[q.ik] + ag[q.k] * ah[q.ij]) +
+                 f3 * ag[q.i] * ag[q.j] * ag[q.k];
+      }
+    }
+
+    // r = f(a) from f, f', f'', f''': g = f' a.g, h = f' a.h + f'' a.g a.g'
+    template <int NM, int ORD, int NE>
+    inline jet<NM, ORD, NE> jetLift(const jet<NM, ORD, NE>& a, double f, double f1, double f2, double f3 = 0.0) {
+      jet<NM, ORD, NE> r(f, typename jet<NM, ORD, NE>::Raw());
       if constexpr (ORD == 1) {
         const jv2 s = jsplat(f1);
         RX_JET_UNROLL
-        for (int k = 0; k < jet<NM, ORD>::NP / 2; ++k) jvp(r.g_)[k] = s * jvp(a.g_)[k];
+        for (int k = 0; k < jet<NM, ORD, NE>::NP / 2; ++k) jvp(r.g_)[k] = s * jvp(a.g_)[k];
         return r;
       } else {
         const jv2 s1 = jsplat(f1);
         RX_JET_UNROLL
-        for (int k = 0; k < jet<NM, ORD>::NHP / 2; ++k) jvp(r.h_)[k] = s1 * jvp(a.h_)[k];
+        for (int k = 0; k < jet<NM, ORD, NE>::NHP / 2; ++k) jvp(r.h_)[k] = s1 * jvp(a.h_)[k];
         int p = 0;
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
@@ -90,14 +162,15 @@ namespace stan {
           RX_JET_UNROLL
           for (; j < NM; ++j, ++p) r.h_[p] += f2 * a.g_[i] * a.g_[j];
         }
+        if constexpr (ORD > 2) t3Lift<NM, NE>(r.t_, a.t_, a.g_, a.h_, f1, f2, f3);
         return r;
       }
     }
 
 // the lanes are short: a call per operator costs more than the arithmetic
 #define RX_JET_AI inline __attribute__((always_inline))
-#define RX_JET_T template <int NM, int ORD>
-#define RX_JET jet<NM, ORD>
+#define RX_JET_T template <int NM, int ORD, int NE>
+#define RX_JET jet<NM, ORD, NE>
     RX_JET_T RX_JET_AI RX_JET operator+(const RX_JET& a, const RX_JET& b) {
       RX_JET r(a.v_ + b.v_, typename RX_JET::Raw());
       if constexpr (ORD == 1) {
@@ -109,6 +182,7 @@ namespace stan {
       }
       RX_JET_UNROLL
       for (int k = 0; k < RX_JET::NHP / 2; ++k) jvp(r.h_)[k] = jvp(a.h_)[k] + jvp(b.h_)[k];
+      if constexpr (ORD > 2) for (int k = 0; k < RX_JET::NTP / 2; ++k) jvp(r.t_)[k] = jvp(a.t_)[k] + jvp(b.t_)[k];
       return r;
     }
     RX_JET_T RX_JET_AI RX_JET operator-(const RX_JET& a, const RX_JET& b) {
@@ -122,6 +196,7 @@ namespace stan {
       }
       RX_JET_UNROLL
       for (int k = 0; k < RX_JET::NHP / 2; ++k) jvp(r.h_)[k] = jvp(a.h_)[k] - jvp(b.h_)[k];
+      if constexpr (ORD > 2) for (int k = 0; k < RX_JET::NTP / 2; ++k) jvp(r.t_)[k] = jvp(a.t_)[k] - jvp(b.t_)[k];
       return r;
     }
     RX_JET_T RX_JET_AI RX_JET operator*(const RX_JET& a, double b) {
@@ -138,6 +213,7 @@ namespace stan {
         const jv2 sb = jsplat(b);
         RX_JET_UNROLL
         for (int k = 0; k < RX_JET::NHP / 2; ++k) jvp(r.h_)[k] = jvp(a.h_)[k] * sb;
+      if constexpr (ORD > 2) for (int k = 0; k < RX_JET::NTP / 2; ++k) jvp(r.t_)[k] = jvp(a.t_)[k] * sb;
       }
       return r;
     }
@@ -166,6 +242,7 @@ namespace stan {
           RX_JET_UNROLL
           for (; j < NM; ++j, ++p) r.h_[p] += a.g_[i] * b.g_[j] + a.g_[j] * b.g_[i];
         }
+        if constexpr (ORD > 2) t3Prod<false, NM, NE>(r.t_, a.t_, b.t_, a.g_, a.h_, a.v_, b.g_, b.h_, b.v_);
       }
       return r;
     }
@@ -190,6 +267,7 @@ namespace stan {
           RX_JET_UNROLL
           for (; j < NM; ++j, ++p) y.h_[p] += a.g_[i] * b.g_[j] + a.g_[j] * b.g_[i];
         }
+        if constexpr (ORD > 2) t3Prod<true, NM, NE>(y.t_, a.t_, b.t_, a.g_, a.h_, a.v_, b.g_, b.h_, b.v_);
       }
       y.v_ += a.v_ * b.v_;
     }
@@ -202,7 +280,7 @@ namespace stan {
     RX_JET_T RX_JET_AI RX_JET operator+(const RX_JET& a) { return a; }
     RX_JET_T RX_JET_AI RX_JET inv(const RX_JET& b) {
       const double r = 1.0 / b.v_;
-      return jetLift(b, r, -r * r, 2.0 * r * r * r);
+      return jetLift(b, r, -r * r, 2.0 * r * r * r, -6.0 * r * r * r * r);
     }
     // quotients: the value is the plain quotient, as fvar's
     RX_JET_T RX_JET_AI RX_JET operator/(const RX_JET& a, const RX_JET& b) {
@@ -220,8 +298,8 @@ namespace stan {
       }
     }
     // a / b with ib = inv(b) built once: the product of the operator/ above, the value the plain quotient
-    template <int NM> RX_JET_AI jet<NM, 2> divInv(const jet<NM, 2>& a, const jet<NM, 2>& ib, double bv) {
-      jet<NM, 2> r = a * ib;
+    template <int NM, int ORD, int NE> RX_JET_AI jet<NM, ORD, NE> divInv(const jet<NM, ORD, NE>& a, const jet<NM, ORD, NE>& ib, double bv) {
+      jet<NM, ORD, NE> r = a * ib;
       r.v_ = a.v_ / bv;
       return r;
     }
@@ -244,6 +322,7 @@ namespace stan {
         const jv2 sb = jsplat(b);
         RX_JET_UNROLL
         for (int k = 0; k < RX_JET::NHP / 2; ++k) jvp(r.h_)[k] = jvp(a.h_)[k] / sb;
+      if constexpr (ORD > 2) for (int k = 0; k < RX_JET::NTP / 2; ++k) jvp(r.t_)[k] = jvp(a.t_)[k] / sb;
       }
       return r;
     }
@@ -259,6 +338,7 @@ namespace stan {
       }
       RX_JET_UNROLL
       for (int k = 0; k < RX_JET::NHP / 2; ++k) jvp(a.h_)[k] += jvp(b.h_)[k];
+      if constexpr (ORD > 2) for (int k = 0; k < RX_JET::NTP / 2; ++k) jvp(a.t_)[k] += jvp(b.t_)[k];
       return a;
     }
     RX_JET_T RX_JET_AI RX_JET& operator-=(RX_JET& a, const RX_JET& b) {
@@ -272,6 +352,7 @@ namespace stan {
       }
       RX_JET_UNROLL
       for (int k = 0; k < RX_JET::NHP / 2; ++k) jvp(a.h_)[k] -= jvp(b.h_)[k];
+      if constexpr (ORD > 2) for (int k = 0; k < RX_JET::NTP / 2; ++k) jvp(a.t_)[k] -= jvp(b.t_)[k];
       return a;
     }
     RX_JET_T RX_JET_AI RX_JET& operator+=(RX_JET& a, double b) { a.v_ += b; return a; }
@@ -296,20 +377,21 @@ namespace stan {
 
     RX_JET_T RX_JET_AI RX_JET exp(const RX_JET& a) {
       const double e = std::exp(a.v_);
-      return jetLift(a, e, e, e);
+      return jetLift(a, e, e, e, e);
     }
     RX_JET_T RX_JET_AI RX_JET sqrt(const RX_JET& a) {
       const double s = std::sqrt(a.v_);
-      return jetLift(a, s, 0.5 / s, -0.25 / (s * a.v_));
+      return jetLift(a, s, 0.5 / s, -0.25 / (s * a.v_), 0.375 / (s * a.v_ * a.v_));
     }
     RX_JET_T RX_JET_AI RX_JET log(const RX_JET& a) {
       const double n = std::numeric_limits<double>::quiet_NaN();
       if (a.v_ < 0.0) return jetLift(a, n, n, n);
-      return jetLift(a, std::log(a.v_), 1.0 / a.v_, -1.0 / (a.v_ * a.v_));
+      return jetLift(a, std::log(a.v_), 1.0 / a.v_, -1.0 / (a.v_ * a.v_), 2.0 / (a.v_ * a.v_ * a.v_));
     }
-    RX_JET_T RX_JET_AI RX_JET square(const RX_JET& a) { return jetLift(a, a.v_ * a.v_, 2.0 * a.v_, 2.0); }
+    RX_JET_T RX_JET_AI RX_JET square(const RX_JET& a) { return jetLift(a, a.v_ * a.v_, 2.0 * a.v_, 2.0, 0.0); }
     RX_JET_T RX_JET_AI RX_JET pow(const RX_JET& a, double b) {
-      return jetLift(a, std::pow(a.v_, b), b * std::pow(a.v_, b - 1.0), b * (b - 1.0) * std::pow(a.v_, b - 2.0));
+      return jetLift(a, std::pow(a.v_, b), b * std::pow(a.v_, b - 1.0), b * (b - 1.0) * std::pow(a.v_, b - 2.0),
+                     b * (b - 1.0) * (b - 2.0) * std::pow(a.v_, b - 3.0));
     }
     RX_JET_T RX_JET_AI RX_JET pow(const RX_JET& a, const RX_JET& b) {
       RX_JET r = exp(b * log(a));
@@ -342,16 +424,16 @@ namespace stan {
 }
 
 namespace std {
-  template <int NM, int ORD>
-  struct numeric_limits<stan::math::jet<NM, ORD> > : public numeric_limits<double> {};
+  template <int NM, int ORD, int NE>
+  struct numeric_limits<stan::math::jet<NM, ORD, NE> > : public numeric_limits<double> {};
 }
 
 namespace Eigen {
   // The costs are deliberately those of stan's fvar (Eigen_NumTraits.hpp), not
   // scaled by the width: Eigen uses them to decide how far to unroll a small
   // matrix product, and a different unrolling reassociates the sum.
-  template <int NM, int ORD>
-  struct NumTraits<stan::math::jet<NM, ORD> > : GenericNumTraits<stan::math::jet<NM, ORD> > {
+  template <int NM, int ORD, int NE>
+  struct NumTraits<stan::math::jet<NM, ORD, NE> > : GenericNumTraits<stan::math::jet<NM, ORD, NE> > {
     enum {
       RequireInitialization = 1,
       ReadCost = 2 * NumTraits<double>::ReadCost,
@@ -360,21 +442,21 @@ namespace Eigen {
     };
     static int digits10() { return std::numeric_limits<double>::digits10; }
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD>, double, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD, NE>, double, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<double, stan::math::jet<NM, ORD>, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<double, stan::math::jet<NM, ORD, NE>, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD>, int, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD, NE>, int, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<int, stan::math::jet<NM, ORD>, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<int, stan::math::jet<NM, ORD, NE>, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
 }
 #endif

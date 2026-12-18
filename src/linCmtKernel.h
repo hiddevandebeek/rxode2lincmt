@@ -15,7 +15,7 @@
 #include <cmath>
 
 namespace stan { namespace math {
-  template <int NM, int ORD> struct jet;
+  template <int NM, int ORD, int NE> struct jet;
   template <typename T> struct fvar;
 } }
 
@@ -44,12 +44,12 @@ namespace lck {
   // (the series below is lifted to that order, not evaluated on T)
   template <class T> struct Ord { enum { v = 2 }; };
   template <> struct Ord<double> { enum { v = 0 }; };
-  template <int NM, int ORD> struct Ord<stan::math::jet<NM, ORD> > { enum { v = ORD }; };
+  template <int NM, int ORD, int NE> struct Ord<stan::math::jet<NM, ORD, NE> > { enum { v = ORD }; };
   template <> struct Ord<stan::math::fvar<double> > { enum { v = 1 }; };
 
   // second-order jets divide by a reciprocal built once per theta (divInv in linCmtJet.h)
   template <class T> struct InvDiv { enum { v = 0 }; };
-  template <int NM> struct InvDiv<stan::math::jet<NM, 2> > { enum { v = 1 }; };
+  template <int NM, int ORD, int NE> struct InvDiv<stan::math::jet<NM, ORD, NE> > { enum { v = ORD >= 2 }; };
 
   template <class T> struct Micro {
     int ncmt, oral;
@@ -138,7 +138,7 @@ namespace lck {
 
   // elimination-phase rates (positive) of the mammillary part: ncmt values.
   // 3 cmt: the value roots, then two Newton steps on T that pin the value so
-  // the derivatives come out exact to 2nd order.
+  // the derivatives come out exact to the order of T (one chord step per order).
   template <class T> int disposition(const Micro<T>& m, T *lam) {
     if (m.ncmt == 1) {
       lam[0] = m.k10;
@@ -171,7 +171,7 @@ namespace lck {
         T c = (((x - a2) * x + a1) * x - a0) / pv;
         l = x - (c - val(c));
       }
-      if (Ord<T>::v >= 2) {
+      for (int step = 2; step <= Ord<T>::v; ++step) {  // one more chord step per order
         T c = (((l - a2) * l + a1) * l - a0) / pv;
         l = l - (c - val(c));
       }
@@ -210,7 +210,16 @@ namespace lck {
   // and their derivatives in the inputs, h_m <- h_m + z h_{m-1}
   struct SerJet {
     double v[MH + 1], g[KS][MH + 1], H[KS][KS][MH + 1];
+    double G[KS][KS][KS][MH + 1];  // third derivatives, filled only for ord 3
   };
+  // third-derivative recursion of serAdd (ord 3): the product rule on z h_(m-1)
+  inline void serAdd3(SerJet& a, double z, int q, int k, int m) {
+    for (int l = 0; l < k; ++l)
+      for (int p = 0; p < k; ++p)
+        for (int r = 0; r < k; ++r)
+          a.G[l][p][r][m] += z * a.G[l][p][r][m - 1] + (l == q ? a.H[p][r][m - 1] : 0.0) +
+                             (p == q ? a.H[l][r][m - 1] : 0.0) + (r == q ? a.H[l][p][m - 1] : 0.0);
+  }
   inline void serAdd(SerJet& a, double z, int q, int k, int M, int ord) {
     for (int m = 1; m <= M; ++m) {
       a.v[m] += z * a.v[m - 1];
@@ -221,6 +230,7 @@ namespace lck {
         for (int p = 0; p < k; ++p)
           a.H[l][p][m] += z * a.H[l][p][m - 1] + (l == q ? a.g[p][m - 1] : 0.0) +
                           (p == q ? a.g[l][m - 1] : 0.0);
+      if (ord > 2) serAdd3(a, z, q, k, m);
     }
   }
 
@@ -231,17 +241,25 @@ namespace lck {
       for (int p = 0; p < k && ord > 1; ++p)
         for (int m = 0; m <= M; ++m) a.H[l][p][m] = 0.0;
     }
+    if (ord > 2)
+      for (int l = 0; l < k; ++l)
+        for (int p = 0; p < k; ++p)
+          for (int r = 0; r < k; ++r)
+            for (int m = 0; m <= M; ++m) a.G[l][p][r][m] = 0.0;
   }
 
   // s(z) = sum_m h_m(z) / (m+k)! with its gradient and Hessian in the inputs
   inline void serSum(const SerJet& a, int k, int M, int ord, double *s, double *g,
-                     double H[KS][KS]) {
+                     double H[KS][KS], double G[KS][KS][KS]) {
     double c = 1.0;  // 1 / (m+k)!
     for (int q = 2; q <= k; ++q) c /= q;
     *s = 0.0;
     for (int l = 0; l < k; ++l) {
       g[l] = 0.0;
-      for (int p = 0; p < k; ++p) H[l][p] = 0.0;
+      for (int p = 0; p < k; ++p) {
+        H[l][p] = 0.0;
+        for (int r = 0; r < k && ord > 2; ++r) G[l][p][r] = 0.0;
+      }
     }
     for (int m = 0; m <= M; ++m) {
       if (m > 0) c /= (m + k);
@@ -250,8 +268,23 @@ namespace lck {
       for (int l = 0; l < k; ++l) {
         g[l] += c * a.g[l][m];
         if (ord > 1) for (int p = 0; p < k; ++p) H[l][p] += c * a.H[l][p][m];
+        if (ord > 2)
+          for (int p = 0; p < k; ++p)
+            for (int r = 0; r < k; ++r) G[l][p][r] += c * a.G[l][p][r][m];
       }
     }
+  }
+
+  // the cubic Taylor term sum_{l<=p<=r} G[l][p][r] d_l d_p d_r / (multiplicities)
+  template <class T> T serCubic(double G[KS][KS][KS], const T *d, int k) {
+    T r = 0.0;
+    for (int l = 0; l < k; ++l)
+      for (int p = l; p < k; ++p)
+        for (int q = p; q < k; ++q) {
+          const double w = l == q ? 1.0 / 6.0 : (l == p || p == q ? 0.5 : 1.0);
+          r = r + w * G[l][p][q] * (d[l] * d[p] * d[q]);
+        }
+    return r;
   }
 
   // exp(x_j t) t^k s(z) on T: s is built in doubles with its derivatives in
@@ -261,7 +294,7 @@ namespace lck {
     using std::exp;
     const int k = j - i, ord = Ord<T>::v;
     T z[KS];
-    double zv[KS], s, g[KS], H[KS][KS];
+    double zv[KS], s, g[KS], H[KS][KS], G[KS][KS][KS];
     for (int l = 0; l < k; ++l) {
       z[l] = (x[i + l] - x[j]) * t;
       zv[l] = val(z[l]);
@@ -272,7 +305,7 @@ namespace lck {
     SerJet a;
     serInit(a, k, M, ord);
     for (int q = 0; q < k; ++q) serAdd(a, zv[q], q, k, M, ord);
-    serSum(a, k, M, ord, &s, g, H);
+    serSum(a, k, M, ord, &s, g, H, G);
     T r = s;
     T d[KS];
     for (int l = 0; l < k && ord > 0; ++l) {
@@ -281,6 +314,7 @@ namespace lck {
     }
     for (int l = 0; l < k && ord > 1; ++l)
       for (int p = l; p < k; ++p) r = r + (l == p ? 0.5 : 1.0) * H[l][p] * (d[l] * d[p]);
+    if (ord > 2) r = r + serCubic<T>(G, d, k);
     double tk = 1.0;
     for (int q = 0; q < k; ++q) tk *= t;
     return exp(x[j] * t) * r * tk;

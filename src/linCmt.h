@@ -1724,14 +1724,16 @@ namespace stan {
       // some wasted arithmetic on the rows that do not reach the tail
       // (steady state, and shapes the window cannot factor), a small
       // minority of a solve.
-      void linCmtDualJac(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn,
+      // With toSave the Jacobian may be written into Asave_ only (true returned; Js untouched)
+      bool linCmtDualJac(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn,
                          Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
-                         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
+                         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js, bool toSave = false) {
         const int p = (int)thetaIn.size();
         if (p < 1 || p > RX_LINCMT_DUAL_MAX) linCmtFwdJac(thetaIn, fx, Js);
-        else if (p <= 3) dualPass<3>(thetaIn, p, fx, Js);
-        else if (p <= 5) dualPass<5>(thetaIn, p, fx, Js);
-        else dualPass<7>(thetaIn, p, fx, Js);
+        else if (p <= 3) return dualPass<3>(thetaIn, p, fx, Js, toSave);
+        else if (p <= 5) return dualPass<5>(thetaIn, p, fx, Js, toSave);
+        else return dualPass<7>(thetaIn, p, fx, Js, toSave);
+        return false;
       }
 
       // The carried amounts as a jet over the seeded directions: value A, gradient
@@ -1767,10 +1769,22 @@ namespace stan {
         }
       }
 
+      // The Jacobian in the carried Asave_ layout, straight from the seed lanes (no m x n matrix)
       template <int N>
-      void dualPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn, int p,
+      void dualJacToSave(const ThetaCtx<stan::math::dualN<N> >& cx) {
+        const int m = ncmt_ + oral0_, w = 2*ncmt_ + oral0_;
+        for (int i = oral0_; i < m; i++) {
+          double *row = &Asave_[m + w*(i - oral0_)];
+          for (int k = 0; k < w; k++) row[k] = cx.lane[k] >= 0 ? cx.ret(i).g_[cx.lane[k]] : 0.0;
+        }
+        if (oral0_) Asave_[m + w*ncmt_] = cx.lane[2*ncmt_] >= 0 ? cx.ret(0).g_[cx.lane[2*ncmt_]] : 0.0;
+      }
+
+      // Returns true when the Jacobian went to Asave_ (toSave and the seeds are unit lanes), else Js
+      template <int N>
+      bool dualPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn, int p,
                     Eigen::Matrix<double, Eigen::Dynamic, 1>& fx,
-                    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
+                    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js, bool toSave = false) {
         typedef stan::math::dualN<N> dv;
         const int m = ncmt_ + oral0_;
         ThetaCtx<dv>& cx = dualCtx<N>();
@@ -1785,11 +1799,14 @@ namespace stan {
         if (type_ == linCmtNormal) dualCarryYp<N>(cx);
         linCmtKernel<dv>(cx.dp, cx.yp, cx.ret, &cx.pc);
         saveAlast<dv>(cx.ret);
+        toSave = toSave && cx.laneOk;
         for (int k = 0; k < m; k++) {
           fx(k, 0) = cx.ret(k, 0).v_;
-          for (int j = 0; j < p; j++) Js(k, j) = cx.ret(k, 0).g_[j];
+          if (!toSave) for (int j = 0; j < p; j++) Js(k, j) = cx.ret(k, 0).g_[j];
         }
         for (int i = 0; i < m; i++) Asave_[i] = fx(i, 0);
+        if (toSave) dualJacToSave<N>(cx);
+        return toSave;
       }
 
       Eigen::Matrix<double, Eigen::Dynamic, 1>

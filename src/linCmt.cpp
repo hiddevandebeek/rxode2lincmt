@@ -255,6 +255,8 @@ typedef struct linB_s {
   const void *memoOwner = NULL;
   // Jg is computed when a read asks for it (a full row leaves it stale)
   bool jgStale = false;
+  // J is not built: this row's Jacobian is in its linCmtSave slot only (restored when a read asks)
+  bool jSaved = false;
   // Whether the solve on this thread slot reads the second-order steps (set
   // by linCmtSetHessThread()): 1 yes, 0 no, -1 never set (follow ndiff).
   int hessThread = -1;
@@ -2601,6 +2603,13 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                        which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
+// A read of J or Jg after a row that kept its Jacobian in the save slot only
+static inline void linCmtBrestoreJ(linB_t &lcb, rx_solving_options_ind *ind, int which1, int which2) {
+  if (!lcb.jSaved || which2 < 0 || (which1 < 0 && which1 != -2)) return;
+  lcb.lc.restoreJacTo(IND(ind, linCmtSave), lcb.J);
+  lcb.jSaved = false;
+}
+
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run.  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
@@ -2611,6 +2620,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                 int ncmt, int oral0, int which1, int which2, int trans,
                                 double p1, double v1, double p2, double p3,
                                 double p4, double p5, double ka, double *out) {
+  linCmtBrestoreJ(lcb, ind, which1, which2);
   if (linCmtBread(lcb, which1, which2, out)) return true;
   // A dose-time/carry sentinel may touch lc state between value calls;
   // pure reads (above) do not.  Drop the last-row value memo either way --
@@ -2724,7 +2734,10 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else {
     // every other AD row: the one kernel, all directions in one pass
     lcBump(linCmtSeqDualN);
-    lcb.lc.linCmtDualJac(thetaSens, lcb.fx, lcb.Js);
+    if (lcb.lc.linCmtDualJac(thetaSens, lcb.fx, lcb.Js, true)) {
+      lcb.jSaved = true;
+      return;
+    }
   }
   lcb.lc.updateJfromJs(lcb.J, lcb.Js);
   lcb.lc.saveJac(lcb.J);
@@ -2941,6 +2954,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    double *a, const double *r, int ncmt, int oral0, int trans,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens) {
+  lcb.jSaved = false;
   if ((!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11) {
     lcBump(linCmtValRestN);
     double *acur = getAdvan(idx);

@@ -83,3 +83,18 @@ for (.ncmt in 1:3) {
 test_that("a wrong carried-state length is an error", {
   expect_error(.lcCall(1.0, .lcPar, 2L, 0L, c(100, 0, 0), numeric(2), FALSE), "Alast0 size")
 })
+
+test_that("equal peripheral rates (k21 == k31) give the closed-form concentration", {
+  # q / vp == q2 / vp2: p(k21) = 0 sits on the bracket end of the cubic roots
+  .par <- c(cl = 2, v = 20, q = 3, vp = 30, q2 = 1, vp2 = 10, ka = 1.1)
+  for (.oral0 in 0:1) {
+    .nstate <- 3L + .oral0
+    .a0 <- c(100, numeric(.nstate - 1L))
+    .K <- .lcK(.par, 3L, .oral0)
+    for (.dt in c(0.1, 1, 5)) {
+      .r <- .lcCall(.dt, .par, 3L, .oral0, .a0, numeric(.nstate), FALSE)
+      .amt <- .lcAmounts(.K, .dt, .a0)
+      expect_equal(.r$val, .amt[.oral0 + 1L] / .par[["v"]], tolerance = 1e-8)
+    }
+  }
+})

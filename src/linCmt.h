@@ -170,7 +170,11 @@ namespace stan {
         lck::Disp<T> dp;
         lck::PropCache<T> pc;  // per-dt divided differences (dual and Hessian pass)
         T vc;
-        ThetaCtx() : ok(false) {}
+        // dual pass: the lane each parameter is the unit seed of (-1: none), laneOk when every
+        // parameter is a unit seed or free of the seeds (the carry then gathers instead of multiplying)
+        int lane[7];
+        bool laneOk;
+        ThetaCtx() : ok(false), laneOk(false) {}
       };
       // one Hessian context per jet width (the driver takes the smallest
       // width that holds the differentiated directions)
@@ -1489,6 +1493,26 @@ namespace stan {
         dv ka = 0.0;
         if (oral0_) ka = cx.th[ncmt_*2];
         linCmtDisp<dv>(g, ka, cx.dp);
+        dualLanes<N>(cx);
+      }
+
+      // Which lane each parameter seeds: a parameter that is exactly one unit seed makes the
+      // carried gradient lane a copy of its Jacobian column; anything else keeps the product.
+      template <int N>
+      void dualLanes(ThetaCtx<stan::math::dualN<N> >& cx) const {
+        const int n = ncmt_*2 + oral0_;
+        unsigned used = 0;
+        cx.laneOk = true;
+        for (int k = 0; k < n; k++) {
+          cx.lane[k] = -1;
+          for (int l = 0; l < N; l++) {
+            const double g = cx.th(k).g_[l];
+            if (g == 0.0) continue;
+            if (g != 1.0 || cx.lane[k] >= 0 || (used >> l & 1u)) cx.laneOk = false;
+            cx.lane[k] = l;
+            used |= 1u << l;
+          }
+        }
       }
 
       // Carried amounts of the one second-order pass of linCmtFwdHess: the jet
@@ -1732,6 +1756,10 @@ namespace stan {
           for (int c = 0; c < nk; c++) {
             const int k = kk[c];
             const double jv = i >= oral0_ ? Jr[w*(i - oral0_) + k] : (k == 2*ncmt_ ? Jr[w*ncmt_] : 0.0);
+            if (cx.laneOk) {
+              if (cx.lane[k] >= 0) y.g_[cx.lane[k]] = jv;
+              continue;
+            }
             const stan::math::jv2 s = stan::math::jsplat(jv);
             for (int l = 0; l < dv::NP / 2; l++) stan::math::jvp(y.g_)[l] += s * stan::math::jvp(cx.th(k).g_)[l];
           }

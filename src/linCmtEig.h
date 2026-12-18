@@ -375,7 +375,8 @@ namespace lck {
     }
     if (s.oral) { cadd(ud, acc); cmul(ud, ud, T(-1.0 / expm1T(T(-s.ka * tau)))); }
   }
-  template <int NC, class T, class C> void eigSsInfAdj(const EigSys<T>& s, const Rec& rc, const T *wk, EigSweep<NC, T, C>& sw,
+  template <int NC, class T, class C> void eigSsInfAdj(const EigSys<T>& s, const Rec& rc, const T *wk,
+                                                       EigSweep<NC, T, C>& sw,
                                                        EigRecBar<T, C> *b) {
     for (int i = 0; i < NC; ++i)
       for (int j = 0; j < NC; ++j) cmadd(sw.M[i][j], sw.u[i], T(-wk[1 + j] / s.mu[i]));

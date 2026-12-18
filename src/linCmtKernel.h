@@ -121,6 +121,7 @@ namespace lck {
       if ((p > 0.0) == pos) hi = x; else lo = x;
       const double dp = (3.0 * x - 2.0 * a2) * x + a1;
       double xn = x - p / dp;
+      if (!std::isfinite(xn)) xn = 0.5 * (lo + hi);  // p'(x) = 0 on the iterate
       if ((near && newtonDone(x, xn - x, a2, dp)) || std::fabs(xn - x) <= 1e-17 * std::fabs(xn)) return xn;
       if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
       x = xn;
@@ -150,7 +151,8 @@ namespace lck {
       T dk = m.k10 - m.k21;
       T d = sqrt(dk * dk + m.k12 * (m.k12 + 2.0 * (m.k10 + m.k21)));
       lam[1] = 0.5 * (s + d);
-      lam[0] = m.k10 * m.k21 / lam[1];
+      // no elimination and no distribution (cl = q = 0): both rates are 0, not 0/0
+      lam[0] = val(lam[1]) > 0.0 ? m.k10 * m.k21 / lam[1] : T(0.0);
       return 2;
     }
     T a2 = m.k10 + m.k12 + m.k13 + m.k21 + m.k31;
@@ -502,25 +504,34 @@ namespace lck {
     ssSolve(dp, tau, y);
   }
 
-  // state at the start of an infusion (rates rd, rc for dur) repeated every tau
+  // infinite infusion: y = -A^-1 b, every compartment in closed form
+  template <class T> void ssInfinite(const Micro<T>& mc, double rd, double rc, T *y) {
+    int c = mc.oral;
+    if (mc.oral) y[0] = rd / mc.ka;
+    y[c] = (rc + rd) / mc.k10;
+    if (mc.ncmt > 1) y[c + 1] = y[c] * mc.k12 / mc.k21;
+    if (mc.ncmt > 2) y[c + 2] = y[c] * mc.k13 / mc.k31;
+  }
+
+  // state at the start of an infusion (rates rd, rc for dur) repeated every tau.
+  // dur > tau: dur = n tau + r; the n overlapping infusions are a constant
+  // rate n * rate (infinite infusion), the rest an infusion of length r.
   template <class T> void ssInfusion(const Disp<T>& dp, double rd, double rc, double dur,
                                      double tau, T *y) {
     int n = dp.mc.oral + dp.mc.ncmt;
+    if (dur > tau) {
+      const double nr = std::floor(dur / tau);
+      T yc[MS];
+      ssInfinite(dp.mc, nr * rd, nr * rc, yc);
+      ssInfusion(dp, rd, rc, dur - nr * tau, tau, y);
+      for (int i = 0; i < n; ++i) y[i] = y[i] + yc[i];
+      return;
+    }
     T zero[MS], z[MS];
     for (int i = 0; i < n; ++i) zero[i] = 0.0;
     propagate(dp, zero, rd, rc, dur, z);
     propagate(dp, z, 0.0, 0.0, tau - dur, y);
     ssSolve(dp, tau, y);
-  }
-
-  // infinite infusion: y = -A^-1 b, every compartment in closed form
-  template <class T> void ssInfinite(const Micro<T>& mc, double rd, double rc, T *y) {
-    int c = mc.oral, n = mc.oral + mc.ncmt;
-    (void)n;
-    if (mc.oral) y[0] = rd / mc.ka;
-    y[c] = (rc + rd) / mc.k10;
-    if (mc.ncmt > 1) y[c + 1] = y[c] * mc.k12 / mc.k21;
-    if (mc.ncmt > 2) y[c + 2] = y[c] * mc.k13 / mc.k31;
   }
 
 }  // namespace lck

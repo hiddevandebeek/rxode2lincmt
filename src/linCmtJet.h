@@ -58,7 +58,11 @@ namespace stan {
 
     template <int NM, int ORD, int NE = 0>
     struct jet {
-      static constexpr int NH = ORD > 1 ? NM * (NM + 1) / 2 : 0;
+      // ORD 2 with NE > 0 keeps only the second derivatives with at least one of the first NE directions: the
+      // first NE rows of the packed triangle (their indices are those of the full jet, so the values are
+      // bit for bit the full jet's)
+      static constexpr int NR = (ORD == 2 && NE > 0) ? NE : NM;
+      static constexpr int NH = ORD > 1 ? NR * NM - NR * (NR - 1) / 2 : 0;
       double v_;
       // first-order jets pad the gradient to an even length so it runs in 2-wide vector pairs
       static constexpr int NP = ORD == 1 ? (NM + 1) / 2 * 2 : NM;
@@ -155,6 +159,7 @@ namespace stan {
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
           r.g_[i] = f1 * a.g_[i];
+          if (i >= jet<NM, ORD, NE>::NR) continue;
           const jv2 s2 = jsplat(f2 * a.g_[i]);
           int j = i;
           RX_JET_UNROLL
@@ -232,6 +237,7 @@ namespace stan {
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
           r.g_[i] = a.g_[i] * b.v_ + a.v_ * b.g_[i];
+          if (i >= RX_JET::NR) continue;
           const jv2 ai = jsplat(a.g_[i]), bi = jsplat(b.g_[i]);
           int j = i;
           RX_JET_UNROLL
@@ -260,6 +266,7 @@ namespace stan {
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
           y.g_[i] += a.g_[i] * b.v_ + a.v_ * b.g_[i];
+          if (i >= RX_JET::NR) continue;
           const jv2 ai = jsplat(a.g_[i]), bi = jsplat(b.g_[i]);
           int j = i;
           RX_JET_UNROLL

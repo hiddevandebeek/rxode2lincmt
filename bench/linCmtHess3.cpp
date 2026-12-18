@@ -80,7 +80,7 @@ template <int N, int O, int NE, class L> Disp<jet<N, O, NE> > build(int ncmt, in
 // the observed value of one record: the amounts and the central concentration
 template <class J> static J obs(const std::array<J, MS>& y, int i, const J& V) { return i < 0 ? y[0] / V : y[i]; }
 
-struct Err { double e3 = 0, e2 = 0, e1 = 0, scale = 0; int n = 0; };
+struct Err { double e3 = 0, e2 = 0, e1 = 0, scale = 0; int n = 0, pruned = 0; };
 
 template <int N, int NE> Err check(int ncmt, int oral, const double *p, const int *eta, int scen) {
   Lanes<N, NE> ln(eta);
@@ -105,6 +105,17 @@ template <int N, int NE> Err check(int ncmt, int oral, const double *p, const in
       for (int l = 0; l < N; ++l) E.e1 = std::fmax(E.e1, std::fabs(a.g_[l] - b.g_[l]) / sg);
       for (int l = 0; l < jet<N, 2>::NH; ++l) E.e2 = std::fmax(E.e2, std::fabs(a.h_[l] - b.h_[l]) / sh);
     }
+  }
+  // the pruned second-order jet: the kept slots are bit for bit the full jet's
+  Amts<jet<N, 2, NE> > yq;
+  Disp<jet<N, 2, NE> > dq = build<N, 2, NE>(ncmt, oral, p, ln);
+  recForward(dq, R, yq);
+  E.pruned = 0;
+  for (size_t k = 0; k < R.size(); ++k) for (int i = 0; i < nam; ++i) {
+    const auto& a = yq[k][i]; const auto& b = y2[k][i];
+    if (a.v_ != b.v_) E.pruned++;
+    for (int l = 0; l < N; ++l) E.pruned += a.g_[l] != b.g_[l];
+    for (int l = 0; l < jet<N, 2, NE>::NH; ++l) E.pruned += a.h_[l] != b.h_[l];
   }
   // third order: central differences (Richardson) of the jet2 Hessian along each eta-dependent parameter
   const double hf[2] = {2e-3, 1e-3};
@@ -148,15 +159,17 @@ template <int N, int NE> double cost(int ncmt, int oral, const double *p, const 
   Lanes<N, NE> ln(eta);
   std::vector<Rec> R = mkRecs(scen, oral);
   double s = 0;
-  Disp<jet<N, 3, NE> > d3; Disp<jet<N, 2> > d2; Disp<jet<N, 3, N> > d3f; Disp<jet<N, 1> > d1;
+  Disp<jet<N, 2, NE> > d2p; Disp<jet<N, 3, NE> > d3; Disp<jet<N, 2> > d2; Disp<jet<N, 3, N> > d3f; Disp<jet<N, 1> > d1;
   if (part == 2) d3 = build<N, 3, NE>(ncmt, oral, p, ln);
   if (part == 1) d2 = build<N, 2, 0>(ncmt, oral, p, ln);
   if (part == 4) d3f = build<N, 3, N>(ncmt, oral, p, ln);
   if (part == 5) d1 = build<N, 1, 0>(ncmt, oral, p, ln);
+  if (part == 6) d2p = build<N, 2, NE>(ncmt, oral, p, ln);
   for (int r = 0; r < reps; ++r) {
     if (part == 1) { Amts<jet<N, 2> > y; recForward(d2, R, y); s += y[15][0].v_; }
     if (part == 2) { Amts<jet<N, 3, NE> > y; recForward(d3, R, y); s += y[15][0].v_; }
     if (part == 4) { Amts<jet<N, 3, N> > y; recForward(d3f, R, y); s += y[15][0].v_; }
+    if (part == 6) { Amts<jet<N, 2, NE> > y; recForward(d2p, R, y); s += y[15][0].v_; }
     if (part == 5) { Amts<jet<N, 1> > y; recForward(d1, R, y); s += y[15][0].v_; }
   }
   return s;
@@ -166,8 +179,8 @@ template <int N, int NE> void run(const char *nm, int ncmt, const double *p, con
   if (mode == 0) {
     for (int sc = 0; sc < 4; ++sc) {
       Err e = check<N, NE>(ncmt, 1, p, eta, sc);
-      printf("%s scen %d: jet3 slots %d  v/g err %.1e  hess err %.1e  third vs central diff err %.1e  (max|third| %.3g, %d reads)\n",
-             nm, sc, 1 + N + N * (N + 1) / 2 + jet<N, 3, NE>::NT, e.e1, e.e2, e.e3, e.scale, e.n);
+      printf("%s scen %d: jet3 slots %d  v/g err %.1e  hess err %.1e  third vs central diff err %.1e  (max|third| %.3g, %d reads)  pruned jet2 (%d slots of %d) mismatches vs full: %d\n",
+             nm, sc, 1 + N + N * (N + 1) / 2 + jet<N, 3, NE>::NT, e.e1, e.e2, e.e3, e.scale, e.n, jet<N, 2, NE>::NH, jet<N, 2>::NH, e.pruned);
     }
   } else printf("%g\n", cost<N, NE>(ncmt, 1, p, eta, scen, part, reps));
 }

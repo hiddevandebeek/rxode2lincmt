@@ -204,7 +204,7 @@ namespace lck {
     return MH;
   }
 
-  constexpr int KS = 20;  // inputs z_l of one series: k <= 7 (confluent doubled node lists of the Abar sweep)
+  constexpr int KS = 4;  // inputs z_l of one series: k <= 3 (3 cmt oral)
 
   // one more input z (index q) into the complete symmetric polynomials h_m
   // and their derivatives in the inputs, h_m <- h_m + z h_{m-1}

@@ -24,13 +24,14 @@ template <int N, int O> jet<N, O> pj(double v, int j) { return jet<N, O>::seed(v
 inline jet<1, 1> pd(double v, double d) { jet<1, 1> x(v); x.g_[0] = d; return x; }
 
 // records: doses at 0, 24, 48, 72, 96 (bolus into the depot), observations between
+static int g_infC = 0;  // 1: the running infusion goes into the central compartment
 static std::vector<Rec> mkRecs(int scen, int oral) {
   const double ev[] = {0, 1, 3, 6, 24, 25, 27, 30, 48, 49, 52, 72, 73, 76, 96, 97, 100};
   const bool dose[] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0};
   std::vector<Rec> R;
   for (int k = 0; k < 16; ++k) {
     Rec r = {ev[k + 1] - ev[k], 0, 0, 0, 24, 0, dose[k] ? 500.0 : 0.0, 0};
-    if (scen >= 1 && k >= 4 && k < 8) { (oral ? r.rd : r.rc) = 40.0; }   // infusion running over a few intervals
+    if (scen >= 1 && k >= 4 && k < 8) { (oral && !g_infC ? r.rd : r.rc) = 40.0; }   // infusion running over a few intervals
     if (scen >= 2 && k == 0) { r.ss = 1; r.tau = 24; }                       // ss bolus
     if (scen >= 2 && k == 8) { r.ss = 2; r.tau = 24; r.tinf = 2.0; r.rc = 250.0; r.rd = 0; r.dt = 1.0; }
     if (scen >= 3 && k == 11) { r.ss = 3; r.rc = 20.0; r.rd = 0; }
@@ -267,63 +268,9 @@ template <int N> double testBC(Model<N>& M, int scen, int q, const int *etaIdx) 
   return err;
 }
 
-// ---- Abar design (orchestrator addendum), P1 oral 1-cmt, first-order contraction, eigenbasis closed form ----
-// forward and backward diagonal in the eigenbasis; per interval Abar_eig += (u w') o G(dt); mapped ONCE.
-static double abarP1(const double *p, const std::vector<Rec>& R, const Amts<double>& wt, double *g) {
-  const double ka = p[2], k = p[0] / p[1], r = ka / (k - ka);
-  const double l[2] = {-ka, -k};
-  const int NR = (int)R.size();
-  double w[17][2], E[16][2], Gm[16][2][2];
-  double cache_t[16]; int nc = 0, ci[16]; double cE[16][2], cG[16][2][2];
-  w[0][0] = w[0][1] = 0;
-  for (int i = 0; i < NR; ++i) {                      // forward (tape: w before each interval, dose added)
-    int h = -1; for (int j = 0; j < nc; ++j) if (cache_t[j] == R[i].dt) { h = j; break; }
-    if (h < 0) { h = nc++; cache_t[h] = R[i].dt;
-      for (int a = 0; a < 2; ++a) cE[h][a] = std::exp(l[a] * R[i].dt);
-      for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b)
-        cG[h][a][b] = a == b ? R[i].dt * cE[h][a] : (cE[h][a] - cE[h][b]) / (l[a] - l[b]); }
-    ci[i] = h;
-    w[i][0] += R[i].amt; w[i][1] -= r * R[i].amt;     // dose into the depot: V^-1 e_0 = (1, -r)
-    w[i + 1][0] = cE[h][0] * w[i][0]; w[i + 1][1] = cE[h][1] * w[i][1];
-  }
-  double M[2][2] = {{0, 0}, {0, 0}}, u[2] = {0, 0};
-  for (int i = NR - 1; i >= 0; --i) {                 // backward
-    const double s = wt[i][1];
-    u[0] += r * s; u[1] += s;                         // V^T e_c = (r, 1)
-    const int h = ci[i];
-    for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b) M[a][b] += u[a] * w[i][b] * cG[h][a][b];
-    u[0] *= cE[h][0]; u[1] *= cE[h][1];
-  }
-  // Abar = Vinv^T M V^T, V = [[1,0],[r,1]], Vinv = [[1,0],[-r,1]]
-  double Ab[2][2], Vi[2][2] = {{1, 0}, {-r, 1}}, V[2][2] = {{1, 0}, {r, 1}};
-  for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b) { double t = 0;
-    for (int i = 0; i < 2; ++i) for (int j = 0; j < 2; ++j) t += Vi[i][a] * M[i][j] * V[b][j];
-    Ab[a][b] = t; }
-  const double dka = -Ab[0][0] + Ab[1][0], dk = -Ab[1][1];
-  g[0] = dk / p[1]; g[1] = -dk * p[0] / (p[1] * p[1]); g[2] = dka;
-  return g[0];
-}
-static double testAbar(Model<3>& M, int scen, double *errOut) {
-  M.build();
-  if (g_part == 3) return 0;
-  std::vector<Rec> R = mkRecs(scen, M.oral);
-  Amts<double> wt = weights<double>(0, M.oral, 1.0, 0, nullptr);
-  double g[3] = {0, 0, 0};
-  if (g_part != 1) abarP1(M.p, R, wt, g);
-  if (g_part == 2) return g[0];
-  Amts<jet<3, 1> > yp, yk;
-  recForward(M.d1, R, yp, yk);
-  double ref[3] = {0, 0, 0}, e = 0;
-  for (int k = 0; k < 16; ++k) for (int l = 0; l < 3; ++l) ref[l] += wt[k][1] * yk[k][1].g_[l];
-  for (int l = 0; l < 3; ++l) e = std::fmax(e, std::fabs(g[l] - ref[l]) / std::fmax(1.0, std::fabs(ref[l])));
-  *errOut = e;
-  return e;
-}
-
 int main(int argc, char **argv) {
+  g_infC = getenv("INFC") != nullptr;
   int which = argc > 1 ? atoi(argv[1]) : 0;
-  if (which == 4 && argc <= 4) { Model<3> M = {1, 1, {0.2, 10, 1.5}}; double e; testAbar(M, 0, &e); printf("Abar P1 rel err %.2e\n", e); return 0; }
-  if (which == 4) { double s = 0, e; for (int r = 0; r < atoi(argv[4]); ++r) { g_part = atoi(argv[3]); Model<3> M = {1, 1, {0.2, 10, 1.5}}; s += testAbar(M, 0, &e); } printf("%g\n", s); return 0; }
   const int lean = argc > 6 ? atoi(argv[6]) : 0;
   if (argc > 4) { g_part = atoi(argv[3]); int reps = atoi(argv[4]), sc = argc > 5 ? atoi(argv[5]) : 0; double s = 0, e;
     const int eta1[3] = {0, 1, 2}, eta2[3] = {0, 1, 4}, eta3[3] = {0, 1, 6};

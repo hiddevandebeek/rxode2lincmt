@@ -18,9 +18,14 @@
 namespace stan {
   namespace math {
 
-    template <int NM, int ORD>
+    // NE > 0 (ORD 2 only) keeps the second derivatives whose first index is one of the first NE
+    // directions: the first NE rows of the packed triangle.  Their indices are those of the full
+    // jet and their arithmetic is the same operations, so the kept slots are bit for bit the full
+    // jet's; the pairs of two other directions are dropped.
+    template <int NM, int ORD, int NE = 0>
     struct jet {
-      static constexpr int NH = ORD > 1 ? NM * (NM + 1) / 2 : 0;
+      static constexpr int NR = (ORD == 2 && NE > 0 && NE < NM) ? NE : NM;
+      static constexpr int NH = ORD > 1 ? NR * NM - NR * (NR - 1) / 2 : 0;
       double v_;
       // first-order jets pad the gradient to an even length so it runs in 2-wide vector pairs
       static constexpr int NP = ORD == 1 ? (NM + 1) / 2 * 2 : NM;
@@ -53,7 +58,7 @@ namespace stan {
       }
     };
     template <int N> using dualN = jet<N, 1>;
-    template <int NM> using jet2 = jet<NM, 2>;
+    template <int NM, int NE = 0> using jet2 = jet<NM, 2, NE>;
 
     // 2-wide gradient lanes (GCC/clang vector extension: the build is -O2, which does
     // not auto-vectorize); the pointers alias the plain double arrays
@@ -67,22 +72,23 @@ namespace stan {
 #define RX_JET_UNROLL _Pragma("GCC unroll 16")
 
     // r = f(a) from f, f', f'': g = f' a.g, h = f' a.h + f'' a.g a.g'
-    template <int NM, int ORD>
-    inline jet<NM, ORD> jetLift(const jet<NM, ORD>& a, double f, double f1, double f2) {
-      jet<NM, ORD> r(f, typename jet<NM, ORD>::Raw());
+    template <int NM, int ORD, int NE>
+    inline jet<NM, ORD, NE> jetLift(const jet<NM, ORD, NE>& a, double f, double f1, double f2) {
+      jet<NM, ORD, NE> r(f, typename jet<NM, ORD, NE>::Raw());
       if constexpr (ORD == 1) {
         const jv2 s = jsplat(f1);
         RX_JET_UNROLL
-        for (int k = 0; k < jet<NM, ORD>::NP / 2; ++k) jvp(r.g_)[k] = s * jvp(a.g_)[k];
+        for (int k = 0; k < jet<NM, ORD, NE>::NP / 2; ++k) jvp(r.g_)[k] = s * jvp(a.g_)[k];
         return r;
       } else {
         const jv2 s1 = jsplat(f1);
         RX_JET_UNROLL
-        for (int k = 0; k < jet<NM, ORD>::NHP / 2; ++k) jvp(r.h_)[k] = s1 * jvp(a.h_)[k];
+        for (int k = 0; k < jet<NM, ORD, NE>::NHP / 2; ++k) jvp(r.h_)[k] = s1 * jvp(a.h_)[k];
         int p = 0;
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
           r.g_[i] = f1 * a.g_[i];
+          if (i >= jet<NM, ORD, NE>::NR) continue;
           const jv2 s2 = jsplat(f2 * a.g_[i]);
           int j = i;
           RX_JET_UNROLL
@@ -96,8 +102,8 @@ namespace stan {
 
 // the lanes are short: a call per operator costs more than the arithmetic
 #define RX_JET_AI inline __attribute__((always_inline))
-#define RX_JET_T template <int NM, int ORD>
-#define RX_JET jet<NM, ORD>
+#define RX_JET_T template <int NM, int ORD, int NE>
+#define RX_JET jet<NM, ORD, NE>
     RX_JET_T RX_JET_AI RX_JET operator+(const RX_JET& a, const RX_JET& b) {
       RX_JET r(a.v_ + b.v_, typename RX_JET::Raw());
       if constexpr (ORD == 1) {
@@ -156,6 +162,7 @@ namespace stan {
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
           r.g_[i] = a.g_[i] * b.v_ + a.v_ * b.g_[i];
+          if (i >= RX_JET::NR) continue;
           const jv2 ai = jsplat(a.g_[i]), bi = jsplat(b.g_[i]);
           int j = i;
           RX_JET_UNROLL
@@ -183,6 +190,7 @@ namespace stan {
         RX_JET_UNROLL
         for (int i = 0; i < NM; ++i) {
           y.g_[i] += a.g_[i] * b.v_ + a.v_ * b.g_[i];
+          if (i >= RX_JET::NR) continue;
           const jv2 ai = jsplat(a.g_[i]), bi = jsplat(b.g_[i]);
           int j = i;
           RX_JET_UNROLL
@@ -220,8 +228,9 @@ namespace stan {
       }
     }
     // a / b with ib = inv(b) built once: the product of the operator/ above, the value the plain quotient
-    template <int NM> RX_JET_AI jet<NM, 2> divInv(const jet<NM, 2>& a, const jet<NM, 2>& ib, double bv) {
-      jet<NM, 2> r = a * ib;
+    template <int NM, int NE>
+    RX_JET_AI jet<NM, 2, NE> divInv(const jet<NM, 2, NE>& a, const jet<NM, 2, NE>& ib, double bv) {
+      jet<NM, 2, NE> r = a * ib;
       r.v_ = a.v_ / bv;
       return r;
     }
@@ -342,16 +351,16 @@ namespace stan {
 }
 
 namespace std {
-  template <int NM, int ORD>
-  struct numeric_limits<stan::math::jet<NM, ORD> > : public numeric_limits<double> {};
+  template <int NM, int ORD, int NE>
+  struct numeric_limits<stan::math::jet<NM, ORD, NE> > : public numeric_limits<double> {};
 }
 
 namespace Eigen {
   // The costs are deliberately those of stan's fvar (Eigen_NumTraits.hpp), not
   // scaled by the width: Eigen uses them to decide how far to unroll a small
   // matrix product, and a different unrolling reassociates the sum.
-  template <int NM, int ORD>
-  struct NumTraits<stan::math::jet<NM, ORD> > : GenericNumTraits<stan::math::jet<NM, ORD> > {
+  template <int NM, int ORD, int NE>
+  struct NumTraits<stan::math::jet<NM, ORD, NE> > : GenericNumTraits<stan::math::jet<NM, ORD, NE> > {
     enum {
       RequireInitialization = 1,
       ReadCost = 2 * NumTraits<double>::ReadCost,
@@ -360,21 +369,21 @@ namespace Eigen {
     };
     static int digits10() { return std::numeric_limits<double>::digits10; }
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD>, double, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD, NE>, double, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<double, stan::math::jet<NM, ORD>, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<double, stan::math::jet<NM, ORD, NE>, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD>, int, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<stan::math::jet<NM, ORD, NE>, int, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
-  template <int NM, int ORD, typename BinaryOp>
-  struct ScalarBinaryOpTraits<int, stan::math::jet<NM, ORD>, BinaryOp> {
-    typedef stan::math::jet<NM, ORD> ReturnType;
+  template <int NM, int ORD, int NE, typename BinaryOp>
+  struct ScalarBinaryOpTraits<int, stan::math::jet<NM, ORD, NE>, BinaryOp> {
+    typedef stan::math::jet<NM, ORD, NE> ReturnType;
   };
 }
 #endif

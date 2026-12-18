@@ -2,6 +2,7 @@
 
 ## Performance
 
+- The second-order (Hessian) pass of `linCmt()` leaves out the pairs of two parameters that no read needs: the host marks the parameters the second-order reads involve (bits 8-14 of `ndiff`), they take the first jet lanes, and the jet keeps only the pairs that have one of them.  The kept pairs are those of the full pass bit for bit when the lanes keep their order, and agree to a few ulp otherwise.  Unmarked, nothing changes.
 - One templated modal-form kernel with divided differences now solves every
   `linCmt()` model (1, 2 and 3 compartments, oral and IV, infusions, steady
   states, time-varying parameters).  It replaces the closed-form families, the

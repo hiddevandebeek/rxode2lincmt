@@ -489,37 +489,24 @@ namespace stan {
       //' @param isAD -- A boolean saying if this is an Automatic Differentiation (AD)
       //'         calculation
       //'
+      // all parameters of the model are differentiated
+      int defaultNumDiff() const {
+        int nd = diffP1 + diffV1;
+        if (ncmt_ >= 2) nd += diffP2 + diffP3;
+        if (ncmt_ >= 3) nd += diffP4 + diffP5;
+        if (oral0_) nd += diffKa;
+        if (ncmt_ < 1 || ncmt_ > 3) {
+          Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
+        }
+        return nd;
+      }
+
       void sensTheta(Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1>> theta,
                      Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1>>& sensTheta,
                      bool isAD, double *scale) {
         trueTheta_ = theta;
         isAD_ = isAD;
-        int nd = numDiff_;
-        if (nd == 0) {
-          int sw = ncmt_*10+oral0_;
-          switch (sw) {
-          case 11: // cl v ka
-            nd = diffP1 + diffV1 + diffKa;
-            break;
-          case 10: // cl v
-            nd = diffP1 + diffV1;
-            break;
-          case 21: // cl v q v2 ka
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffKa;
-            break;
-          case 20: // cl v q v2
-            nd = diffP1 + diffV1 + diffP2 + diffP3;
-            break;
-          case 31: // cl v q v2 q2 v3 ka
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffP4 + diffP5 + diffKa;
-            break;
-          case 30: // cl v q v2 q2 v3
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffP4 + diffP5;
-            break;
-          default:
-            Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
-          }
-        }
+        int nd = numDiff_ == 0 ? defaultNumDiff() : numDiff_;
         if (isAD) {
           // AD: an unscaled copy of the requested parameters, in the
           // sensThetaElt() order; this runs on every linCmtB() row.
@@ -534,7 +521,7 @@ namespace stan {
         }
         int i = 0, j=0;
 
-        if (!isAD && !scaleSetup_) {
+        if (!scaleSetup_) {
           // Setup the sizes for scales
           initPar_.resize(sensTheta.size());
           scaleC_.resize(sensTheta.size());
@@ -544,51 +531,34 @@ namespace stan {
 
         bool unscaled = false;
 
-        switch (ncmt_) {
-        case 1: {
-          sensThetaElt(diffP1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffV1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
+        for (int p = 0; p < 2*ncmt_; p++) {
+          sensThetaElt(bits[p], theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
         }
-          break;
-        case 2: {
-          sensThetaElt(diffP1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffV1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP2, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP3, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        finishScaleSetup(sensTheta, mn, mx, unscaled);
+      }
+
+      // This finishes the scaling setup
+      void finishScaleSetup(Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1>>& sensTheta,
+                            double mn, double mx, bool unscaled) {
+        if (isAD_ || scaleSetup_) return;
+        if (unscaled || fabs(mx-mn) < DBL_EPSILON) {
+          c1_ = 0.0;
+          c2_ = 1.0;
+        } else {
+          c1_ = (mx+mn)/2.0;
+          c2_ = (mx-mn)/2.0;
         }
-          break;
-        case 3: {
-          sensThetaElt(diffP1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffV1, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP2, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP3, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP4, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          sensThetaElt(diffP5, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
-          if (oral0_) sensThetaElt(diffKa, theta, sensTheta, nd, i, j, mn, mx, scale, unscaled);
+        for (int i = 0; i < initPar_.size(); i++) {
+          sensTheta(i, 0) = (initPar_(i, 0) - c1_)/c2_;
+          if (unscaled) {
+            scaleC_(i, 0) = 1.0; // No scaling
           }
-          break;
         }
-        // This finishes the scaling setup
-        if (!isAD_ && !scaleSetup_) {
-          if (unscaled || fabs(mx-mn) < DBL_EPSILON) {
-            c1_ = 0.0;
-            c2_ = 1.0;
-          } else {
-            c1_ = (mx+mn)/2.0;
-            c2_ = (mx-mn)/2.0;
-          }
-          for (int i = 0; i < initPar_.size(); i++) {
-            sensTheta(i, 0) = (initPar_(i, 0) - c1_)/c2_;
-            if (unscaled) {
-              scaleC_(i, 0) = 1.0; // No scaling
-            }
-          }
-          // REprintf("scaleC_: nd: %d\n", nd);
-          // Rcpp::print(Rcpp::wrap(scaleC_));
-          scaleSetup_ = true;
-        }
+        // REprintf("scaleC_: nd: %d\n", nd);
+        // Rcpp::print(Rcpp::wrap(scaleC_));
+        scaleSetup_ = true;
       }
 
 
@@ -636,7 +606,6 @@ namespace stan {
                         const Eigen::Matrix<stan::math::var, Eigen::Dynamic, 1>& theta,
                         Eigen::Matrix<stan::math::var, Eigen::Dynamic, 1>& fullTheta,
                         int &nd, int& i, int& j) const {
-
         if ((nd & d) != 0) {
           fullTheta(j, 0) = theta(i, 0);
           i++;
@@ -787,7 +756,7 @@ namespace stan {
                          const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
         int nd = numDiff_;
         if (nd == 0) nd = 127; // all terms
-        int i = 0, j=0;
+        int i = 0;
         // A column nobody requested is never differentiated, but saveJac()
         // carries every column into the next row's Alast reconstruction
         // (AlastA = A - J*theta), so it must be a finite 0 there -- the
@@ -795,105 +764,12 @@ namespace stan {
         // an all-NA solve after a steady-state row under a partial mask).
         J.setZero();
 
-        switch (ncmt_) {
-        case 1: {
-          if ((nd & diffP1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffV1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if (oral0_ && (nd & diffKa) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          return;
+        static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
+        const int np = 2*ncmt_;
+        for (int p = 0; p < np; p++) {
+          if ((nd & bits[p]) != 0) J.col(p) = Js.col(i++);
         }
-
-        case 2: {
-          if ((nd & diffP1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffV1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP2) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP3) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if (oral0_ && (nd & diffKa) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-          return;
-        }
-
-        case 3: {
-          if ((nd & diffP1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffV1) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP2) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP3) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP4) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if ((nd & diffP5) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-
-          if (oral0_ && (nd & diffKa) != 0) {
-            J.col(j) = Js.col(i);
-            i++;
-          }
-          j++;
-          return;
-        }
-        }
+        if (oral0_ && (nd & diffKa) != 0) J.col(np) = Js.col(i);
       }
 
       //' Is this linear compartment model the same as the current one?
@@ -1768,7 +1644,6 @@ namespace stan {
       fdouble(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta,
               const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
               const Eigen::Matrix<double, Eigen::Dynamic, 1>& yp) {
-
         Eigen::Matrix<double, Eigen::Dynamic, 1> ret0(ncmt_ + oral0_, 1);
         fdoubleTo(theta, g, yp, ret0);
         return ret0;
@@ -2052,108 +1927,55 @@ namespace stan {
         Jf = J;
 
         double v = getVc(theta);
-        int sw = ncmt_*100 + trans_;
+        const int sw = ncmt_*100 + trans_;
+        double s = 0.0;  // the factor multiplying central(x) in the derivative
+        int nv = 0;      // number of volume/clearance-type parameters
+        bool recip = false;  // true when the first term is 1/theta(1)
         switch (sw) {
-        case 311:
-          // v = 1.0/(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1) {
-              //> D(S("central(a)*(1/a+b+c)"), "a")
-              //(Add)   -central(a)/a^2 + (b + c + a^(-1))*Derivative(central(a), a)
-              Jf(i, 0) = -ret0(oral0_, 0)/(theta(1, 0)*theta(1, 0))  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-            } else if (i == 3 || i == 5)  {
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-            } else {
-              // > D(S("central(x)*(1/a+b+c)"), "x")
-              Jf(i, 0) = J(i, 0)  * (1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
-            }
-          }
+        case 311: // v = 1.0/(1.0/theta(1, 0) + theta(3, 0) + theta(5, 0));
+          s = 1.0/theta(1, 0) + theta(3, 0) + theta(5, 0);
+          nv = 3; recip = true;
           break;
-        case 211:
-          // v =  1.0/(1.0/theta(1, 0) + theta(3, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1) {
-              //> D(S("central(a)*(1/a+b+c)"), "a")
-              //(Add)   -central(a)/a^2 + (b + c + a^(-1))*Derivative(central(a), a)
-              Jf(i, 0) = -ret0(oral0_, 0)/(theta(1, 0)*theta(1, 0))  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0));
-            } else if (i == 3)  {
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(1.0/theta(1, 0) + theta(3, 0));
-            } else {
-              // > D(S("central(x)*(1/a+b+c)"), "x")
-              Jf(i, 0) = J(i, 0)  * (1.0/theta(1, 0) + theta(3, 0));
-            }
-          }
+        case 211: // v = 1.0/(1.0/theta(1, 0) + theta(3, 0));
+          s = 1.0/theta(1, 0) + theta(3, 0);
+          nv = 2; recip = true;
           break;
-          // Note 111 is the as simply using volume (included below)
-        case 310:
-          // v = 1.0/(theta(1, 0) + theta(3, 0) + theta(5, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1 || i == 3 || i == 5) {
-              //> D(S("central(a)*(a+b+c)"), "a")
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(theta(1, 0) + theta(3, 0) + theta(5, 0));
-            } else {
-              // > D(S("central(x)*(a+b)"), "x")
-              Jf(i, 0) = J(i, 0)  * (theta(1, 0) + theta(3, 0) + theta(5, 0));
-            }
-          }
+        case 310: // v = 1.0/(theta(1, 0) + theta(3, 0) + theta(5, 0));
+          s = theta(1, 0) + theta(3, 0) + theta(5, 0);
+          nv = 3;
           break;
-        case 210:
-          // v = 1.0/(theta(1, 0) + theta(3, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1 || i == 3) {
-              //  (Add) (a+b)*Derivative(central(a), a) + central(a)
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*(theta(1, 0) + theta(3, 0));
-            } else {
-              // > D(S("central(x)*(a+b)"), "x")
-              Jf(i, 0) = J(i, 0)  * (theta(1, 0) + theta(3, 0));
-            }
-          }
+        case 210: // v = 1.0/(theta(1, 0) + theta(3, 0));
+          s = theta(1, 0) + theta(3, 0);
+          nv = 2;
           break;
-        case 110:
-          // v = 1.0/(theta(1, 0));
-          for (int i = 0; i < getNpars(); i++) {
-            if (i == 1) {
-              //> D(S("central(a)*a"), "a")
-              //  (Add) a*Derivative(central(a), a) + central(a)
-              Jf(i, 0) = ret0(oral0_, 0)  +
-                J(i, 0)*theta(1, 0);
-            } else {
-              // > D(S("central(x)*a"), "x")
-              Jf(i, 0) = J(i, 0)  * theta(1, 0);
-            }
-          }
+        case 110: // v = 1.0/(theta(1, 0));
+          s = theta(1, 0);
+          nv = 1;
           break;
-        case 101:
-        case 102:
-        case 111:
-        case 201:
-        case 202:
-        case 203:
-        case 204:
-        case 205:
-        case 301:
-        case 302:
         default:
-          for (int i = 0; i < getNpars(); i++) {
+          break;
+        }
+        const int np = getNpars();
+        if (nv == 0) {
+          // D(central(x)/v, x): the volume is theta(1, 0)
+          for (int i = 0; i < np; i++) {
             if (i == 1) {
-              //> D(S("central(v)/v"), "v")
-              //  (Add) -central(v)/v^2 + Derivative(central(v), v)/v
-              Jf(i, 0) = -ret0(oral0_, 0)/(v*v) +
-                J(i, 0) / v;
+              Jf(i, 0) = -ret0(oral0_, 0)/(v*v) + J(i, 0) / v;
             } else {
-              // > D(S("central(x)/v"), "x")
-              //   (Mul)Derivative(central(x), x)/v
               Jf(i, 0) = J(i, 0)  / v;
             }
           }
-          // v = theta(1, 0);
-          break;
+          return;
+        }
+        // D(central(x)*s, x): the odd parameters 1, 3, 5 enter s
+        for (int i = 0; i < np; i++) {
+          if (i == 1 && recip) {
+            Jf(i, 0) = -ret0(oral0_, 0)/(theta(1, 0)*theta(1, 0)) + J(i, 0)*s;
+          } else if ((i & 1) == 1 && i < 2*nv) {
+            Jf(i, 0) = ret0(oral0_, 0) + J(i, 0)*s;
+          } else {
+            Jf(i, 0) = J(i, 0) * s;
+          }
         }
       }
 

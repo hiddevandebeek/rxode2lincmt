@@ -134,7 +134,19 @@ namespace lck {
     }
   };
 
-  // forward: stage amounts (depot, modes) before each interval, after the dose
+  // one interval: amounts (depot cur[0], modes cur[1..]) over dt, with the running central infusion rc
+  template <class T> void eigStep(const EigSys<T>& s, const EigTab<T>& t, double rc, T *cur) {
+    T nz[3];
+    for (int j = 0; j < s.nc; ++j) {
+      nz[j] = t.E[j] * cur[1 + j];
+      if (s.oral) nz[j] += s.ka * s.r[j] * t.Gd[j] * cur[0];
+      if (t.inf) nz[j] += rc * s.r[j] * t.G0[j];
+    }
+    if (s.oral) cur[0] = t.Ed * cur[0];
+    for (int j = 0; j < s.nc; ++j) cur[1 + j] = nz[j];
+  }
+
+  // forward: stage amounts (depot, modes) before each interval, after the dose; yc: central amounts after
   template <class T> void eigForward(const EigSys<T>& s, EigCache<T>& ch, const std::vector<Rec>& R, std::vector<T>& w,
                                     std::vector<T> *yc = nullptr) {
     const int nc = s.nc, S = 4;
@@ -149,18 +161,42 @@ namespace lck {
         else for (int j = 0; j < nc; ++j) cur[1 + j] += s.r[j] * rc.amt;
       }
       for (int i = 0; i < S; ++i) w[k * S + i] = cur[i];
-      const bool inf = rc.rc != 0.0;
-      const EigTab<T>& t = ch.get(s, rc.dt, inf);
-      T nz[3];
-      for (int j = 0; j < nc; ++j) {
-        nz[j] = t.E[j] * cur[1 + j];
-        if (s.oral) nz[j] += s.ka * s.r[j] * t.Gd[j] * cur[0];
-        if (inf) nz[j] += rc.rc * s.r[j] * t.G0[j];
-      }
-      if (s.oral) cur[0] = t.Ed * cur[0];
-      for (int j = 0; j < nc; ++j) cur[1 + j] = nz[j];
+      eigStep(s, ch.get(s, rc.dt, rc.rc != 0.0), rc.rc, cur);
       if (yc) for (int j = 0; j < nc; ++j) (*yc)[k] += s.V[0][j] * cur[1 + j];
     }
+  }
+
+  // the depot of one interval (amount d before it): bars of its rate and coupling, costate ud before it
+  template <class T, class C> void eigDepot(const EigSys<T>& s, const EigTab<T>& t, const T& d, double dt, const C *u,
+                                            C& ud, C& bxd, C& bcp) {
+    C drv, cs, tmp;
+    czero(drv); czero(cs);
+    const T kd = s.ka * d;
+    cmadd(drv, ud, T(d * dt * t.Ed));
+    for (int j = 0; j < s.nc; ++j) {
+      cmadd(drv, u[j], T(s.r[j] * kd * t.Kd[j]));
+      cmadd(bcp, u[j], T(s.r[j] * d * t.Gd[j]));
+      cmadd(cs, u[j], T(s.r[j] * t.Gd[j]));
+    }
+    cadd(bxd, drv);
+    cmul(tmp, ud, t.Ed);
+    cmadd(tmp, cs, s.ka);
+    ud = tmp;
+  }
+
+  // Abar = V^-T M V^T once, then the bars of the micro constants (A's structure)
+  template <class T, class C> void eigMapBars(const EigSys<T>& s, const C (*M)[3], C (*Ab)[3]) {
+    const int nc = s.nc;
+    for (int a = 0; a < nc; ++a)
+      for (int c = 0; c < nc; ++c) {
+        czero(Ab[a][c]);
+        for (int i = 0; i < nc; ++i) {
+          C inner;
+          czero(inner);
+          for (int j = 0; j < nc; ++j) cmadd(inner, M[i][j], s.V[c][j]);
+          cmadd(Ab[a][c], inner, s.L[i][a]);
+        }
+      }
   }
 
   // backward sweep: seeds sc (weight on the central amount after each record), sd (depot); micro bars
@@ -168,7 +204,7 @@ namespace lck {
                                               const std::vector<T>& w, const std::vector<C>& sc,
                                               const std::vector<C>& sd, EigBars<C>& b) {
     const int nc = s.nc, S = 4;
-    C u[3], ud, M[3][3], bxd, bcp, Ab[3][3], tmp, drv, cs;
+    C u[3], ud, M[3][3], bxd, bcp, Ab[3][3], tmp;
     czero(ud); czero(bxd); czero(bcp);
     for (int i = 0; i < 3; ++i) { czero(u[i]); for (int j = 0; j < 3; ++j) czero(M[i][j]); }
     for (size_t k = R.size(); k-- > 0;) {
@@ -186,31 +222,10 @@ namespace lck {
           if (inf) e += rc.rc * s.r[j] * t.H0[i][j];
           cmadd(M[i][j], u[i], e);
         }
-      if (s.oral) {
-        czero(drv); czero(cs);
-        cmadd(drv, ud, T(wk[0] * rc.dt * t.Ed));
-        for (int j = 0; j < nc; ++j) {
-          cmadd(drv, u[j], T(s.r[j] * kd * t.Kd[j]));
-          cmadd(bcp, u[j], T(s.r[j] * wk[0] * t.Gd[j]));
-          cmadd(cs, u[j], T(s.r[j] * t.Gd[j]));
-        }
-        cadd(bxd, drv);
-        cmul(tmp, ud, t.Ed);
-        cmadd(tmp, cs, s.ka);
-        ud = tmp;
-      }
+      if (s.oral) eigDepot(s, t, wk[0], rc.dt, u, ud, bxd, bcp);
       for (int j = 0; j < nc; ++j) { cmul(tmp, u[j], t.E[j]); u[j] = tmp; }
     }
-    for (int a = 0; a < nc; ++a)
-      for (int c = 0; c < nc; ++c) {
-        czero(Ab[a][c]);
-        for (int i = 0; i < nc; ++i) {
-          C inner;
-          czero(inner);
-          for (int j = 0; j < nc; ++j) cmadd(inner, M[i][j], s.V[c][j]);
-          cmadd(Ab[a][c], inner, s.L[i][a]);
-        }
-      }
+    eigMapBars(s, M, Ab);
     csub(b.ka, bcp, bxd);
     cneg(b.k10, Ab[0][0]);
     czero(b.k12); czero(b.k21); czero(b.k13); czero(b.k31);

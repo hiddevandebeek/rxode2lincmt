@@ -24,6 +24,7 @@ stan::math::ChainableStack rxode2MainThreadAdTape;
 }
 #endif
 
+
 extern "C" double linCmtB(rx_solve *rx, int id,
                           double _t, int linCmt,
                           int ncmt, int oral0,
@@ -397,7 +398,7 @@ static inline void linCmtBpubHessRx(rx_solve *rx, linCmtBind &wsp) {
   if (RXS(rx, ndiff) & diffHess) linCmtBpubHess(wsp);
 }
 
-static inline linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
+static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) == NULL) {
     IND(ind, linCmtBind) = (void*) new linCmtBind();
   }
@@ -2958,7 +2959,10 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
       wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
       wsp.solveThHave.resize(idx + 1, 0);
     }
-    for (int i = 0; i < 7; i++) wsp.solveTh[(size_t)idx*7 + i] = i < theta.size() ? theta(i) : 0.0;
+    double *st = &wsp.solveTh[(size_t)idx*7];
+    const int nth = (int)theta.size();
+    memcpy(st, theta.data(), (size_t)nth*sizeof(double));
+    for (int i = nth; i < 7; i++) st[i] = 0.0;
     wsp.solveThHave[idx] = 1;
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
@@ -3189,6 +3193,27 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka);
 
+// The last-row value memo test of linCmtB(): every input the value depends on, bitwise.
+static inline bool linCmtBmemoArgs(const linCmtBind &wsp, double p1, double v1, double p2,
+                                   double p3, double p4, double p5, double ka) {
+  return linCmtSameBits(wsp.memoArgs[0], p1) && linCmtSameBits(wsp.memoArgs[1], v1) &&
+    linCmtSameBits(wsp.memoArgs[2], p2) && linCmtSameBits(wsp.memoArgs[3], p3) &&
+    linCmtSameBits(wsp.memoArgs[4], p4) && linCmtSameBits(wsp.memoArgs[5], p5) &&
+    linCmtSameBits(wsp.memoArgs[6], ka);
+}
+static inline bool linCmtBmemoHit(const linB_t &lcb, const linCmtBind &wsp,
+                                  rx_solving_options_ind *ind, int idx, double _t,
+                                  double p1, double v1, double p2, double p3,
+                                  double p4, double p5, double ka) {
+  return lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
+    (wsp.memoFlag == IND(ind, _rxFlag) || IND(ind, _rxFlag) == 11) &&
+    wsp.memoDoSS == (int)IND(ind, doSS) &&
+    wsp.memoHpar == IND(ind, linCmtHparIndex) &&
+    linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
+    linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
+    linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
+}
+
 extern "C" double linCmtB(rx_solve *rx, int id,
                           double _t, int linCmt,
                           int ncmt, int oral0,
@@ -3239,16 +3264,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
     // the solve (or its calc_lhs pass) memoised.  The row's
     // fx/J/Jg live with the thread slot, so the hit also needs this slot to
     // hold this individual's row.
-    if (lcb.memoOwner == &wsp && wsp.memoIdx == idx && linCmtSameBits(wsp.memoT, _t) &&
-        (wsp.memoFlag == IND(ind, _rxFlag) || IND(ind, _rxFlag) == 11) &&
-        wsp.memoDoSS == (int)IND(ind, doSS) &&
-        wsp.memoHpar == IND(ind, linCmtHparIndex) &&
-        linCmtSameBits(wsp.memoH, IND(ind, linCmtH)) &&
-        linCmtSameBits(wsp.memoHV, IND(ind, linCmtHV)) &&
-        linCmtSameBits(wsp.memoArgs[0], p1) && linCmtSameBits(wsp.memoArgs[1], v1) &&
-        linCmtSameBits(wsp.memoArgs[2], p2) && linCmtSameBits(wsp.memoArgs[3], p3) &&
-        linCmtSameBits(wsp.memoArgs[4], p4) && linCmtSameBits(wsp.memoArgs[5], p5) &&
-        linCmtSameBits(wsp.memoArgs[6], ka)) {
+    if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
       lcBump(linCmtMemoHitN);
       return wsp.memoVal;
     }

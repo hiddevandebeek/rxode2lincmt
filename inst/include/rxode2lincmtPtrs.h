@@ -30,9 +30,10 @@
 
 /* Layout version of what the generated model code reads directly (the first member of the
    individual's linCmtBind, see linCmt.cpp).  The pointer list carries it as attribute
-   "layoutVersion"; a consumer compares it with the value it was built with and stops with
-   an R error on a mismatch (a missing attribute is an older rxode2lincmt).  Bump it
-   whenever that layout changes. */
+   "layoutVersion" (rxode2lincmtLayoutVersion() reads it; 0 when missing: an older
+   rxode2lincmt).  A consumer compares it where it needs the direct read (when a model
+   that reads it is solved), NEVER at load: a load-time error takes down rxode2 and every
+   package importing it.  Bump it whenever that layout changes. */
 #define RXLC_LAYOUT_VERSION 1
 
 #if defined(__cplusplus)
@@ -82,13 +83,13 @@ extern rxLcIndFree_t _p_linCmtFreeInd;           /* 8 */
     _i++;                                                               \
   } while (0)
 
-static inline void iniRxode2lincmtPtrs0(SEXP p) {
+/* layout version of the pointer list p (0: none, an older rxode2lincmt); see RXLC_LAYOUT_VERSION */
+static inline int rxode2lincmtLayoutVersion(SEXP p) {
   SEXP _v = Rf_getAttrib(p, Rf_install("layoutVersion"));
-  if (Rf_length(_v) != 1 || Rf_asInteger(_v) != RXLC_LAYOUT_VERSION) {
-    Rf_error("rxode2lincmt layout version %d expected by this rxode2 (found %s): "
-             "install matching versions of rxode2 and rxode2lincmt",
-             RXLC_LAYOUT_VERSION, Rf_length(_v) == 1 ? "another version" : "none (an older rxode2lincmt)");
-  }
+  return (TYPEOF(_v) == INTSXP && Rf_length(_v) == 1) ? INTEGER(_v)[0] : 0;
+}
+
+static inline void iniRxode2lincmtPtrs0(SEXP p) {
   int _n = (int)Rf_length(p);
   int _i = 0;
   _RXLC_NEXT(_p_linCmtA, rxLcLinCmtA_t);

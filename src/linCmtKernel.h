@@ -149,7 +149,16 @@ namespace lck {
       using std::sqrt;
       T s = m.k10 + m.k12 + m.k21;
       T dk = m.k10 - m.k21;
-      T d = sqrt(dk * dk + m.k12 * (m.k12 + 2.0 * (m.k10 + m.k21)));
+      T disc = dk * dk + m.k12 * (m.k12 + 2.0 * (m.k10 + m.k21));
+      // a double root (cl = q = 0 for positive volumes): sqrt'(0) and k10 k21 / 0 are not
+      // finite.  The solution depends on the rates only through their sum and product,
+      // which s / 2 twice keeps to first order.  No pair of rates keeps the product to
+      // second order there, so a second-order type keeps the NaN derivatives.
+      if (Ord<T>::v < 2 && !(val(disc) > 0.0)) {
+        lam[0] = lam[1] = 0.5 * s;
+        return 2;
+      }
+      T d = sqrt(disc);
       lam[1] = 0.5 * (s + d);
       // no elimination and no distribution (cl = q = 0): both rates are 0, not 0/0
       lam[0] = val(lam[1]) > 0.0 ? m.k10 * m.k21 / lam[1] : T(0.0);

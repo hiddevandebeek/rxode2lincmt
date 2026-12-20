@@ -473,32 +473,10 @@ namespace stan {
                      bool isAD, double *scale) {
         trueTheta_ = theta;
         isAD_ = isAD;
-        int nd = effDiff();
-        if (nd == 0) {
-          int sw = ncmt_*10+oral0_;
-          switch (sw) {
-          case 11: // cl v ka
-            nd = diffP1 + diffV1 + diffKa;
-            break;
-          case 10: // cl v
-            nd = diffP1 + diffV1;
-            break;
-          case 21: // cl v q v2 ka
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffKa;
-            break;
-          case 20: // cl v q v2
-            nd = diffP1 + diffV1 + diffP2 + diffP3;
-            break;
-          case 31: // cl v q v2 q2 v3 ka
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffP4 + diffP5 + diffKa;
-            break;
-          case 30: // cl v q v2 q2 v3
-            nd = diffP1 + diffV1 + diffP2 + diffP3 + diffP4 + diffP5;
-            break;
-          default:
-            Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
-          }
+        if (ncmt_ < 1 || ncmt_ > 3 || (oral0_ != 0 && oral0_ != 1)) {
+          Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
         }
+        const int nd = effDiff();
         if (isAD) {
           // AD: an unscaled copy of the requested parameters, in the
           // sensThetaElt() order; this runs on every linCmtB() row.

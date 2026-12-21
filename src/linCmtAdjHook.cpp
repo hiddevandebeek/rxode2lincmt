@@ -124,25 +124,34 @@ namespace {
   // the dose that enters each interval: the amounts on entry minus the amounts the previous row ended with (a row
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
   // than one compartment
+  // false when row k is not a valid record in order (a record has one row, or its own row then its zero-length
+  // carried steady state)
+  bool tapeRowOrdered(const lck::TapeRow *tr, int k) {
+    if (tr[k].idx < 0) return false;
+    if (k > 0 && tr[k].idx < tr[k - 1].idx) return false;
+    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
+      return false;
+    return true;
+  }
+  // sets the amount and compartment of r from the dose entering row k; returns the number of compartments dosed
+  int tapeRecDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {
+    int nz = 0;
+    for (int j = 0; j < m; ++j) {
+      const double p = k > 0 ? tr[k - 1].after[j] : 0.0, d = tr[k].before[j] - p;
+      if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
+      r.amt = d;
+      r.cmt = j;
+      ++nz;
+    }
+    return nz;
+  }
   int tapeRecs(const lck::TapeRow *tr, int nt, int m, std::vector<lck::Rec>& rec) {
     for (int k = 0; k < nt; ++k) {
-      // a record has one row, or its own row then its zero-length carried steady state
-      if (tr[k].idx < 0) return 1;
-      if (k > 0 && tr[k].idx < tr[k - 1].idx) return 1;
-      if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
-        return 1;
+      if (!tapeRowOrdered(tr, k)) return 1;
       rec[k] = tr[k].rec;
       if (rec[k].ss != 0) continue;
       if (k > 0 && std::memcmp(tr[k].before, tr[k - 1].after, sizeof(double) * m) == 0) continue;  // no dose
-      int nz = 0;
-      for (int j = 0; j < m; ++j) {
-        const double p = k > 0 ? tr[k - 1].after[j] : 0.0, d = tr[k].before[j] - p;
-        if (d == 0.0 || std::fabs(d) <= 1e-9 * std::max(std::fabs(tr[k].before[j]), std::fabs(p))) continue;
-        rec[k].amt = d;
-        rec[k].cmt = j;
-        ++nz;
-      }
-      if (nz > 1) return 2;
+      if (tapeRecDose(tr, k, m, rec[k]) > 1) return 2;
     }
     return 0;
   }

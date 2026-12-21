@@ -3683,6 +3683,23 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   }
 }
 
+// True when the row, time, parameters and inputs equal the last advance's.  Otherwise
+// the signature is stored for the next call.
+static inline bool linCmtBetaRepeats(linCmtBind &wsp, int idx, double _t, double p1, double v1,
+                                     double p2, double p3, double p4, double p5, double ka) {
+  std::vector<double> &sig = wsp.etaScratch;
+  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka});
+  for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
+    sig.insert(sig.end(), v->begin(), v->end());
+  }
+  if (wsp.etaSig.size() == sig.size() && wsp.etaPrevIdx >= 0 &&
+      memcmp(wsp.etaSig.data(), sig.data(), sig.size()*sizeof(double)) == 0) {
+    return true;
+  }
+  wsp.etaSig.swap(sig);
+  return false;
+}
+
 // The -32 advance: one step of the carry from the previous record.
 static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_options *op,
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
@@ -3698,16 +3715,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   // (and so does a read-back pass of a one-record subject): with the same row, time,
   // parameters and inputs the second advance would restart the carry and lose the
   // first one's values.  It gives the same values, so it is skipped.
-  std::vector<double> &sig = wsp.etaScratch;
-  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka});
-  for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
-    sig.insert(sig.end(), v->begin(), v->end());
-  }
-  if (wsp.etaSig.size() == sig.size() && wsp.etaPrevIdx >= 0 &&
-      memcmp(wsp.etaSig.data(), sig.data(), sig.size()*sizeof(double)) == 0) {
-    return;
-  }
-  wsp.etaSig.swap(sig);
+  if (linCmtBetaRepeats(wsp, idx, _t, p1, v1, p2, p3, p4, p5, ka)) return;
   bool restart = linCmtBetaRestart(wsp, ind, idx, _t);
   wsp.etaN = (restart || wsp.etaNrow > wsp.etaN) ? wsp.etaNrow : wsp.etaN;
   wsp.etaNrow = 0;

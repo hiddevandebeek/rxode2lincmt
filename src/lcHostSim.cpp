@@ -322,14 +322,27 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
-  // rxode2 iterates a steady state with an interval a few times before it
-  // uses the closed form, which starts over
+  // rxode2 iterates a steady state with an interval a few times, on a 0..ii
+  // clock, before it uses the closed form, which starts over; an infusion's
+  // second part is solved at its stop record
   void iterateSs(int i, const double *yp) {
     NumericVector v(n);
     const int linSS = ind.linSS;
     ind.linSS = linCmtNormal;
+    const double dur = linSS == linCmtSsInf ? ssVar[i] : ssTau[i];
+    int off = i;
+    for (int j = i + 1; j < n && off == i && linSS == linCmtSsInf; j++) {
+      if (doseCmt[j] == doseCmt[i] && doseRate[j] < 0) off = j;
+    }
     std::vector<double> y(yp, yp + neq);
-    for (int k = 0; k < 2; k++) advanceTo(i, t[i], t[i] + ssTau[i], y.data(), v);
+    for (int k = 0; k < 2; k++) {
+      ind.idx = i;
+      advanceTo(i, 0.0, dur, y.data(), v);
+      if (dur >= ssTau[i]) continue;
+      ind.idx = off;
+      advanceTo(off, dur, ssTau[i], y.data(), v);
+    }
+    ind.idx = i;
     ind.linSS = linSS;
   }
 

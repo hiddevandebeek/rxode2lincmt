@@ -135,17 +135,23 @@ struct lcSim {
   }
 
   // the call at solver time tt (rxode2 passes the time it solves to)
-  double callAt(int i, double tt, int which1, int which2, double p2In = NA_REAL) {
+  // last observation carried forward: a record's interval is solved with the
+  // previous record's parameters (trans = 1 only: the solve rescales by v1)
+  bool locf = false;
+
+  // which1/which2 at record i, with record j's parameters (its own if j < 0)
+  double callAt(int i, double tt, int which1, int which2, double p2In = NA_REAL, int j = -1) {
+    if (j < 0) j = i;
     rx_solve *prx = (rx_solve*)&rx;
     if (useB) {
-      double p2 = ISNAN(p2In) ? theta(i, 2) : p2In;
+      double p2 = ISNAN(p2In) ? theta(j, 2) : p2In;
       return linCmtB(prx, 0, tt, 0, ncmt, oral0, which1, which2, trans,
-                     theta(i, 0), theta(i, 1), p2, theta(i, 3),
-                     theta(i, 4), theta(i, 5), theta(i, 6));
+                     theta(j, 0), theta(j, 1), p2, theta(j, 3),
+                     theta(j, 4), theta(j, 5), theta(j, 6));
     }
     return linCmtA(prx, 0, tt, 0, ncmt, oral0, which1, trans,
-                   theta(i, 0), theta(i, 1), theta(i, 2), theta(i, 3),
-                   theta(i, 4), theta(i, 5), theta(i, 6));
+                   theta(j, 0), theta(j, 1), theta(j, 2), theta(j, 3),
+                   theta(j, 4), theta(j, 5), theta(j, 6));
   }
 
   // the record's dose, as rxode2's handle_evid() applies it
@@ -307,7 +313,10 @@ struct lcSim {
       ind.linCmtHparIndex = hPar;
       ind.linCmtH = hStep;
     }
-    val[i] = callAt(i, xout, -1, useB ? -1 : 0);
+    const int j = locf && !ind.doSS && i > 0 ? i - 1 : i;
+    val[i] = callAt(i, xout, -1, useB ? -1 : 0, NA_REAL, j);
+    // the record's concentration is over its own volume
+    if (j != i) val[i] *= theta(j, 1)/theta(i, 1);
     ind.linCmtHparIndex = -2;
     ind.linCmtH = NA_REAL;
     std::copy(save.begin(), save.begin() + neq, yp);
@@ -755,6 +764,9 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
 //'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
 //'   none), into the record's dose compartment
+//' @param locf solve each record's interval with the previous record's
+//'   parameters, as rxode2 does with `covsInterpolation = "locf"` (needs
+//'   `trans` 1); `val` stays over the record's own volume
 //' @return list with `val` (solve pass value per record) and `passes`, per
 //'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
 //'   column `a*16 + b` is d2C/deta_a deta_b)
@@ -766,7 +778,8 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
                        int trans, List passes,
                        Nullable<IntegerVector> ssIn = R_NilValue,
                        Nullable<NumericVector> ssTauIn = R_NilValue,
-                       Nullable<NumericVector> ssVarIn = R_NilValue) {
+                       Nullable<NumericVector> ssVarIn = R_NilValue,
+                       bool locf = false) {
   const int E = LCSIM_ETA_MAX;
   int n = t.size();
   int m = ncmt + oral0;
@@ -787,6 +800,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
+  sim.locf = locf;
   sim.useB = true; sim.hPar = -1; sim.hStep = 0.0;
   sim.forwardMax = 2;
   sim.neq = m + ncmt*(2*ncmt + oral0) + oral0;

@@ -1406,7 +1406,7 @@ namespace stan {
       // when the parameters change between records (a time-varying covariate):
       // each row brings its own p(eta).  nE directions, eMax the storage
       // stride; G is 7 x eMax (slot-major), GG 7 x eMax x eMax, S1 m x eMax,
-      // S2 m x eMax x eMax.  Outputs the new S1/S2.
+      // S2 m x eMax x eMax.  Outputs the amounts Aout and the new S1/S2.
       // A jet pass covers at most RX_LINCMT_DUAL_MAX directions: more than that
       // are split into chunks, and each pass takes the directions of two
       // chunks (all of them when nE fits).
@@ -1414,10 +1414,10 @@ namespace stan {
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
-                         double *S1out, double *S2out) const {
+                         double *Aout, double *S1out, double *S2out) const {
         etaChunks(nE, [&](auto nm, const int *dirs, int w) {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
-          etaPass<jet2t>(p0, dirs, w, eMax, G, GG, S1out, S2out,
+          etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
             Eigen::Matrix<jet2t, Eigen::Dynamic, 1> yp(ret.size());
             for (int i = 0; i < yp.size(); i++)
@@ -1448,10 +1448,10 @@ namespace stan {
                            int nE, int eMax, const double *G, const double *GG,
                            const std::vector<etaSsStage>& st,
                            const double *R1, const double *R2,
-                           double *S1out, double *S2out) {
+                           double *Aout, double *S1out, double *S2out) {
         etaChunks(nE, [&](auto nm, const int *dirs, int w) {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
-          etaPass<jet2t>(p0, dirs, w, eMax, G, GG, S1out, S2out,
+          etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
             Eigen::Matrix<jet2t, Eigen::Dynamic, 1> yp(ret.size());
             for (const etaSsStage& s : st) {
@@ -1476,7 +1476,7 @@ namespace stan {
       }
 
       // d/deta and d2/deta2 of a row's concentration Ac/Vc from its carried
-      // amounts after the step and the row's dose.  p0, G and GG are the row's
+      // amounts after the step, before the row's dose.  p0, G and GG are the row's
       // own parameters and local model: under locf the step ran with the
       // previous row's, but the concentration divides by the row's own volume.
       void linCmtEtaConc(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
@@ -1552,7 +1552,7 @@ namespace stan {
       template <typename J, typename Body>
       void etaPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                    const int *dirs, int w, int eMax, const double *G, const double *GG,
-                   double *S1out, double *S2out, Body body) const {
+                   double *Aout, double *S1out, double *S2out, Body body) const {
         const int m = ncmt_ + oral0_;
         Eigen::Matrix<J, Eigen::Dynamic, 1> th(ncmt_*2 + oral0_), ret(m);
         etaTheta(p0, G, GG, dirs, w, eMax, th);
@@ -1562,8 +1562,10 @@ namespace stan {
         lck::Disp<J> dp;
         linCmtDisp<J>(g, ka, dp);
         body(dp, ret);
-        for (int i = 0; i < m; i++)
+        for (int i = 0; i < m; i++) {
+          Aout[i] = ret(i).v_;
           etaOut(ret(i), dirs, w, eMax, S1out + (size_t)i*eMax, S2out + (size_t)i*eMax*eMax);
+        }
       }
 
       // Full-theta indices differentiated under the ndiff mask (0 = all).

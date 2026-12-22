@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <memory>
+#include <deque>
 #include "linCmtAdj.h"
 #include "linCmtAdjObs.h"
 #include "linCmtTape.h"
@@ -296,38 +296,24 @@ namespace {
     b.ncmt = a->ncmt; b.oral = a->oral; b.th = a->th; b.nLane = a->nLane; b.lane = a->lane; b.pbar = &none;
     return a->nLane > 0 && a->nObs > 0 && a->obsRow && a->seed && a->H && a->p && modelOk(&b) && lanesOk(&b);
   }
-  // lanes in chunks of at most ADJ_CHUNK, each at width 2 or 4
-  void obsChunks(const lck::AdjIn& in, const lck::Micro<lck::AdjJet2>& m2,
-                 std::vector<std::unique_ptr<lck::ObsLanes> >& c) {
-    for (int c0 = 0; c0 < in.nLane; c0 += lck::ADJ_CHUNK) {
-      const int n = std::min(lck::ADJ_CHUNK, in.nLane - c0);
-      if (n <= 2) {
-        auto *q = new lck::ObsLanesQ<2>(in, c0, n, m2);
-        c.emplace_back(q);
-        q->lanes = in.lane;
-      } else {
-        auto *q = new lck::ObsLanesQ<lck::ADJ_CHUNK>(in, c0, n, m2);
-        c.emplace_back(q);
-        q->lanes = in.lane;
-      }
-    }
-  }
 }  // namespace
 
 namespace {
   // both runs over the records in.rec; row: the record of every observation (-1: none)
-  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
-    const lck::Micro<lck::AdjJet2> m2 = lck::adjSlotMicro(in);
-    std::vector<std::unique_ptr<lck::ObsLanes> > chunk;
-    obsChunks(in, m2, chunk);
+  template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
+    static thread_local lck::ObsScratch w;
+    static thread_local std::vector<typename lck::ObsSweep<n>::St> start;
+    lck::ObsSweep<n> k(in, w, start);
     const size_t nw = row.size() * in.nLane;
-    std::vector<double> g(nw), wA(nw, 0.0), wH(row.size(), 0.0);
-    for (auto& c : chunk) c->forward(row, in.nLane, g.data());
-    if (!a->seed(a->ctx, g.data(), wH.data(), wA.data())) return false;
-    std::fill(a->H, a->H + in.nLane * in.nLane, 0.0);
-    std::fill(a->p, a->p + in.nLane, 0.0);
-    for (auto& c : chunk) c->sweep(row, in.nLane, wH.data(), wA.data(), a->H, a->p);
+    w.g.assign(nw, 0.0); w.wA.assign(nw, 0.0); w.wH.assign(row.size(), 0.0);
+    k.run(row, w.g.data());
+    if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return false;
+    k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
     return true;
+  }
+  bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtAdjObsArgs *a) {
+    if (in.ncmt == 1) return obsRunN<1>(in, row, a);
+    return in.ncmt == 2 ? obsRunN<2>(in, row, a) : obsRunN<3>(in, row, a);
   }
 }  // namespace
 

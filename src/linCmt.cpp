@@ -2811,12 +2811,21 @@ static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a) {
   return off <= 1e-8 * big + 1e-300;
 }
 
+// Does record idx start a new solve of the subject?  rxode2 clears linCmtOriginIdx for one, but also at a reset record
+// within the solve and before the output pass, which reads what the solve kept.
+static bool linCmtFwdNewSolve(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx) {
+  if (!d.s || idx < d.solved) return true;
+  if (IND(ind, linCmtOriginIdx) >= 0) return false;
+  for (int j = d.solved + 1; j <= idx; ++j) if (getEvid(ind, IND(ind, ix)[j]) == 3) return false;
+  return true;
+}
+
 // a solved record: a, fx the amounts at the start and the end of its interval dt.  Called again for the same record (a
 // model that mixes linCmt() with ODEs) only the interval is done again.
 static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
                          rx_solving_options *op, int idx, double dt, const double *a, const LinCmtDoseFwd::Vec &fx,
                          const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int ncmt, int oral, int trans) {
-  if (IND(ind, linCmtOriginIdx) < 0 || !d.s || idx < d.solved) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
+  if (linCmtFwdNewSolve(d, ind, idx)) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
   if (IND(ind, linSS) != 0 || IND(ind, doSS) || (int)th.size() != 2 * ncmt + oral) d.bad = true;
   if (d.bad) return;
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
@@ -2844,7 +2853,8 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
                             rx_solving_options *op, int idx, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
                             int ncmt, int oral, int trans, int which2) {
   const int m = ncmt + oral, code = lck::LANE_DOSE + which2 / RX_LINCMT_ORIGIN_W2, out = which2 % RX_LINCMT_ORIGIN_W2;
-  if (IND(ind, linCmtOriginIdx) < 0 || !d.s) { linCmtFwdStart(d, ind, op, m, oral); IND(ind, linCmtOriginIdx) = 0; }
+  // before the first solved record of a new solve
+  if (!d.s || (IND(ind, linCmtOriginIdx) < 0 && IND(ind, solvedIdx) < d.solved)) linCmtFwdStart(d, ind, op, m, oral);
   const int l = (int)(std::find(d.lane, d.lane + d.n, code) - d.lane);
   if (which2 < 0 || l == d.n || d.m != m || d.bad || (out >= m && out != RX_LINCMT_ORIGIN_CONC)) return NA_REAL;
   if (idx >= (int)d.have.size() || !d.have[idx]) {  // not solved: at the time of the record before it

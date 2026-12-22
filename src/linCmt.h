@@ -310,6 +310,20 @@ namespace stan {
         }
       }
 
+      // The ndiff bits that belong to this model's parameters.  A mask with
+      // none of them (say only ka for a model without a depot) selects no
+      // direction; reading it literally left the sensitivity block empty and
+      // the value read from memory nobody wrote, so it means "every
+      // parameter", as ndiff = 0 does.
+      int effDiff() const {
+        int mask = diffP1 | diffV1;
+        if (ncmt_ >= 2) mask |= diffP2 | diffP3;
+        if (ncmt_ >= 3) mask |= diffP4 | diffP5;
+        if (oral0_) mask |= diffKa;
+        int nd = numDiff_ & mask;
+        return nd != 0 ? nd : mask;
+      }
+
       //' Get the number of sensitivity parameters
       //'
       //' @return The number of sensitivity parameters
@@ -318,13 +332,14 @@ namespace stan {
         if (numDiff_ == 0) {
           return 2*ncmt_ + 1;
         }
-        int ka = (diffKa & numDiff_) != 0;
-        int p1 = (diffP1 & numDiff_) != 0;
-        int v1 = (diffV1 & numDiff_) != 0;
-        int p2 = (diffP2 & numDiff_) != 0;
-        int p3 = (diffP3 & numDiff_) != 0;
-        int p4 = (diffP4 & numDiff_) != 0;
-        int p5 = (diffP5 & numDiff_) != 0;
+        const int nd = effDiff();
+        int ka = (diffKa & nd) != 0;
+        int p1 = (diffP1 & nd) != 0;
+        int v1 = (diffV1 & nd) != 0;
+        int p2 = (diffP2 & nd) != 0;
+        int p3 = (diffP3 & nd) != 0;
+        int p4 = (diffP4 & nd) != 0;
+        int p5 = (diffP5 & nd) != 0;
         int sw = ncmt_ + 10*oral0_;
         switch (sw) {
         case 11: return ka+p1+v1;
@@ -507,7 +522,10 @@ namespace stan {
                      bool isAD, double *scale) {
         trueTheta_ = theta;
         isAD_ = isAD;
-        int nd = numDiff_ == 0 ? defaultNumDiff() : numDiff_;
+        if (ncmt_ < 1 || ncmt_ > 3 || (oral0_ != 0 && oral0_ != 1)) {
+          Rcpp::stop("Unknown linear compartment model: %d %d", ncmt_, oral0_);
+        }
+        const int nd = effDiff();
         if (isAD) {
           // AD: an unscaled copy of the requested parameters, in the
           // sensThetaElt() order; this runs on every linCmtB() row.
@@ -681,8 +699,7 @@ namespace stan {
       Eigen::Matrix<T, Eigen::Dynamic, 1>
       trueTheta(const Eigen::Matrix<T, Eigen::Dynamic, 1>& theta) const {
         Eigen::Matrix<T, Eigen::Dynamic, 1> fullTheta(ncmt_*2 + oral0_);
-        int nd = numDiff_;
-        if (nd == 0) nd = 127; // all terms
+        int nd = effDiff();
         int i = 0, j=0;
 
         switch (ncmt_) {
@@ -719,8 +736,7 @@ namespace stan {
       template <typename T>
       void trueThetaInplace(const Eigen::Matrix<T, Eigen::Dynamic, 1>& theta,
                             Eigen::Matrix<T, Eigen::Dynamic, 1>& fullTheta) const {
-        int nd = numDiff_;
-        if (nd == 0) nd = 127;
+        int nd = effDiff();
         int i = 0, j = 0;
         switch (ncmt_) {
         case 1:
@@ -755,8 +771,7 @@ namespace stan {
       //'
       void updateJfromJs(Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& J,
                          const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>& Js) {
-        int nd = numDiff_;
-        if (nd == 0) nd = 127; // all terms
+        int nd = effDiff();
         int i = 0;
         // A column nobody requested is never differentiated, but saveJac()
         // carries every column into the next row's Alast reconstruction
@@ -1497,7 +1512,7 @@ namespace stan {
 
       // Full-theta indices differentiated under the ndiff mask (0 = all).
       int hessIndices(int *idxOut) const {
-        int nd = numDiff_ == 0 ? 127 : numDiff_;
+        int nd = effDiff();
         static const int bits[6] = {diffP1, diffV1, diffP2, diffP3, diffP4, diffP5};
         int c = 0;
         for (int j = 0; j < 2*ncmt_; j++) {

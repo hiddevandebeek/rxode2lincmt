@@ -45,3 +45,27 @@ test_that("replay from the tape equals linCmtB's amounts: bolus, infusion, ss", 
     }
   }
 })
+
+test_that("an added steady state (ss = 2) gives its interval's row and one of its own, no row per iteration or probe", {
+  .ev <- data.frame(
+    time = c(0, 1, 6, 10, 11, 14, 24, 27),
+    cmt = c(0L, -1L, -1L, 0L, -1L, -1L, 0L, -1L),
+    amt = c(500, 0, 0, 300, 0, 0, 200, 0),
+    rate = 0
+  )
+  for (.nm in names(.tpTheta)) {
+    for (.type in 12:13) {
+      .e <- .ev
+      .ss <- data.frame(type = rep(0L, nrow(.e)), tau = 0, var = 0, cmt = 0L)
+      .ss[4, ] <- list(.type, 12, if (.type == 13L) 300 else 5, 0L)
+      if (.type == 12L) {
+        .e$rate[4] <- 60
+      }
+      .r <- .tpRun(.tpTheta[[.nm]], .e, .ss)$tape
+      .l <- paste(.nm, .type)
+      expect_equal(.r$rows[, 1], c(1, 2, 3, 3, 4, 5, 6, 7), info = .l)
+      expect_equal(.r$rows[, 5], c(0, 0, 0, if (.type == 13L) 1 else 2, 0, 0, 0, 0), info = .l)
+      expect_equal(.r$replay, .r$tapeAfter, tolerance = 1e-13, info = .l)
+    }
+  }
+})

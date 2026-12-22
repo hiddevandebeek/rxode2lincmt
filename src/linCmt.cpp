@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <climits>
 #include <algorithm>
+#include <memory>
 #include <vector>
 #include "lcOmp.h"
 #include "lcHost.h"
@@ -326,6 +327,83 @@ static const double *linCmtNaBlock() {
   return blk;
 }
 
+// The dosing records of the solve as the event list of linCmtAdjDose.h, for the adjoint and the forward carry
+struct LinCmtDoseList {
+  rx_solving_options_ind *ind;
+  std::vector<lck::DoseRec> rec;
+  std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
+
+  // the start of the infusion that raw record `raw` stops, -1 without
+  int startOf(int raw, bool model) {
+    for (size_t i = 0; i < open.size(); ++i) {
+      const int on = open[i].second, start = open[i].first;
+      const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
+      if (model ? on != raw - 1 : !same) continue;
+      open.erase(open.begin() + i);
+      return start;
+    }
+    return -1;
+  }
+  void infusion(int raw, int whI, lck::DoseRec& r) {
+    const bool rateOn = whI == EVIDF_MODEL_RATE_ON, durOn = whI == EVIDF_MODEL_DUR_ON;
+    const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
+    if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
+      r.type = lck::DoseRec::STOP;
+      r.on = startOf(raw, modelOff);
+      return;
+    }
+    r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
+    if (rateOn || durOn) {  // rxode2 keeps the rate in the record of the stop, which follows
+      r.type = rateOn ? lck::DoseRec::MODEL_RATE : lck::DoseRec::MODEL_DUR;
+      r.rate = -getDose(ind, raw + 1);
+    }
+    open.push_back(std::make_pair((int)rec.size(), raw));
+  }
+  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose)
+  bool add(int at, int n, int off) {
+    const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
+    if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+    if (ev < 100) return true;
+    int wh, cmt, wh100, whI, wh0;
+    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
+    const int c = cmt - off;
+    const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
+    if (other) return true;
+    lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
+    if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
+    else if (wh0 != EVID0_REGULAR) return false;
+    else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
+    else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
+    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    rec.push_back(r);
+    return true;
+  }
+};
+
+// The sensitivities to the dose parameters (which1 = -16): one tangent of the amounts per modeled f(), alag(), rate()
+// and dur() (op->linCmtOriginMask, bits 8 + 4*c + kind).  Between two solved records the records of the event table
+// act through lck::doseJump(), the rule the adjoint uses; over the interval a tangent is one more vector of the kernel,
+// with the derivative of the rates as its rate.
+struct LinCmtDoseFwd {
+  typedef Eigen::Matrix<double, Eigen::Dynamic, 1> Vec;
+  struct Seq {
+    lck::DoseSeq q;
+    lck::DoseBuild b;
+    LinCmtDoseList list;
+    Seq(rx_solving_options_ind *ind, int oral, const int *lane, const double *val, int n) :
+      b(q, oral, lane, val, n), list{ind, {}, {}} {}
+  };
+  std::unique_ptr<Seq> s;
+  int m = 0, n = 0;                       // amounts, lanes
+  int lane[16];
+  int at = -1, solved = -1;               // the record the state stands at, the last solved one
+  bool bad = false;                       // a record the list does not follow, or amounts that differ from the solve's
+  Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
+  std::vector<Vec> T, tEnd;
+  std::vector<double> hist;               // [record][lane][amount]
+  std::vector<unsigned char> have;
+};
+
 typedef struct linCmtBind_s {
   // MUST stay the first member: the generated model's second-order reads
   // (rxode2_model_shared.h, _rxLcBsw) load it through ind->linCmtBind without
@@ -409,6 +487,7 @@ typedef struct linCmtBind_s {
   double originP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
+  LinCmtDoseFwd fwd;
 } linCmtBind;
 // rxode2's generated models read it at offset 0
 static_assert(offsetof(linCmtBind, hessBlk) == 0, "hessBlk must stay the first member of linCmtBind");
@@ -460,7 +539,7 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) != NULL) {
     linCmtBind *b = (linCmtBind*)(IND(ind, linCmtBind));
-    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet || b->tapeOn)) {
+    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet || b->tapeOn || b->fwd.s)) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
       keep.hessHave.swap(b->hessHave);
@@ -485,6 +564,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.originP, b->originP, sizeof(keep.originP));
       memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
       keep.originPSet = b->originPSet;
+      keep.fwd = std::move(b->fwd);
       // the adjoint tape records through a steady-state reset (the record is part of the sweep)
       keep.tapeOn = b->tapeOn; keep.tape.swap(b->tape);
       keep.tapeOff = b->tapeOff; keep.tapeN = b->tapeN;
@@ -2651,6 +2731,135 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
                        which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
+// ---- the carry of LinCmtDoseFwd --------------------------------------------------------------------------------------
+
+// the amounts as the coordinates of lck::doseJump()
+struct LinCmtAmtOps {
+  typedef LinCmtDoseFwd::Vec Vec;
+  const stan::math::linCmtStan &lc;
+  const Eigen::Matrix<double, Eigen::Dynamic, 2> &g;
+  double ka;
+  int oral;
+  Vec flow(const Vec &x, const double *b) const {  // b: (depot, central)
+    Vec f(x.size());
+    lc.dAdt(x, g, ka, oral ? b : b + 1, f);
+    return f;
+  }
+  void drop(const lck::DoseEv &e, Vec &x) const { for (int c = 0; c < x.size(); ++c) x(c) *= 1.0 - e.drop[c]; }
+  void add1(double amt, int cmt, Vec &x) const { x(cmt) += amt; }
+  double amount(int cmt, const Vec &x) const { return x(cmt); }
+  void axpy(double f, const Vec &x, Vec &y) const { y += f * x; }
+};
+
+static inline void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int m, int oral) {
+  double val[16];
+  d.m = m; d.n = 0;
+  const int mask = OPT(op, linCmtOriginMask) >> 8;
+  for (int l = 0; l < 4 * m; ++l) {
+    if ((mask & (1 << l)) == 0) continue;
+    val[d.n] = l % 4 == lck::DOSE_F ? 1.0 : 0.0;
+    d.lane[d.n++] = lck::LANE_DOSE + l;
+  }
+  d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
+  d.at = d.solved = -1;
+  d.bad = false;
+  d.x.resize(m);
+  for (int c = 0; c < m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
+  d.T.assign(d.n, LinCmtDoseFwd::Vec::Zero(m));
+  d.xEnd = d.x; d.tEnd = d.T;
+  d.hist.clear(); d.have.clear();
+}
+
+static inline void linCmtFwdStore(LinCmtDoseFwd &d, int idx, const std::vector<LinCmtDoseFwd::Vec> &T) {
+  const size_t w = (size_t)d.n * d.m;
+  if (d.have.size() <= (size_t)idx) { d.have.resize(idx + 1, 0); d.hist.resize((size_t)(idx + 1) * w, 0.0); }
+  double *h = &d.hist[(size_t)idx * w];
+  for (int l = 0; l < d.n; ++l) for (int c = 0; c < d.m; ++c) *h++ = T[l](c);
+  d.have[idx] = 1;
+}
+
+// record j's events: a reset acts before the interval that ends at j (own), everything else after it
+static inline void linCmtFwdEvents(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int j,
+                                   bool own, const LinCmtAmtOps &o) {
+  if (j < 0 || (getEvid(ind, IND(ind, ix)[j]) == 3) != own) return;
+  LinCmtDoseFwd::Seq &s = *d.s;
+  const size_t n0 = s.list.rec.size();
+  if (!s.list.add(j, d.m, OPT(op, linOffset))) { d.bad = true; return; }
+  if (s.list.rec.size() == n0) return;
+  const lck::DoseRec &r = s.list.rec.back();
+  if (_lcIndLinCmtF != NULL) s.b.applied(r, _lcIndLinCmtF(ind)[r.cmt]);
+  s.b.event(r);
+  const lck::DoseEv &e = s.q.ev.back();
+  lck::doseJump(e, s.q.rate(e.b0), s.q.rate(e.b1), d.n, d.x, d.T.data(), o);
+  if (own) for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
+}
+
+// the state before the interval that ends at record idx; the records in between are at the time of the one before them
+static inline void linCmtFwdTo(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                               const LinCmtAmtOps &o) {
+  if (d.at == d.solved && d.at >= 0) { d.x = d.xEnd; d.T = d.tEnd; }
+  while (d.at < idx) {
+    linCmtFwdEvents(d, ind, op, d.at, false, o);
+    linCmtFwdEvents(d, ind, op, ++d.at, true, o);
+    if (d.at < idx) linCmtFwdStore(d, d.at, d.T);
+  }
+}
+
+static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a) {
+  double big = 0.0, off = 0.0;
+  for (int c = 0; c < x.size(); ++c) { big = std::max(big, std::fabs(a[c])); off = std::max(off, std::fabs(x(c) - a[c])); }
+  return off <= 1e-8 * big + 1e-300;
+}
+
+// a solved record: a, fx the amounts at the start and the end of its interval dt.  Called again for the same record (a
+// model that mixes linCmt() with ODEs) only the interval is done again.
+static void linCmtFwdRow(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
+                         rx_solving_options *op, int idx, double dt, const double *a, const LinCmtDoseFwd::Vec &fx,
+                         const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int ncmt, int oral, int trans) {
+  if (IND(ind, linCmtOriginIdx) < 0 || !d.s || idx < d.solved) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
+  if (IND(ind, linSS) != 0 || IND(ind, doSS) || (int)th.size() != 2 * ncmt + oral) d.bad = true;
+  if (d.bad) return;
+  const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
+  const double ka = oral ? th(2 * ncmt) : 0.0;
+  if (idx != d.solved) {
+    linCmtFwdTo(d, ind, op, idx, LinCmtAmtOps{lc, g, ka, oral});
+    if (!d.bad) d.bad = !linCmtFwdSame(d.x, a);
+    if (d.bad) return;
+    d.solved = idx;
+    d.s->b.step(dt);
+  }
+  const double *b = d.s->q.rate(d.s->q.seg.back().b);
+  for (int l = 0; l < d.n; ++l) {
+    const double *bl = lck::DoseSeq::r1(b, l);
+    if (lck::DoseSeq::any(bl) || !d.T[l].isZero(0.0)) lc.advanceWithRate(d.T[l], g, ka, oral ? bl : bl + 1, d.tEnd[l]);
+    else d.tEnd[l].setZero(d.m);
+  }
+  d.xEnd = fx;
+  linCmtFwdStore(d, idx, d.tEnd);
+}
+
+// which1 = -16: d (output) / d (dose parameter), which2 = (4*c + kind) * RX_LINCMT_ORIGIN_W2 + out, kind 0 f(), 1 alag(),
+// 2 rate(), 3 dur() of compartment c, out as for -9.  NA: not modeled, or a record the carry does not follow.
+static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
+                            rx_solving_options *op, int idx, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
+                            int ncmt, int oral, int trans, int which2) {
+  const int m = ncmt + oral, code = lck::LANE_DOSE + which2 / RX_LINCMT_ORIGIN_W2, out = which2 % RX_LINCMT_ORIGIN_W2;
+  if (IND(ind, linCmtOriginIdx) < 0 || !d.s) { linCmtFwdStart(d, ind, op, m, oral); IND(ind, linCmtOriginIdx) = 0; }
+  const int l = (int)(std::find(d.lane, d.lane + d.n, code) - d.lane);
+  if (which2 < 0 || l == d.n || d.m != m || d.bad || (out >= m && out != RX_LINCMT_ORIGIN_CONC)) return NA_REAL;
+  if (idx >= (int)d.have.size() || !d.have[idx]) {  // not solved: at the time of the record before it
+    if (idx <= d.at) return NA_REAL;
+    const int *ix = IND(ind, ix);
+    if (getTime(ix[idx], ind) != getTime(ix[std::max(d.at, 0)], ind)) return NA_REAL;
+    const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
+    linCmtFwdTo(d, ind, op, idx, LinCmtAmtOps{lc, g, oral ? th(2 * ncmt) : 0.0, oral});
+    if (d.bad) return NA_REAL;
+    linCmtFwdStore(d, idx, d.T);
+  }
+  const double *t = &d.hist[((size_t)idx * d.n + l) * m];
+  return out == RX_LINCMT_ORIGIN_CONC ? t[oral] / lc.getVc(th) : t[out];
+}
+
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run.  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
@@ -2679,6 +2888,11 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else if (which1 == -9 || which1 == -10 || which1 == -11) {
     *out = linCmtBoriginQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2,
                               trans, p1, v1, p2, p3, p4, p5, ka);
+  } else if (which1 == -16) {
+    Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
+    const bool ok = lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) &&
+      linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
+    *out = ok ? linCmtFwdRead(wsp.fwd, lcb.lc, ind, op, idx, th, ncmt, oral0, trans, which2) : NA_REAL;
   } else if (which1 == -7) {
     *out = linCmtBcarryAdd(ind, op, idx, ncmt, oral0, which2, p2);
   } else if (which1 == -8) {
@@ -3293,7 +3507,7 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
                              rx_solving_options *op, int idx, double *a, double *r,
                              Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens,
-                             int ncmt, int oral0, int trans) {
+                             int ncmt, int oral0, int trans, double dt) {
   if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) {
     // trueTheta(thetaSens) is what linCmtBsolveRow() just advanced the
     // amounts with, H perturbation and ndiff masking included, so the rows
@@ -3302,6 +3516,10 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // before it) and must not be left without a decomposition.
     // trueTheta() takes a Matrix, and thetaSens is a Map over lcb's buffer.
     Eigen::Matrix<double, Eigen::Dynamic, 1> tsOrig = thetaSens;
+    if ((OPT(op, linCmtOriginMask) >> 8) != 0) {
+      linCmtFwdRow(linCmtBindGet(ind).fwd, lcb.lc, ind, op, idx, dt, a, lcb.fx, lcb.lc.trueTheta(tsOrig), ncmt,
+                   oral0, trans);
+    }
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
                         lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, idx);
   } else {
@@ -3346,7 +3564,7 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   linCmtBsolveRow(lcb, wsp, rx, ind, op, id, idx, _t, a, r, ncmt, oral0, trans, theta, thetaSens);
   if (wsp.tapeOn) linCmtTapeAfter(wsp, ind, idx, ncmt + oral0);
   if (OPT(op, linCmtOriginMask) != 0 && IND(ind, _rxFlag) != 11) {
-    linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans);
+    linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans, _t - IND(ind, tprior));
   }
   lcb.jgStale = true;
   double val = lcb.lc.adjustF(lcb.fx, theta, IND(ind, linCmtHV));
@@ -3917,58 +4135,6 @@ extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
   const void *rows = linCmtAdjUsable(ind, &a->nTape, &a->why);
   return rows == NULL ? 0 : linCmtAdjSweepRows(rows, a->nTape, a);
 }
-// The dosing records of the solve as the event list of the adjoint (linCmtAdjDose.h)
-struct LinCmtDoseList {
-  rx_solving_options_ind *ind;
-  std::vector<lck::DoseRec> rec;
-  std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
-
-  // the start of the infusion that raw record `raw` stops, -1 without
-  int startOf(int raw, bool model) {
-    for (size_t i = 0; i < open.size(); ++i) {
-      const int on = open[i].second, start = open[i].first;
-      const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
-      if (model ? on != raw - 1 : !same) continue;
-      open.erase(open.begin() + i);
-      return start;
-    }
-    return -1;
-  }
-  void infusion(int raw, int whI, lck::DoseRec& r) {
-    const bool rateOn = whI == EVIDF_MODEL_RATE_ON, durOn = whI == EVIDF_MODEL_DUR_ON;
-    const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
-    if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
-      r.type = lck::DoseRec::STOP;
-      r.on = startOf(raw, modelOff);
-      return;
-    }
-    r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
-    if (rateOn || durOn) {  // rxode2 keeps the rate in the record of the stop, which follows
-      r.type = rateOn ? lck::DoseRec::MODEL_RATE : lck::DoseRec::MODEL_DUR;
-      r.rate = -getDose(ind, raw + 1);
-    }
-    open.push_back(std::make_pair((int)rec.size(), raw));
-  }
-  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose)
-  bool add(int at, int n, int off) {
-    const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
-    if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
-    if (ev < 100) return true;
-    int wh, cmt, wh100, whI, wh0;
-    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
-    const int c = cmt - off;
-    const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
-    if (other) return true;
-    lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
-    if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
-    else if (wh0 != EVID0_REGULAR) return false;
-    else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
-    else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
-    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
-    rec.push_back(r);
-    return true;
-  }
-};
 extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a);
 // linCmtAdjObs with dose parameters among the lanes: the dosing records apart, up to the last observation
 static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, int nt, linCmtAdjObsArgs *a) {

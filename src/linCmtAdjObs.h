@@ -577,29 +577,7 @@ namespace lck {
       for (int j = 0; j < n; ++j) v += s.V[cmt - in.oral][j] * x.w[j];
       return v;
     }
-    // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
-    //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
-    void jump(const DoseEv& e, St& y) const {
-      if (e.n == 0) {                                   // no estimated parameter moves it: D x + d alone
-        if (e.drops) for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
-        if (e.drops) drop(e, y.x);
-        if (e.d != 0.0) add1(e.d, e.cmt, y.x);
-        return;
-      }
-      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
-      const St a = y;
-      const X f0 = flow(a.x, b0);
-      for (int i = 0; i < e.n; ++i) axpy(e.t1[i], f0, y.T[e.lane[i]]);
-      drop(e, y.x);
-      add1(e.d, e.cmt, y.x);
-      const X f1 = flow(y.x, b1);
-      for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
-      for (int i = 0; i < e.n; ++i) {
-        X& T = y.T[e.lane[i]];
-        add1(e.d1[i] + e.m1[i] * amount(e.cmt, a.x), e.cmt, T);
-        axpy(-e.t1[i], f1, T);
-      }
-    }
+    void jump(const DoseEv& e, St& y) const { doseJump(e, q.rate(e.b0), q.rate(e.b1), m, y.x, y.T, *this); }
     // the event's part of H and p, W = x+_sr - D x-_sr for the pairs with a lane s of it, then the costates before it:
     //   W = D_r (T_s- + t_s f-) + D_s (T_r- + t_r f-) + t_r (D T_s'- - T_s'+) + t_s (D T_r'- - T_r'+)
     //       + t_s t_r K (D-part of f- minus f+) + t_sr (D f- - f+)

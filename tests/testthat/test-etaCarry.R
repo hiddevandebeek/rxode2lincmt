@@ -248,7 +248,12 @@ test_that("the eta carry divides by the row's own volume when the volume changes
       th <- .hsTheta(.hsPar(ncmt, oral0), nrow(ev))
       th[ev$time >= 6, 1] <- th[ev$time >= 6, 1] * 1.3
       th[ev$time >= 6, 2] <- th[ev$time >= 6, 2] * 0.7
-      .ecExpectFd(list(ev = ev, theta = th), ncmt, oral0, .ecLayoutA(), 3L)
+      cs <- list(ev = ev, theta = th)
+      for (locf in c(FALSE, TRUE)) {
+        .ecExpectFd(cs, ncmt, oral0, .ecLayoutA(), 3L, locf = locf)
+        # V = tvV cov exp(eta): dV/deta changes with the volume
+        .ecExpectFd(cs, ncmt, oral0, .ecLayoutExp(th), 2L, locf = locf)
+      }
     }
   }
 })

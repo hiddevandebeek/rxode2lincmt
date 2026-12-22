@@ -290,3 +290,41 @@ test_that("which1 = -15 reads the part of the Jacobian a steady state brought", 
     }
   }
 })
+
+test_that("second-order reads (-20) follow a steady state, an added one with what was there", {
+  for (.type in c(1:3, 12L, 13L)) {
+    for (.ncmt in 1:3) {
+      for (.oral0 in 0:1) {
+        .cs <- .ecSsRunning(.type, .ncmt, .oral0)
+        .p <- .hsPar(.ncmt, .oral0)
+        .k <- seq_len(2L * .ncmt) - 1L
+        .run <- function(p, calls) {
+          .hsRun(
+            .cs$ev,
+            p,
+            .ncmt,
+            .oral0,
+            useB = TRUE,
+            ndiff = 255L,
+            calls = calls,
+            ss = .ecSsFull(.cs$ss, .cs$ev)
+          )$calls
+        }
+        # the central amount's: first order in .k, second in .k x .k
+        .j <- cbind(.oral0, .k)
+        .h <- .run(.p, cbind(-20L, .oral0 * 49L + as.vector(outer(.k, .k, function(k, l) k * 7L + l))))
+        expect_false(anyNA(.h))
+        .fd <- do.call(
+          cbind,
+          lapply(.k, function(l) {
+            .d <- 1e-5 * .p[l + 1L]
+            .up <- replace(.p, l + 1L, .p[l + 1L] + .d)
+            .dn <- replace(.p, l + 1L, .p[l + 1L] - .d)
+            (.run(.up, .j) - .run(.dn, .j)) / (2 * .d)
+          })
+        )
+        expect_equal(.h, .fd, tolerance = 1e-6, ignore_attr = TRUE)
+      }
+    }
+  }
+})

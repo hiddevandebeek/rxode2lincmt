@@ -2,7 +2,9 @@
 # coincide, nearly coincide (relative distance 1e-1 .. 1e-16), are 0 or lie far
 # apart, against 90-digit references (fixtures/coinciding_rates_ref.txt, made
 # by fixtures/coinciding_rates_ref.py): 1 to 3 rates in every pair and all three,
-# with and without a depot, bolus, infusion and steady state.
+# with and without a depot, bolus, infusion and steady state.  Also negative micro constants
+# (real and complex rates), one model in hours, days, seconds and years, and
+# the late phase after a close fast pair.
 
 .crCases <- function() {
   .l <- readLines(test_path("fixtures", "coinciding_rates_ref.txt"))

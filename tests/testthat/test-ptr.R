@@ -25,3 +25,7 @@ test_that("the pointer table carries the layout version", {
   expect_length(.v, 1L)
   expect_gte(.v, 1L)
 })
+
+test_that("the removed memo switch of an older rxode2 gives a readable error", {
+  expect_error(.linCmtDeltaMemo(1L), "update 'rxode2'")
+})

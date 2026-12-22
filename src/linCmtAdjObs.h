@@ -1,6 +1,6 @@
 #ifndef __LINCMTADJOBS_H__
 #define __LINCMTADJOBS_H__
-// The FOCEi contractions of the central amount A(o) of one subject with fixed doses, in the space of its slots s (the m
+// The FOCEi contractions of the central amount A(o) of one subject, in the space of its slots s (the m
 // ones that carry an eta), from one forward and one backward run over the tape rows:
 //   forward:  g[o][s] = dA(o)/ds,
 //   backward: H[s][r] = sum_o wH[o] d2A(o)/ds dr,   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr.
@@ -15,82 +15,142 @@
 #include "linCmtAdj.h"
 #include "linCmtAdjApi.h"
 #include "linCmtAdjDose.h"
+#include <algorithm>
 
 namespace lck {
-  // divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate)
+  // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).
+  // With the nodes in ascending order (ONE is the highest) a difference is a multiset of positions.  Its two parts are
+  // the multiset without its first and without its last one: the same for every subject and row, so DdSets has them.
+  struct DdSets {
+    enum { N = 5 };
+    struct Set { unsigned char at[N], lo, hi, head, tail, mid, bits; };  // head, tail: ids of one node less
+    Set set[N + 1][126];                                  // [size][id]; those of the first p nodes come first
+    unsigned char id2[N][N], id3[N][N][N], id4[N][N][N][N], id5[N][N][N][N][N];
+    int count[N + 1][N + 1];                              // [size][nodes]
+    double fact[32];                                      // 1 / p!
+    unsigned char& id(int k, const unsigned char *x) {
+      if (k == 2) return id2[x[0]][x[1]];
+      if (k == 3) return id3[x[0]][x[1]][x[2]];
+      return k == 4 ? id4[x[0]][x[1]][x[2]][x[3]] : id5[x[0]][x[1]][x[2]][x[3]][x[4]];
+    }
+    void number(int k, int i) {  // set i of size k: its parts, its most frequent node, and its id under every order
+      Set& s = set[k][i];
+      unsigned char x[N];
+      std::copy(s.at, s.at + k, x);
+      s.lo = x[0]; s.hi = x[k - 1]; s.bits = 0;
+      for (int j = 0, most = 0; j < k; ++j) {
+        const int c = (int)std::count(x, x + k, x[j]);
+        if (c > most) { most = c; s.mid = x[j]; }
+        s.bits |= 1 << x[j];
+      }
+      s.head = k == 2 ? x[0] : id(k - 1, x);
+      s.tail = k == 2 ? x[1] : id(k - 1, x + 1);
+      do id(k, x) = (unsigned char)i; while (std::next_permutation(x, x + k));
+    }
+    DdSets() {
+      fact[0] = 1.0;
+      for (int p = 1; p < 32; ++p) fact[p] = fact[p - 1] / p;
+      for (int j = 0; j < N; ++j) set[1][j].at[0] = (unsigned char)j;
+      for (int k = 2; k <= N; ++k) {
+        int i = 0;
+        for (int h = 0; h < N; ++h) {
+          count[k][h] = i;                                // the sets of the nodes below h
+          for (int l = 0; l < (k == 2 ? N : count[k - 1][N]) && set[k - 1][l].at[k - 2] <= h; ++l, ++i) {
+            std::copy(set[k - 1][l].at, set[k - 1][l].at + k - 1, set[k][i].at);
+            set[k][i].at[k - 1] = (unsigned char)h;
+          }
+        }
+        count[k][N] = i;
+        for (int j = 0; j < i; ++j) number(k, j);
+      }
+    }
+    static const DdSets& get() { static const DdSets t; return t; }
+  };
+  struct ObsNodes {                                       // of one subject
+    enum { DEP = 3, ONE = 4, N = DdSets::N };
+    int n = 0, use[N], pos[N];                            // nodes in use (ONE is the last), the position of each
+    double x[N], inv[N][N];                               // ascending; 1 / (x_i - x_j) for i > j
+    void add(int node, double nu) {
+      int j = n++;
+      for (; j > 0 && x[j - 1] > nu; --j) { x[j] = x[j - 1]; use[j] = use[j - 1]; }
+      x[j] = nu; use[j] = node;
+      for (int i = 0; i < n; ++i) pos[use[i]] = i;
+    }
+    void fill(int modes, const double *mu, bool oral, double ka) {
+      for (int j = 0; j < modes; ++j) add(j, mu[j]);
+      if (oral) add(DEP, -ka);
+      add(ONE, 0.0);
+      for (int i = 1; i < n; ++i) for (int j = 0; j < i; ++j) inv[i][j] = 1.0 / (x[i] - x[j]);
+    }
+    int bit(int node) const {
+      for (int i = 0; i < n; ++i) if (use[i] == node) return 1 << i;
+      return 0;
+    }
+  };
   struct ObsTab {
-    enum { DEP = 3, ONE = 4, N = 5 };
-    double dt = -1.0, nu[N], E[N], f2[N][N], f3[N][N][N];
-    // 1 / p!
-    static const double *invFact() {
-      static const struct T { double f[32]; T() { f[0] = 1.0; for (int p = 1; p < 32; ++p) f[p] = f[p - 1] / p; } } t;
-      return t.f;
-    }
-    // the difference at the nodes i[0 .. k): Taylor at a node when they are close (a repeated node leaves the fewest
-    // terms), else from the two of one node less, split at the widest pair
-    double dd(const int *i, int k) const {
-      int lo = i[0], hi = i[0], c = i[0];
-      for (int j = 1; j < k; ++j) {
-        if (nu[i[j]] < nu[lo]) lo = i[j];
-        if (nu[i[j]] > nu[hi]) hi = i[j];
-        for (int l = 0; l < j; ++l) if (i[l] == i[j]) c = i[j];
+    enum { DEP = ObsNodes::DEP, ONE = ObsNodes::ONE, N = DdSets::N };
+    const DdSets *T;
+    const int *pos;
+    double E[N], f2[N][N];                                // by node
+    double v[N + 1][126];                                 // [size][set]
+    // the differences at up to `size` nodes, ONE among them only when asked; a set of four or five that no row reads
+    // (four: neither DEP nor ONE in it, five: not both) is left out
+    void fill(const ObsNodes& nodes, double dt, bool one, int size) {
+      const double *x = nodes.x;
+      const int nn = nodes.n - (one ? 0 : 1), both = nodes.bit(DEP) | nodes.bit(ONE);
+      T = &DdSets::get(); pos = nodes.pos;
+      for (int i = 0; i < nn; ++i) E[nodes.use[i]] = v[1][i] = std::exp(x[i] * dt);
+      double pw = 1.0;                                    // dt^(k-1) / (k-1)!
+      for (int k = 2; k <= size; ++k) {
+        pw *= dt / (k - 1);
+        for (int i = 0; i < T->count[k][nn]; ++i) {
+          const DdSets::Set& s = T->set[k][i];
+          if ((k == 4 && !(s.bits & both)) || (k == 5 && (s.bits & both) != both)) continue;
+          v[k][i] = s.lo == s.hi ? v[1][s.lo] * pw : apart(nodes, s, k, dt);
+        }
       }
-      if ((nu[hi] - nu[lo]) * dt < 1.0) return series(i, k, c);
-      int a[N], b[N], na = 0, nb = 0;
-      bool l = false, h = false;
-      for (int j = 0; j < k; ++j) {
-        if (i[j] == lo && !l) l = true; else a[na++] = i[j];
-        if (i[j] == hi && !h) h = true; else b[nb++] = i[j];
-      }
-      return (low(a, k - 1) - low(b, k - 1)) / (nu[hi] - nu[lo]);
+      for (int i = 0; i < nn; ++i) for (int j = 0; j < nn; ++j) f2[nodes.use[i]][nodes.use[j]] = v[2][T->id2[i][j]];
     }
-    // sum_p h_p(x) dt^(k-1) / (p + k - 1)!, h_p the complete homogeneous polynomials of the nodes' distances to node c
-    double series(const int *i, int k, int c) const {
-      const double *f = invFact() + (k - 1);
-      double x[N], h[N], v = f[0], big = 0.0, u = 1.0, scale = E[c];
-      int r = 0;
+    double apart(const ObsNodes& nodes, const DdSets::Set& s, int k, double dt) const {
+      if ((nodes.x[s.hi] - nodes.x[s.lo]) * dt < 0.3) return series(s, k, nodes.x, dt);
+      return (v[k - 1][s.tail] - v[k - 1][s.head]) * nodes.inv[s.hi][s.lo];
+    }
+    // close nodes: sum_p h_p(y) dt^(k-1) / (p + k - 1)!, h_p the complete homogeneous polynomials of the distances y to
+    // the most frequent node
+    double series(const DdSets::Set& s, int k, const double *x, double dt) const {
+      const double *f = T->fact + (k - 1);
+      double y[N], h[N], r = f[0], big = 0.0, u = 1.0, scale = v[1][s.mid];
+      int m = 0;
       for (int j = 0; j < k; ++j) {
         if (j > 0) scale *= dt;
-        if (i[j] == c) continue;
-        x[r] = (nu[i[j]] - nu[c]) * dt;
-        big = std::max(big, std::fabs(x[r]));
-        h[r++] = 1.0;
+        if (s.at[j] == s.mid) continue;
+        y[m] = (x[s.at[j]] - x[s.mid]) * dt;
+        big = std::max(big, std::fabs(y[m]));
+        h[m++] = 1.0;
       }
-      for (int p = 1; r > 0 && p < 26; ++p) {
-        h[0] *= x[0];
-        for (int j = 1; j < r; ++j) h[j] = h[j - 1] + x[j] * h[j];
-        v += f[p] * h[r - 1];
+      for (int p = 1; m > 0 && p < 26; ++p) {
+        h[0] *= y[0];
+        for (int j = 1; j < m; ++j) h[j] = h[j - 1] + y[j] * h[j];
+        r += f[p] * h[m - 1];
         u *= big;
         if (u * f[p] < 1e-18) break;
       }
-      return v * scale;
+      return r * scale;
     }
-    double low(const int *i, int k) const {
-      return k == 1 ? E[i[0]] : (k == 2 ? f2[i[0]][i[1]] : (k == 3 ? f3[i[0]][i[1]][i[2]] : dd(i, k)));
+    double f3(int i, int j, int k) const { return v[3][T->id3[pos[i]][pos[j]][pos[k]]]; }
+    double f4(int i, int j, int k, int l) const {
+      return v[4][T->id4[pos[i]][pos[j]][pos[k]][pos[l]]];
     }
-    double f4(int i, int j, int k, int l) const { const int x[] = {i, j, k, l}; return dd(x, 4); }
-    double f5(int i, int j, int k, int l, int m) const { const int x[] = {i, j, k, l, m}; return dd(x, 5); }
-    // the tables over the nodes in use
-    void fill(double dt0, const int *use, int n) {
-      dt = dt0;
-      for (int a = 0; a < n; ++a) E[use[a]] = std::exp(nu[use[a]] * dt);
-      for (int a = 0; a < n; ++a)
-        for (int b = 0; b <= a; ++b) {
-          const int x[] = {use[a], use[b]};
-          f2[x[0]][x[1]] = f2[x[1]][x[0]] = dd(x, 2);
-        }
-      for (int a = 0; a < n; ++a) for (int b = 0; b <= a; ++b) for (int c = 0; c <= b; ++c) {
-        const int i = use[a], j = use[b], k = use[c], x[] = {i, j, k};
-        f3[i][j][k] = f3[i][k][j] = f3[j][i][k] = f3[j][k][i] = f3[k][i][j] = f3[k][j][i] = dd(x, 3);
-      }
+    double f5(int i, int j, int k, int l, int m) const {
+      return v[5][T->id5[pos[i]][pos[j]][pos[k]][pos[l]][pos[m]]];
     }
   };
   // convolutions of a row that do not depend on its amounts, for w_j(0) = 1 / d(0) = 1 / the rates of the row
   struct ObsRow {
     const ObsTab *t;
-    double rd, rc;
-    // [with a mode's amount, the depot's amount]: sources of mode j after one (F) and two (Z) more integrations
-    double Fd[3][3], F1[3][3], Zw[3][3][3], Zd[3][3][3], Z1[3][3][3];
+    double dt, rd, rc;
+    // [the depot's amount, the rates]: the source of mode j after one more integration
+    double Fd[3][3], F1[3][3];
     double P1[3][3], Pd[3][3], G1[3], Gd[3], K1[3], Kd[3], Q1[3], Qd[3], D1, DD1, DDD1, DDDd;  // see ObsSweep::row
   };
 
@@ -118,6 +178,7 @@ namespace lck {
     const DoseSeq *q;                                   // the dosing records with their lanes (NULL: fixed doses, R)
     int mk, m, dl = -1;                                 // slots of the kernel, all lanes, the ka lane
     EigSys<double> s;
+    ObsNodes nodes;
     Micro<AdjJet2> m2;
     double B[M][3][3], c[3];                            // L K_s V; ka L e_central
     ObsPool<ObsTab>& tab;
@@ -127,20 +188,25 @@ namespace lck {
     double HT[M][3][3], HTd[M], Hx[3][3], Hz[3][3][3], Hp[3][3], Hk, Ax[M][3][3], P[3][3], Pk;
 
     ObsSweep(const AdjIn& i, ObsScratch& w, std::vector<St>& start, const DoseSeq *dose = nullptr)
-      : in(i), R(*i.rec), q(dose), mk(i.nLane), m(dose ? dose->m : i.nLane), m2(slotMicro(i)), tab(w.tab), rows(w.rows), st(start) {
+      : in(i), R(*i.rec), q(dose), mk(i.nLane), m(dose ? dose->m : i.nLane), m2(slotMicro(i)), tab(w.tab),
+        rows(w.rows), st(start) {
       tab.used = rows.used = 0;
       makeEig(adjMicroD(in.ncmt, in.oral, in.trans, in.th), s);
       for (int j = 0; j < n; ++j) c[j] = in.oral ? s.ka * s.L[j][0] : 0.0;
+      nodes.fill(n, s.mu, in.oral, s.ka);
       for (int e = 0; e < mk; ++e) {
         const int l = in.lane[e];
         if (in.oral && l == 2 * n) dl = e;
         double K[3][3];
         dK(m2.k10.g_[l], n > 1 ? m2.k12.g_[l] : 0.0, n > 1 ? m2.k21.g_[l] : 0.0, n > 2 ? m2.k13.g_[l] : 0.0,
            n > 2 ? m2.k31.g_[l] : 0.0, K);
-        for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
-          B[e][i][j] = 0.0;
-          for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) B[e][i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
-        }
+        toModes(K, B[e]);
+      }
+    }
+    void toModes(const double (*K)[3], double (*Y)[3]) const {  // L K V
+      for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+        Y[i][j] = 0.0;
+        for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) Y[i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
       }
     }
     // the slot map of the micro constants; clearances and volumes (trans 1) in closed form
@@ -166,53 +232,42 @@ namespace lck {
       K[1][0] = k12; K[1][1] = -k21; K[1][2] = 0.0;
       K[2][0] = k13; K[2][1] = 0.0; K[2][2] = -k31;
     }
-    const ObsTab& table(double dt, bool one) {
-      for (size_t i = 0; i < tab.used; ++i)
-        if (tab.v[i].dt == dt && (tab.v[i].E[U] == 1.0) == one) return tab.v[i];
-      int use[5], k = 0;
-      ObsTab& t = tab.next();
-      for (int j = 0; j < n; ++j) { t.nu[j] = s.mu[j]; use[k++] = j; }
-      t.E[U] = 0.0; t.nu[D] = -s.ka; t.nu[U] = 0.0;
-      if (in.oral) use[k++] = D;
-      if (one) use[k++] = U;
-      t.fill(dt, use, k);
-      return t;
-    }
     const ObsRow& row(double dt, double rd, double rc) {
       for (size_t i = 0; i < rows.used; ++i) {
         const ObsRow& r = rows.v[i];
-        if (r.t->dt == dt && r.rd == rd && r.rc == rc) return r;
+        if (r.dt == dt && r.rd == rd && r.rc == rc) return r;
       }
-      const ObsTab& t = table(dt, rd != 0.0 || rc != 0.0);
+      ObsTab& t = tab.next();
       ObsRow& r = rows.next();
+      t.fill(nodes, dt, rd != 0.0 || rc != 0.0, 3 + (in.oral || rc != 0.0) + (rd != 0.0));
       r = ObsRow();
-      r.t = &t; r.rd = rd; r.rc = rc;
+      r.t = &t; r.dt = dt; r.rd = rd; r.rc = rc;
       rowModes(t, r);
       if (in.oral) rowDepot(t, r);
       return r;
     }
-    // F_ij(dt) = int e^{mu_i (dt - u)} w_j(u) du = f2_ij w_j(0) + Fd_ij d(0) + F1_ij, and Z_ikj: F_kj integrated again
+    // F_ij(dt) = int e^{mu_i (dt - u)} w_j(u) du = f2_ij w_j(0) + Fd_ij d(0) + F1_ij
     void rowModes(const ObsTab& t, ObsRow& r) const {
       const bool q = r.rc != 0.0, z = r.rd != 0.0;
-      double dD[3][3][3], dU[3][3][3], dDU[3][3][3];  // differences at modes i, k, j and DEP, ONE, both
-      for (int i = 0; i < n; ++i) for (int k = 0; k <= i; ++k) for (int j = 0; j <= k; ++j) {
-        if (in.oral) sym(dD, i, k, j, t.f4(i, k, j, D));
-        if (q) sym(dU, i, k, j, t.f4(i, k, j, U));
-        if (z) sym(dDU, i, k, j, t.f5(i, k, j, D, U));
-      }
       for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
-        const double b = s.L[j][0] * r.rc, e = c[j] * r.rd;
-        if (in.oral) r.Fd[i][j] = c[j] * t.f3[i][j][D];
-        r.F1[i][j] = (q ? b * t.f3[i][j][U] : 0.0) + (z ? e * t.f4(i, j, D, U) : 0.0);
-        for (int k = 0; k < n; ++k) {
-          r.Zw[i][k][j] = t.f3[i][k][j];
-          if (in.oral) r.Zd[i][k][j] = c[j] * dD[i][k][j];
-          r.Z1[i][k][j] = (q ? b * dU[i][k][j] : 0.0) + (z ? e * dDU[i][k][j] : 0.0);
-        }
+        if (in.oral) r.Fd[i][j] = c[j] * t.f3(i, j, D);
+        r.F1[i][j] = (q ? s.L[j][0] * r.rc * t.f3(i, j, U) : 0.0) + (z ? c[j] * r.rd * t.f4(i, j, D, U) : 0.0);
       }
     }
-    static void sym(double (*f)[3][3], int i, int j, int k, double v) {
-      f[i][j][k] = f[i][k][j] = f[j][i][k] = f[j][k][i] = f[k][i][j] = f[k][j][i] = v;
+    // Z_ikj: F_kj integrated again, for the amounts x at the row's start
+    void source2(const ObsRow& r, const X& x, double (*Z)[3][3]) const {
+      const ObsTab& t = *r.t;
+      const bool q = r.rc != 0.0, z = r.rd != 0.0;
+      auto put = [&](int i, int k, int j, double w, double e) { Z[i][k][j] = Z[k][i][j] = w * x.w[j] + e * c[j]; };
+      for (int i = 0; i < n; ++i) for (int k = 0; k <= i; ++k) for (int j = 0; j <= k; ++j) {
+        const double w = t.f3(i, k, j), u = q ? r.rc * t.f4(i, k, j, U) : 0.0;
+        const double e = (in.oral ? x.d * t.f4(i, k, j, D) : 0.0) + (z ? r.rd * t.f5(i, k, j, D, U) : 0.0);
+        put(i, k, j, w, e); put(i, j, k, w, e); put(k, j, i, w, e);
+        if (!q) continue;
+        Z[i][k][j] = Z[k][i][j] = Z[i][k][j] + u * s.L[j][0];
+        if (j != k) Z[i][j][k] = Z[j][i][k] = Z[i][j][k] + u * s.L[k][0];
+        if (i != k) Z[k][j][i] = Z[j][k][i] = Z[k][j][i] + u * s.L[i][0];
+      }
     }
     // the ka direction: x(0) coefficient [d] and the depot rate's part [1] of
     //   G: mode i (first order), K: depot -> mode i twice, Q: thrice, P_ij: B then ka, D / DD / DDD: the depot itself
@@ -220,19 +275,19 @@ namespace lck {
       const double ka = s.ka, rd = r.rd;
       const bool z = rd != 0.0;
       for (int i = 0; i < n; ++i) {
-        const double l = s.L[i][0], g2 = t.f3[i][D][D], g2z = z ? rd * t.f4(i, D, D, U) : 0.0;
+        const double l = s.L[i][0], g2 = t.f3(i, D, D), g2z = z ? rd * t.f4(i, D, D, U) : 0.0;
         r.Gd[i] = l * (t.f2[i][D] - ka * g2);
-        r.G1[i] = z ? l * (rd * t.f3[i][D][U] - ka * g2z) : 0.0;
+        r.G1[i] = z ? l * (rd * t.f3(i, D, U) - ka * g2z) : 0.0;
         r.Kd[i] = 2.0 * l * (ka * t.f4(i, D, D, D) - g2);
         r.K1[i] = z ? 2.0 * l * (ka * rd * t.f5(i, D, D, D, U) - g2z) : 0.0;
         for (int j = 0; j < n; ++j) {
-          r.Pd[i][j] = s.L[j][0] * (t.f3[i][j][D] - ka * t.f4(i, j, D, D));
+          r.Pd[i][j] = s.L[j][0] * (t.f3(i, j, D) - ka * t.f4(i, j, D, D));
           r.P1[i][j] = z ? s.L[j][0] * rd * (t.f4(i, j, D, U) - ka * t.f5(i, j, D, D, U)) : 0.0;
         }
       }
       r.D1 = z ? rd * t.f2[D][U] : 0.0;
-      r.DD1 = z ? rd * t.f3[D][D][U] : 0.0;
-      r.DDDd = 2.0 * t.f3[D][D][D];
+      r.DD1 = z ? rd * t.f3(D, D, U) : 0.0;
+      r.DDDd = 2.0 * t.f3(D, D, D);
       r.DDD1 = z ? 2.0 * rd * t.f4(D, D, D, U) : 0.0;
     }
     // x over the row (the rates only drive the amounts, not their derivatives)
@@ -242,7 +297,7 @@ namespace lck {
         x.w[i] = t.E[i] * x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0);
         if (!rate) continue;
         if (r.rc != 0.0) x.w[i] += s.L[i][0] * r.rc * t.f2[i][U];
-        if (r.rd != 0.0) x.w[i] += c[i] * r.rd * t.f3[i][D][U];
+        if (r.rd != 0.0) x.w[i] += c[i] * r.rd * t.f3(i, D, U);
       }
       if (in.oral) x.d = t.E[D] * x.d + (rate ? r.D1 : 0.0);
     }
@@ -285,12 +340,12 @@ namespace lck {
       for (int i = 0; i < n; ++i) u.w[i] *= r.t->E[i];
     }
     // the integrals of one row, from its start y and the costates at its end
-    void hTerms(const ObsRow& r, const St& y, const X& h, const double (*F)[3], const double (*PP)[3]) {
+    void hTerms(const ObsRow& r, const St& y, const X& h, const double (*F)[3], const double (*Z)[3][3],
+                const double (*PP)[3]) {
       for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
         Hx[i][j] += h.w[i] * F[i][j];
         if (dl >= 0) Hp[i][j] += h.w[i] * PP[i][j];
-        for (int k = 0; k < n; ++k)
-          Hz[i][k][j] += h.w[i] * (r.Zw[i][k][j] * y.x.w[j] + r.Zd[i][k][j] * y.x.d + r.Z1[i][k][j]);
+        for (int k = 0; k < n; ++k) Hz[i][k][j] += h.w[i] * Z[i][k][j];
       }
       for (int e = 0; e < m; ++e) {
         double G[3][3];
@@ -300,7 +355,8 @@ namespace lck {
       }
       if (dl >= 0) Hk += kaTerm2(r, h, y.x);
     }
-    void pTerms(const ObsRow& r, const St& y, const Cs& u, const double (*F)[3], const double (*PP)[3]) {
+    void pTerms(const ObsRow& r, const St& y, const Cs& u, const double (*F)[3], const double (*Z)[3][3],
+                const double (*PP)[3]) {
       double al[3][3] = {{0.0}}, be[3][3][3] = {{{0.0}}}, aT[3][3] = {{0.0}}, aTd[3] = {0.0, 0.0, 0.0};
       for (int e = 0; e < m; ++e) for (int i = 0; i < n; ++i) {
         const double a = u.a[e].w[i];
@@ -316,9 +372,8 @@ namespace lck {
         P[i][j] += u.mu.w[i] * F[i][j] + aT[i][j] * r.t->f2[i][j] + aTd[i] * r.Fd[i][j];
         if (dl >= 0) { P[i][j] += u.a[dl].w[i] * PP[i][j]; Pk += al[i][j] * PP[i][j]; }
         for (int k = 0; k < n; ++k) {
-          const double z = r.Zw[i][k][j] * y.x.w[j] + r.Zd[i][k][j] * y.x.d + r.Z1[i][k][j];
-          P[k][j] += al[i][k] * z;
-          P[i][k] += be[i][k][j] * z;
+          P[k][j] += al[i][k] * Z[i][k][j];
+          P[i][k] += be[i][k][j] * Z[i][k][j];
         }
       }
       if (dl < 0) return;
@@ -346,11 +401,12 @@ namespace lck {
       for (int j = 0; j < n; ++j) u.mu.w[j] += q.w[j];
     }
     void reverse(const ObsRow& r, const St& y, Cs& u) {
-      double F[3][3], PP[3][3];
+      double F[3][3], Z[3][3][3], PP[3][3];
       source(r, y.x, true, F);
+      source2(r, y.x, Z);
       for (int i = 0; i < n && dl >= 0; ++i) for (int j = 0; j < n; ++j) PP[i][j] = r.Pd[i][j] * y.x.d + r.P1[i][j];
-      hTerms(r, y, u.h, F, PP);
-      pTerms(r, y, u, F, PP);
+      hTerms(r, y, u.h, F, Z, PP);
+      pTerms(r, y, u, F, Z, PP);
       backAll(r, u);
     }
     void dose(const Rec& k, X& x) const {
@@ -396,13 +452,13 @@ namespace lck {
       return 2;
     }
     void close(double tau, X& x) {
-      const ObsTab& t = table(tau, false);
+      const ObsTab& t = *row(tau, 0.0, 0.0).t;
       if (in.oral) x.d /= -std::expm1(-s.ka * tau);
       for (int i = 0; i < n; ++i)
         x.w[i] = (x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0)) / -std::expm1(s.mu[i] * tau);
     }
     void closeAdj(double tau, X& u) {
-      const ObsTab& t = table(tau, false);
+      const ObsTab& t = *row(tau, 0.0, 0.0).t;
       for (int i = 0; i < n; ++i) {
         u.w[i] /= -std::expm1(s.mu[i] * tau);
         if (in.oral) u.d += c[i] * t.f2[i][D] * u.w[i];
@@ -486,7 +542,7 @@ namespace lck {
       }
     }
 
-    // ---- estimated dose parameters: lanes e >= mk with K_e = 0 ----------------------------------------------------------
+    // ---- estimated dose parameters: lanes e >= mk with K_e = 0 ------------------------------------------------------
     std::vector<St> at;                                 // before and after every event
     std::vector<double> Hd, pd;                         // what the events and the rates add to H [m][m] and p [m]
     double dotX(const X& a, const X& b) const {
@@ -600,13 +656,13 @@ namespace lck {
       dropAdj(k, u.h); dropAdj(k, u.mu);
       for (int e = 0; e < m; ++e) dropAdj(k, u.a[e]);
     }
-    // the response over a row to the rates b (depot, central) alone
-    X forced(double dt, const double *b) {
-      const ObsTab& t = table(dt, true);
+    // the response over a row to the rates b (depot, central) alone; r: a row of the same step with rates
+    X forced(const ObsRow& r, const double *b) const {
+      const ObsTab& t = *r.t;
       X x = X();
       if (b[0] != 0.0) x.d = b[0] * t.f2[D][U];
       for (int i = 0; i < n; ++i)
-        x.w[i] = s.L[i][0] * b[1] * t.f2[i][U] + (b[0] != 0.0 ? c[i] * b[0] * t.f3[i][D][U] : 0.0);
+        x.w[i] = s.L[i][0] * b[1] * t.f2[i][U] + (b[0] != 0.0 ? c[i] * b[0] * t.f3(i, D, U) : 0.0);
       return x;
     }
     double kaRate(const ObsRow& r, const X& u) const {
@@ -615,8 +671,10 @@ namespace lck {
       return v;
     }
     void rateForward(double dt, const double *b, St& y) {
-      for (int z = 0; z < m - mk; ++z)
-        if (DoseSeq::any(DoseSeq::r1(b, z))) axpy(1.0, forced(dt, DoseSeq::r1(b, z)), y.T[mk + z]);
+      for (int z = 0; z < m - mk; ++z) {
+        const double *bz = DoseSeq::r1(b, z);
+        if (DoseSeq::any(bz)) axpy(1.0, forced(row(dt, bz[0], bz[1]), bz), y.T[mk + z]);
+      }
     }
     // the rates' lanes over a row, from the costates at its end: b_z in T_z, b_z alone and b_zy
     void rateReverse(double dt, const double *b, const Cs& u) {
@@ -629,7 +687,7 @@ namespace lck {
         const ObsRow& r = row(dt, bz[0], bz[1]);
         if (!have) slotSum(u, al);
         have = true;
-        double v = dotX(u.mu, forced(dt, bz));
+        double v = dotX(u.mu, forced(r, bz));
         for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
           HT[e][i][j] += u.h.w[i] * r.F1[i][j];
           P[i][j] += u.a[e].w[i] * r.F1[i][j];
@@ -638,7 +696,7 @@ namespace lck {
         if (dl >= 0) { HTd[e] += kaRate(r, u.h); Pk += kaRate(r, u.a[e]); v += kaRate(r, u.a[dl]); }
         pd[e] += v;
         for (int y = 0; y < m - mk; ++y)
-          if (DoseSeq::any(q->r2(b, z, y))) pair(e, mk + y, forced(dt, q->r2(b, z, y)), u, false);
+          if (DoseSeq::any(q->r2(b, z, y))) pair(e, mk + y, forced(r, q->r2(b, z, y)), u, false);
       }
     }
     void slotSum(const Cs& u, double (*al)[3]) const {

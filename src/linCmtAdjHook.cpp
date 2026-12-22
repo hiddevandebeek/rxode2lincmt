@@ -329,8 +329,11 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, li
   a->why = 1;
   if (nt < 1 || !obsArgsOk(a)) return 0;
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
-  std::vector<lck::Rec> rec(nt);
-  std::vector<int> row(a->nObs);
+  static thread_local std::vector<lck::Rec> recWork;  // kept between subjects
+  static thread_local std::vector<int> rowWork;
+  std::vector<lck::Rec>& rec = recWork;
+  std::vector<int>& row = rowWork;
+  rec.resize(nt); row.resize(a->nObs);
   const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec, true);
   if (bad != 0) { a->why = bad; return 0; }
   if (!obsRows(a, tr, nt, row)) return 0;
@@ -342,7 +345,7 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, li
   return a->why == 0;
 }
 
-// ---- estimated f(), alag(), rate() and dur(): the dosing records apart, with their lanes (linCmtAdjDose.h) ------------
+// ---- estimated f(), alag(), rate() and dur(): the dosing records apart, with their lanes (linCmtAdjDose.h) ---
 namespace {
   // slots first, then dose lanes, each once
   bool doseLanesOk(const linCmtAdjObsArgs *a, int *mk) {
@@ -505,10 +508,10 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   return r;
 }
 
-// Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type, cmt, amt,
-// rate, on (0-based row of ev, -1); dt [step]; one observation per step.  list(g, H, p, central amount per step)
-extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP val, SEXP ev, SEXP dt,
-                                           SEXP wH, SEXP wA) {
+// Test hook of linCmtAdjObs with dose lanes: ev: matrix with the columns at (0-based step it comes before), type,
+// cmt, amt, rate, on (0-based row of ev, -1); dt [step]; one observation per step.  list(g, H, p, central amount per step)
+extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP val, SEXP ev,
+                                           SEXP dt, SEXP wH, SEXP wA) {
   const int nL = Rf_length(lane), n = Rf_length(dt), nE = Rf_nrows(ev);
   if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6)
     (Rf_error)("lcAdjObsDose: arguments of the wrong length");

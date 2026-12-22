@@ -15,8 +15,8 @@ namespace lck {
   inline int laneDose(int cmt, int kind) { return LANE_DOSE + 4 * cmt + kind; }
 
   // a dosing record: at, the segment it comes before; amt: the amount (bolus, replace, multiply, modeled rate or
-  // duration) before f(), or the rate of a fixed infusion before f(); rate: the rate of a modeled infusion; on: the start
-  // of the infusion a STOP ends (-1: none is running)
+  // duration) before f(), or the rate of a fixed infusion before f(); rate: the rate of a modeled infusion; on: the
+  // start of the infusion a STOP ends (-1: none is running)
   struct DoseRec {
     enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP };
     int at, type, cmt;

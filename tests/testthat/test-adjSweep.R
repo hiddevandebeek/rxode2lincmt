@@ -105,8 +105,8 @@ test_that("the entry equals the forward lanes on mixed dosing (bolus, infusion, 
         sd <- array(0, c(1 + nQ, nA, nt, 2L))
         keep <- r$tape$rows[, 1] + 1L
         obs <- which(ev1$cmt < 0)
-        sd[seq_len(1 + nQ), seq_len(nA), match(obs, keep, 0L), seq_len(2L)] <-
-          seed[seq_len(1 + nQ), seq_len(nA), obs %in% keep, seq_len(2L), drop = FALSE]
+        sd[seq_len(dim(sd)[1]), seq_len(dim(sd)[2]), match(obs, keep, 0L), seq_len(dim(sd)[4])] <-
+          seed[seq_len(dim(seed)[1]), seq_len(dim(seed)[2]), obs %in% keep, seq_len(dim(seed)[4]), drop = FALSE]
         ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, rec, 2L, sd)
         info <- paste(nm, kind, nQ)
         expect_equal(r$adj$pbar, ref$pbar, tolerance = 1e-12, info = info)
@@ -177,6 +177,12 @@ test_that("bad arguments and a missing tape are refused with a reason", {
   r <- .hsRun(ev, m$p, m$ncmt, m$oral, useB = TRUE, ss = ss, tape = TRUE, adj = adj)
   expect_identical(r$adj$ok, 0L)
   expect_identical(r$adj$why, 1L)
+  # a lane outside the model's slots
+  for (ln in c(-1L, 3L, NA_integer_)) {
+    adj <- list(th = .asSlots(m), lane = ln, nSet = 1L, obsRow = 2L, seed = rep(1, 4))
+    r <- .hsRun(ev, m$p, m$ncmt, m$oral, useB = TRUE, ss = ss, tape = TRUE, adj = adj)
+    expect_identical(r$adj$why, 1L, info = ln)
+  }
 })
 
 # an infusion (rate record, rate off record) between observations, boluses before and after, into cmt
@@ -228,12 +234,12 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
       on <- which(rows[, 3] != 0 | rows[, 4] != 0)
       expect_true(length(on) >= 2)
       rate <- 50
-      durn <- 1.5
       sBar <- rb[on[1], 3]
       eBar <- rb[on[length(on)], 4]
       rBar <- sum(rb[rows[, 4] != 0, 5]) + sum(rb[rows[, 3] != 0, 6])
       iS <- which(ev$rate > 0)
       iE <- which(ev$rate < 0)
+      durn <- ev$time[iE] - ev$time[iS]
       shift <- function(idx, h) {
         e <- ev
         e$time[idx] <- e$time[idx] + h
@@ -292,8 +298,8 @@ test_that("the entry's F, lag, rate and duration bars equal central differences 
         sd <- array(0, c(1 + nQ, nA, nt, 2L))
         keep <- r1$tape$rows[, 1] + 1L
         obs <- which(ev$cmt < 0)
-        sd[seq_len(1 + nQ), seq_len(nA), match(obs, keep, 0L), seq_len(2L)] <-
-          sd1[seq_len(1 + nQ), seq_len(nA), obs %in% keep, seq_len(2L), drop = FALSE]
+        sd[seq_len(dim(sd)[1]), seq_len(dim(sd)[2]), match(obs, keep, 0L), seq_len(dim(sd)[4])] <-
+          sd1[seq_len(dim(sd1)[1]), seq_len(dim(sd1)[2]), obs %in% keep, seq_len(dim(sd1)[4]), drop = FALSE]
         ref <- .lcAdjEig(m$ncmt, m$oral, 1L, th, lane, .asRecs(r1$tape, m), 2L, sd)
         expect_equal(r1$adj$pbar, ref$pbar, tolerance = 1e-12, info = paste(info, "pbar", nQ))
         expect_equal(r1$adj$rbar, ref$rbar, tolerance = 1e-12, info = paste(info, "rbar", nQ))

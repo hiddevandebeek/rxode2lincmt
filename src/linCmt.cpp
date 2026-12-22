@@ -314,13 +314,14 @@ typedef struct linB_s {
 // The block the model's Hessian reads index (see linCmtBpubHess): NA when no
 // record's Hessians are served.  Big enough for the largest shape (3-cmt oral:
 // 4*7*7 + 7*7 doubles).
+// Filled by a thread-safe static initializer: the first touch can come from
+// several solve threads at once.
 static const double *linCmtNaBlock() {
-  static double blk[256];
-  static bool set = false;
-  if (!set) {
-    for (int i = 0; i < 256; ++i) blk[i] = NA_REAL;
-    set = true;
-  }
+  static const double *blk = [] {
+    static double b[256];
+    for (int i = 0; i < 256; ++i) b[i] = NA_REAL;
+    return (const double *)b;
+  }();
   return blk;
 }
 
@@ -361,6 +362,9 @@ typedef struct linCmtBind_s {
   // iterated steady state is running; tapeSs: the closed-form steady state waiting for its row
   int tapeOn = 0, tapeBad = 0, tapeSkip = 0, tapeIter = 0;
   lck::TapeSs tapeSs;
+  // tapeEvt: a reset, replace or multiply between two rows (the sweep refuses it); tapeScan: the record of the last
+  // distinct row (-1: none yet)
+  int tapeEvt = 0, tapeScan = -1;
   std::vector<lck::TapeRow> tape;
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
@@ -407,6 +411,8 @@ typedef struct linCmtBind_s {
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
 } linCmtBind;
+// rxode2's generated models read it at offset 0
+static_assert(offsetof(linCmtBind, hessBlk) == 0, "hessBlk must stay the first member of linCmtBind");
 
 // Allocated on first touch inside the solve; released with the subject in
 // rxFreeInd().  One individual is only ever solved by one thread at a time,
@@ -483,6 +489,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       // the adjoint tape records through a steady-state reset (the record is part of the sweep)
       keep.tapeOn = b->tapeOn; keep.tape.swap(b->tape);
       keep.tapeBad = b->tapeBad; keep.tapeSkip = b->tapeSkip; keep.tapeIter = b->tapeIter; keep.tapeSs = b->tapeSs;
+      keep.tapeEvt = b->tapeEvt; keep.tapeScan = b->tapeScan;
       *b = std::move(keep);
       linCmtBpubHess(*b);
       return;
@@ -3049,6 +3056,21 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, const double *a, int n) {
   if (own && !w.rec.carry) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
+// Records (from, to] for a reset (EVID 3), [from, to) for a replace or multiply: a record's replace or multiply
+// applies after its own row, a reset before it.  The amounts they set do not follow from the previous row's, which
+// the sweep cannot tell from a dose.  Before the first row they only set the starting amounts.
+static inline bool linCmtTapeEvt(rx_solving_options_ind *ind, int from, int to) {
+  for (int j = from; j <= to; ++j) {
+    const int ev = getEvid(ind, IND(ind, ix)[j]);
+    if (ev == 3 && j > from) return true;
+    if (ev < 100 || j == to) continue;
+    int wh, cmt, wh100, whI, wh0;
+    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
+    if (whI == EVIDF_REPLACE || whI == EVIDF_MULT) return true;
+  }
+  return false;
+}
+
 // One tape row of the solve: the amounts on entry, the interval, the rates and the steady-state kind.
 static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
@@ -3073,6 +3095,8 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   w.rec.rc = oral ? r[1] : r[0];
   for (int i = 0; i < lck::TAPE_N; ++i) w.before[i] = i < n ? a[i] : 0.0;
   for (int i = 0; i < lck::TAPE_N; ++i) w.after[i] = 0.0;
+  if (wsp.tapeScan >= 0 && idx > wsp.tapeScan && linCmtTapeEvt(ind, wsp.tapeScan, idx)) wsp.tapeEvt = 1;
+  if (idx > wsp.tapeScan) wsp.tapeScan = idx;
   if (!wsp.tape.empty() && wsp.tape.back().idx == idx) wsp.tape.back() = w; else wsp.tape.push_back(w);
 }
 
@@ -3688,7 +3712,7 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
 static inline bool linCmtBetaRepeats(linCmtBind &wsp, int idx, double _t, double p1, double v1,
                                      double p2, double p3, double p4, double p5, double ka) {
   std::vector<double> &sig = wsp.etaScratch;
-  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka});
+  sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka, (double)wsp.etaOrder, (double)wsp.etaE});
   for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
     sig.insert(sig.end(), v->begin(), v->end());
   }
@@ -3700,22 +3724,36 @@ static inline bool linCmtBetaRepeats(linCmtBind &wsp, int idx, double _t, double
   return false;
 }
 
+// The row's inputs are used: the next row sets its own (an input it leaves out is 0)
+static inline void linCmtBetaInputsDone(linCmtBind &wsp) {
+  wsp.etaNrow = 0;
+  for (std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) std::fill(v->begin(), v->end(), 0.0);
+}
+
+// The subject's second-order support, scanned once per solve.
+static inline void linCmtBetaScan(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op) {
+  if (wsp.etaScan < 0) {
+    wsp.etaScan = linCmtSecondOrderUnsupported(ind, op, 1);
+    if (wsp.etaScan) wsp.etaValid = 0;
+  }
+}
+
 // The -32 advance: one step of the carry from the previous record.
 static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_options *op,
                                      linCmtBind &wsp, double _t, int ncmt, int oral0,
                                      int trans, double p1, double v1, double p2, double p3,
                                      double p4, double p5, double ka) {
   const int E = wsp.etaE;
-  if (wsp.etaScan < 0) {
-    wsp.etaScan = linCmtSecondOrderUnsupported(ind, op, 1);
-    if (wsp.etaScan) wsp.etaValid = 0;
-  }
+  linCmtBetaScan(wsp, ind, op);
   int idx = IND(ind, idx);
   // The solve's dydt() and the output function both run this advance for a record
   // (and so does a read-back pass of a one-record subject): with the same row, time,
   // parameters and inputs the second advance would restart the carry and lose the
   // first one's values.  It gives the same values, so it is skipped.
-  if (linCmtBetaRepeats(wsp, idx, _t, p1, v1, p2, p3, p4, p5, ka)) return;
+  if (linCmtBetaRepeats(wsp, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
+    linCmtBetaInputsDone(wsp);
+    return;
+  }
   bool restart = linCmtBetaRestart(wsp, ind, idx, _t);
   wsp.etaN = (restart || wsp.etaNrow > wsp.etaN) ? wsp.etaNrow : wsp.etaN;
   wsp.etaNrow = 0;
@@ -3758,8 +3796,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   wsp.etaGG.swap(GGcur);
   wsp.etaG.assign((size_t)7*E, 0.0);
   wsp.etaGG.assign((size_t)7*E*E, 0.0);
-  std::fill(wsp.etaF1.begin(), wsp.etaF1.end(), 0.0);
-  std::fill(wsp.etaF2.begin(), wsp.etaF2.end(), 0.0);
+  linCmtBetaInputsDone(wsp);
 }
 
 // which1 = -39: the direction stride.  A new stride drops the carry and its
@@ -3829,6 +3866,9 @@ extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
   wsp.tapeSs = lck::TapeSs();
   if (!on) std::vector<lck::TapeRow>().swap(wsp.tape);
   wsp.tapeOn = on;
+  wsp.tapeEvt = 0;
+  wsp.tapeScan = -1;
+  wsp.memoIdx = -1;  // a memo hit would skip the row's push
 }
 extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   linCmtBind &wsp = linCmtBindGet(ind);
@@ -3842,8 +3882,9 @@ extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a);
 extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
   int n = 0;
   const void *rows = linCmtAdjTapeRows(ind, &n);
-  if (n == 0) {
-    a->why = 3;
+  a->nTape = n;
+  if (n == 0 || linCmtBindGet(ind).tapeEvt) {
+    a->why = n == 0 ? 3 : 4;
     return 0;
   }
   return linCmtAdjSweepRows(rows, n, a);

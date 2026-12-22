@@ -7,7 +7,8 @@
   PK slots and to each dose record's bioavailability, lag time, rate and duration, in one backward pass.  Bolus and
   infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
   with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
-  lanes to 1e-12.
+  lanes to 1e-12.  The sweep refuses (`why = 4`) a reset, replace or multiply record after the first row, a dose
+  into a peripheral compartment and a depot steady-state infusion next to a central rate.
 
 ## Performance
 
@@ -18,8 +19,9 @@
   tail, phi and delta-memo machinery.  The gradient pass of a two-compartment
   model is about 3.7 times cheaper than before and the value pass about 1.4
   times; values agree with an 80-digit reference to 5.6e-16.  The pointer list
-  carries `RXLC_LAYOUT_VERSION` (1); rxode2 stops with an error at load when it
-  was built for a different layout, so install matching rxode2 and rxode2lincmt.
+  carries `RXLC_LAYOUT_VERSION` (1), read by `rxode2lincmtLayoutVersion()`; a
+  consumer checks it where it needs that layout, never at load.  Values are no
+  longer bitwise identical to rxode2 5.1.7.
 
 - The second-order (Hessian) and eta-space nested passes build the carried
   amounts in closed form.  Each pass differentiates along one inner and one

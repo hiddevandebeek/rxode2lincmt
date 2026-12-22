@@ -62,7 +62,11 @@
       if (ev[k]) {
         next
       }
-      a[seq_len(1 + nQ), seq_len(nA), k, s] <- outer(seq_len(1 + nQ), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s))
+      a[seq_len(1 + nQ), seq_len(nA), k, s] <- outer(
+        seq_len(1 + nQ),
+        seq_len(nA),
+        function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s)
+      )
     }
   }
   a
@@ -201,4 +205,17 @@ test_that("a carried steady state: slot bars and lag bar", {
       expect_equal(b[, 2], (.eaObj(m, recU, seed) - .eaObj(m, recD, seed)) / (2 * h), tolerance = 1e-7, info = info)
     }
   }
+})
+
+test_that("the hook refuses inputs that do not fit the model", {
+  m <- .eaTheta$P1
+  rec <- .eaRec("bolus", m$oral)
+  nA <- m$ncmt + m$oral
+  seed <- .eaSeed(rec, nA, length(m$lane))
+  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, c(m$th, 1), m$lane, rec, 2L, seed), "bad model")
+  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, 0:7, rec, 2L, seed), "bad model")
+  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, c(0L, NA_integer_), rec, 2L, seed), "lane out of range")
+  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, c(0L, 3L), rec, 2L, seed), "lane out of range")
+  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, -1L, seed), "bad model")
+  expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, 3L, seed), "seed of the wrong length")
 })

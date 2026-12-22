@@ -370,7 +370,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   return r;
 }
 
-// ---- the weighted sums to the third order (linCmtThird.h) ------------------------------------------------------------
+// ---- the weighted sums to the third order (linCmtThird.h) ----------------------------------------------------------
 namespace {
   bool thirdArgsOk(const linCmtThirdArgs *a) {
     double none = 0.0;

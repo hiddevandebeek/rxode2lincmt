@@ -126,7 +126,8 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 // cannot divide among them, so the whole decomposition, not just one row of
 // it, stops being recoverable (see linCmtBorigin()):
 //
-//   REPLACE / MULTIPLY  rewrites or rescales a compartment outright.
+//   REPLACE / MULTIPLY  rewrites or rescales a compartment outright (the
+//     amounts follow it, linCmtWalkEvents(); the dose times do not).
 //   ss = 2 (EVID0_SS2 / EVID0_SS20)  ADDS a steady state to whatever was
 //     already there, so the result is neither a fresh SS solution to
 //     attribute to the SS compartment nor a dose the amounts reveal.
@@ -147,10 +148,8 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
       ss = 1;
       ssMask |= (1 << c);
     }
-    if (whI == EVIDF_REPLACE || whI == EVIDF_MULT ||
-        wh0 == EVID0_SS2 || wh0 == EVID0_SS20) {
-      rm = 1;
-    }
+    if (whI == EVIDF_REPLACE || whI == EVIDF_MULT) rm |= 1;
+    if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) rm |= 2;
     if (!(whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR &&
           getDoseNumber(ind, i) == 0.0)) {
       mask |= (1 << c);
@@ -348,6 +347,7 @@ typedef struct linCmtBind_s {
   // concentration Hessian (n*n).  Filled on each solved row, read back on
   // restore rows; hessCur is the record the which1 = -20 reads serve.
   std::vector<double> hessHist;
+  std::vector<double> hessEv; // a restored row's Hessians at its own amounts
   std::vector<unsigned char> hessHave;
   int hessStride = 0, hessCur = -1;
   // offsets of the which1 = -20 / -21 reads in the record's Hessian block (-1: out of range), per
@@ -355,7 +355,7 @@ typedef struct linCmtBind_s {
   std::vector<int> hessOff, hessOffC;
   int hessKey = -1, hessKeyStride = 0;
   // -1 not yet checked; 1 when this subject's doses take carry paths the
-  // Hessian does not follow (origin redistribution, replace/multiply).
+  // Hessian does not follow (origin redistribution, added steady state).
   int hessUnsupported = -1;
   int hessLast = -1; // record of the last second-order step taken
   // adjoint tape (linCmtAdjTape): off by default, so a normal solve pays one branch per row
@@ -409,6 +409,7 @@ typedef struct linCmtBind_s {
   double originP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
+  int originFrom = -1; // record the decomposition is advanced from
 } linCmtBind;
 // rxode2's generated models read it at offset 0
 static_assert(offsetof(linCmtBind, hessBlk) == 0, "hessBlk must stay the first member of linCmtBind");
@@ -433,6 +434,10 @@ static inline bool linCmtSameBits(double a, double b) {
 // Point the model's reads at the record block the next which1 = -20 / -21 read serves (the
 // answer of linCmtBhessRead).  Called when a call that may move hessCur or the history returns.
 static inline void linCmtBpubHess(linCmtBind &wsp) {
+  if (wsp.hessCur == -2 && wsp.hessStride > 0 && (int)wsp.hessEv.size() == wsp.hessStride) {
+    wsp.hessBlk = wsp.hessEv.data();
+    return;
+  }
   wsp.hessBlk = (wsp.hessCur >= 0 && wsp.hessStride > 0 &&
                  (size_t)(wsp.hessCur + 1)*wsp.hessStride <= wsp.hessHist.size())
     ? &wsp.hessHist[(size_t)wsp.hessCur*wsp.hessStride] : linCmtNaBlock();
@@ -463,6 +468,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
     if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet || b->tapeOn)) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
+      keep.hessEv.swap(b->hessEv);
       keep.hessHave.swap(b->hessHave);
       keep.hessStride = b->hessStride;
       keep.hessCur = b->hessCur;
@@ -489,6 +495,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.tapeOn = b->tapeOn; keep.tape.swap(b->tape);
       keep.tapeOff = b->tapeOff; keep.tapeN = b->tapeN;
       keep.tapeBad = b->tapeBad; keep.tapeSkip = b->tapeSkip; keep.tapeIter = b->tapeIter; keep.tapeSs = b->tapeSs;
+      keep.originFrom = b->originFrom;
       *b = std::move(keep);
       linCmtBpubHess(*b);
       return;
@@ -1540,6 +1547,53 @@ static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, in
   std::copy(P, P + m*RX_LINCMT_ORIGIN_MAX, slot + RX_LINCMT_ORIGIN_SLOTP(m));
 }
 
+// linCmtWalkEvents() on the decomposition: compartment c of every row takes the
+// factor of its amount; a reset (c = -1) drops the rows and starts over.
+static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double keep) {
+  const int st = RX_LINCMT_ORIGIN_MAX;
+  if (c < 0) {
+    std::fill(O, O + st*m, 0.0);
+    linCmtOriginPident(P);
+    return;
+  }
+  for (int q = 0; q < m; ++q) {
+    O[q*st + c] *= keep;
+    P[q*st + c] *= keep;
+  }
+}
+
+// The records that changed the amounts since record `from`, in order: f(c, keep)
+// for a replace (keep 0, after its own row) or multiply of compartment c, among
+// records from .. last, and f(-1, 0) for a reset (before its row), up to idx.
+// Returns false for a multiply with a modeled input on the compartment, whose
+// factor F*amt is not known here.
+template <class F>
+static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_options *op,
+                                    int from, int last, int idx, int m, F f) {
+  for (int j = from; j <= idx; ++j) {
+    if (j > from && getEvid(ind, IND(ind, ix)[j]) == 3) f(-1, 0.0);
+    if (j > last) continue;
+    int k = IND(ind, ix)[j];
+    int wh, cmt, wh100, whI, wh0;
+    getWh(getEvid(ind, k), &wh, &cmt, &wh100, &whI, &wh0);
+    int c = cmt - OPT(op, linOffset);
+    if ((whI != EVIDF_REPLACE && whI != EVIDF_MULT) || c < 0 || c >= m) continue;
+    if (whI == EVIDF_MULT && (OPT(op, linCmtOriginMask) & (1 << c))) return false;
+    f(c, (whI == EVIDF_MULT) ? getDose(ind, k) : 0.0);
+  }
+  return true;
+}
+
+// The record linCmtWalkEvents() starts from for a decomposition with no advance
+// behind it: the last reset up to idx, or the subject's first record.  The
+// initial amounts are in place there, and a replace or multiply before the
+// first advance changes them too.
+static inline int linCmtOriginStart(rx_solving_options_ind *ind, int idx) {
+  int j = idx;
+  while (j > 0 && getEvid(ind, IND(ind, ix)[j]) != 3) --j;
+  return j;
+}
+
 // The per-origin decomposition of the linCmt() amounts, kept in step with the
 // solve one interval at a time.
 //
@@ -1592,6 +1646,7 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
     IND(ind, linCmtOriginSeeded) = IND(ind, linCmtOriginOutSeeded);
     memcpy(b.originP, b.originPOut, sizeof(b.originP));
   }
+  b.originFrom = IND(ind, linCmtOriginIdx);
   IND(ind, linCmtOriginIdx) = idx;
   IND(ind, linCmtOriginSS) = IND(ind, linSS);
 }
@@ -1631,18 +1686,17 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
 
 // Attribute whatever entered the compartments since the last advance, then
 // carry every row over this interval seeing only its own rate, and the
-// rows of the initial-amount propagator `P` seeing none.  The first advance
-// (`sIn` == 0) sets `P` to the identity, so neither the initial amounts nor
-// what is left of them later is booked as a dose.  Returns the seeded state
-// to record.
+// rows of the initial-amount propagator `P` seeing none.  `P` is the identity
+// at the first advance (linCmtOriginAdvance()), so neither the initial amounts
+// nor what is left of them later is booked as a dose.  Returns the seeded
+// state to record.
 static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
                                    rx_solving_options_ind *ind,
                                    rx_solving_options *op, double *O, double *P,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                   int ncmt, int oral0, int trans, int m, int sIn) {
+                                   int ncmt, int oral0, int trans, int m) {
   const int st = RX_LINCMT_ORIGIN_MAX;
-  if (sIn == 0) linCmtOriginPident(P);
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
     for (int q = 0; q < m; ++q) sum += O[q*st + j];
@@ -1680,6 +1734,15 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   memcpy(P, b.originP, sizeof(b.originPOut));
   b.originPSet = 1;
   int sIn = IND(ind, linCmtOriginSeeded), sOut;
+  if (sIn == 0) linCmtOriginPident(P);
+  // a reset, replace or multiply record acts on the rows as on the amounts
+  const int from = b.originFrom >= 0 ? b.originFrom : linCmtOriginStart(ind, idx);
+  if (!linCmtWalkEvents(ind, op, from, idx - 1, idx, m, [&](int c, double keep) {
+        linCmtOriginEvent(O, P, m, c, keep);
+        if (c < 0 && sIn == 2) sIn = 1;
+      })) {
+    sIn = 2;
+  }
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(ind, op, O, P, fx, m);
   } else if (sIn == 2) {
@@ -1687,7 +1750,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn);
+    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
   linCmtOriginCacheRow(ind, idx, m, O, P, sOut);
@@ -1762,11 +1825,14 @@ static inline bool linCmtOriginDecode(stan::math::linCmtStan &lc, const double *
 // steady-state infusion reaching origin `q`, whose rate is not carried past
 // the SS solve.
 static inline bool linCmtOriginFollows(rx_solving_options_ind *ind,
-                                       rx_solving_options *op, int q, int *ssInfQ) {
+                                       rx_solving_options *op, int q, int *ssInfQ,
+                                       bool doseTime) {
   int dosed, ssInf, ssInfMask, unsplit;
   linCmtDoseScan(ind, op, &dosed, &ssInf, &ssInfMask, &unsplit);
   if (ssInfQ != NULL) *ssInfQ = (ssInfMask & (1 << q)) != 0;
-  return unsplit == 0;
+  // the amounts follow a replace or multiply; their dose-time derivative does
+  // not (the amounts it discards moved with the delay too)
+  return doseTime ? unsplit == 0 : (unsplit & 2) == 0;
 }
 
 // The amounts that arrived through origin `q`, as the requested output.
@@ -1817,7 +1883,7 @@ static inline double linCmtBorigin(stan::math::linCmtStan &lc,
     return NA_REAL;
   }
   int ssInfQ = 0;
-  if (!linCmtOriginFollows(ind, op, q, &ssInfQ)) return NA_REAL;
+  if (!linCmtOriginFollows(ind, op, q, &ssInfQ, which1 == -9)) return NA_REAL;
   if (which1 == -10) {
     return linCmtOriginAmount(lc, origin, th, oral0, q, out);
   }
@@ -1850,7 +1916,7 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
     return NA_REAL;
   }
-  if (!linCmtOriginFollows(ind, op, j, NULL)) return NA_REAL;
+  if (!linCmtOriginFollows(ind, op, j, NULL, false)) return NA_REAL;
   return linCmtOriginAmount(lc, P, th, oral0, j, out);
 }
 
@@ -2598,6 +2664,13 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
     std::fill(P, P + st*st, 0.0);
     std::copy(slot + RX_LINCMT_ORIGIN_SLOTP(m), slot + RX_LINCMT_ORIGIN_SLOTP(m) + m*st, P);
   }
+  // the reset, replace and multiply records since the cached one
+  const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
+  if (!linCmtWalkEvents(ind, op, start, idx, idx, m, [&](int c, double keep) {
+        linCmtOriginEvent(O, P, m, c, keep);
+      })) {
+    return 2;
+  }
   const double *A = getAdvan(idx);
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
@@ -2795,12 +2868,12 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 //
 // over the full parameter order (p1, v1, p2, p3, p4, p5, ka; ka at 2*ncmt).
 // NA: finite-difference sensType, H-perturbed probe rows, and subjects whose
-// linCmt() doses use origin redistribution (modeled F/lag/rate/dur) or
-// replace/multiply records.
+// linCmt() doses use origin redistribution (modeled F/lag/rate/dur), add a
+// steady state (ss = 2), or multiply a compartment with a modeled input.
 
 // Doses whose input the second-order carries do not follow: a modeled lag,
-// rate or duration (they move or reshape the input in time), replace and
-// multiply records, and (ss != NULL) steady state.  A modeled bioavailability
+// rate or duration (they move or reshape the input in time), an added steady
+// state (ss = 2), and (ssCounts) a steady-state infusion.  A modeled bioavailability
 // is not among them: it scales a dose amount, which carries no dependence on
 // the PK parameters (the eta-space carry adds its own eta dependence as a
 // jump).  rxode2 sets linCmtOriginMask for any modeled input, F included, so
@@ -2808,17 +2881,19 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
                                                rx_solving_options *op,
                                                int ssCounts) {
-  int dosed = 0, ssInf = 0, rm = 0;
-  linCmtDoseScan(ind, op, &dosed, &ssInf, NULL, &rm);
-  // The eta-space carry (ssCounts) applies replace and multiply records
-  // itself (linCmtBetaSentinel); an added steady state (ss = 2) it does not.
-  if (rm && !ssCounts) return 1;
+  int dosed = 0, ssInf = 0;
+  linCmtDoseScan(ind, op, &dosed, &ssInf);
+  // Both carries apply replace and multiply records themselves
+  // (linCmtBhessEvents(), linCmtBetaSentinel()); an added steady state
+  // (ss = 2) neither does.
   if (ssCounts && ssInf) return 1;
   if (OPT(op, linCmtLagMask) != 0) return 1;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
     getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
-    if (ssCounts && (wh0 == EVID0_SS2 || wh0 == EVID0_SS20)) return 1;
+    int c = cmt - OPT(op, linOffset);
+    if ((wh0 == EVID0_SS2 || wh0 == EVID0_SS20) &&
+        (ssCounts || (c >= 0 && c < OPT(op, numLin)))) return 1;
     if (whI == EVIDF_MODEL_DUR_ON || whI == EVIDF_MODEL_DUR_OFF ||
         whI == EVIDF_MODEL_RATE_ON || whI == EVIDF_MODEL_RATE_OFF) {
       return 1;
@@ -2876,6 +2951,25 @@ static inline int linCmtBhessFrom(linCmtBind &wsp, int idx) {
   return -1;
 }
 
+// linCmtWalkEvents() on the carried Hessians: they change as the amounts do.
+// H (`from`'s, or zeros) is copied to `copy` before its first change.
+static inline bool linCmtBhessEvents(rx_solving_options_ind *ind, rx_solving_options *op,
+                                     int from, int last, int idx, int m, int n,
+                                     const double *&H, std::vector<double> &copy,
+                                     int stride) {
+  return linCmtWalkEvents(ind, op, from, last, idx, m, [&](int c, double keep) {
+    if (H != copy.data()) {
+      copy.assign(H, H + stride);
+      H = copy.data();
+    }
+    if (c < 0) {
+      std::fill(copy.begin(), copy.end(), 0.0);
+      return;
+    }
+    for (int i = c*n*n; i < (c + 1)*n*n; ++i) copy[i] *= keep;
+  });
+}
+
 // A row linCmtB() restores: serve the record's Hessians.  hessHave is 1 for
 // a solved record, 2 for one marked NA; a record that inherits from an NA
 // one is NA too.  With nothing solved yet the record is still at the
@@ -2883,19 +2977,51 @@ static inline int linCmtBhessFrom(linCmtBind &wsp, int idx) {
 // same time as it (an observation at the dose time): every step that
 // advances the amounts goes through linCmtBhessStep, which marks it -- so its
 // amount Hessians are zero.
-static inline void linCmtBhessRestore(const linB_t &lcb, rx_solve *rx, linCmtBind &wsp, int idx,
-                                      int ncmt, int oral0) {
+static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
+                                      rx_solving_options_ind *ind,
+                                      rx_solving_options *op, linCmtBind &wsp, int idx,
+                                      int ncmt, int oral0,
+                                      Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (!linCmtHessOn(lcb, rx)) return;
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   int from = linCmtBhessFrom(wsp, idx);
-  if (from < 0) {
-    std::fill(slot, slot + wsp.hessStride, 0.0);
-    from = idx; // zeros, served from this slot but not marked solved
-  } else if (wsp.hessHave[from] == 2) {
+  if (from >= 0 && wsp.hessHave[from] == 2) {
     wsp.hessCur = -1;
     return;
   }
-  wsp.hessCur = from;
+  // Has a replace, multiply or reset record, or a dose at the same time,
+  // changed the amounts since the step?  The concentration's Hessian reads
+  // them, so a step of length 0 then gives the Hessians of the amounts as they
+  // are now.
+  int m = ncmt + oral0, n = 2*ncmt + oral0;
+  std::vector<double> copy;
+  const double *H = NULL;
+  if (from >= 0) {
+    H = &wsp.hessHist[(size_t)from*wsp.hessStride];
+  } else {
+    std::fill(slot, slot + wsp.hessStride, 0.0); // zeros, not marked solved
+    H = slot;
+  }
+  if (!linCmtBhessEvents(ind, op, from < 0 ? 0 : from, idx, idx, m, n, H, copy,
+                         wsp.hessStride)) {
+    wsp.hessCur = -1;
+    return;
+  }
+  double central = from < 0 ? 0.0 : (getAdvan(from))[oral0];
+  if ((copy.empty() && (getAdvan(idx))[oral0] == central) ||
+      !linCmtSensIsAD(RXS(rx, sensType))) {
+    wsp.hessCur = from < 0 ? idx : from;
+    return;
+  }
+  wsp.hessEv.resize(wsp.hessStride);
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
+  Eigen::Matrix<double, Eigen::Dynamic, 1> fx;
+  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
+  lcb.lc.setDt(0.0);
+  lcb.lc.setPtr(getAdvan(idx), getLinRate, IND(ind, linCmtSave));
+  lcb.lc.linCmtFwdHess(th0, H, true, fx, J, wsp.hessEv.data(),
+                       wsp.hessEv.data() + (size_t)m*n*n);
+  wsp.hessCur = -2;
 }
 
 // A step at a record before the last one taken is a new solve of the
@@ -2971,6 +3097,14 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
       HprevCopy.assign(Hprev, Hprev + wsp.hessStride);
       Hprev = HprevCopy.data();
     }
+  }
+  if (Hprev != NULL &&
+      !linCmtBhessEvents(ind, op, from, idx - 1, idx, m, n, Hprev, HprevCopy,
+                         wsp.hessStride)) {
+    wsp.hessUnsupported = 1;
+    wsp.hessHave[idx] = 2;
+    wsp.hessCur = -1;
+    return;
   }
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
   // the pass's value and Jacobian land in the row's fx / J: the first-order pass reads them
@@ -3147,7 +3281,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     double *acur = getAdvan(idx);
     lcb.lc.restoreJacTo(acur, lcb.J);
     lcb.lc.restoreFxTo(acur, lcb.fx);
-    linCmtBhessRestore(lcb, rx, wsp, idx, ncmt, oral0);
+    linCmtBhessRestore(lcb, rx, ind, op, wsp, idx, ncmt, oral0, theta);
     return;
   }
   lcBump(linCmtValCompN);
@@ -3277,7 +3411,7 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                     IND(ind, linCmtAlast));
   }
   lcb.lc.restoreFxTo(getAdvan(idx), lcb.fx);
-  linCmtBhessRestore(lcb, rx, wsp, idx, ncmt, oral0);
+  linCmtBhessRestore(lcb, rx, ind, op, wsp, idx, ncmt, oral0, thetaL);
   double val = lcb.lc.adjustF(lcb.fx, thetaL, IND(ind, linCmtHV));
   lcBump(linCmtValLiteN);
   wsp.liteIdx = idx;
@@ -3500,12 +3634,12 @@ static void linCmtBhessTables(linCmtBind &wsp, int ncmt, int oral0) {
 static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
                               int which1, int which2) {
   if (__builtin_expect(wsp.hessKey != 2*ncmt + oral0, 0)) linCmtBhessTables(wsp, ncmt, oral0);
-  if (wsp.hessCur < 0 || wsp.hessStride != wsp.hessKeyStride) return NA_REAL;
+  if (wsp.hessCur == -1 || wsp.hessStride != wsp.hessKeyStride) return NA_REAL;
   const std::vector<int> &tab = which1 == -20 ? wsp.hessOff : wsp.hessOffC;
   if ((unsigned)which2 >= tab.size()) return NA_REAL;
   const int off = tab[which2];
   if (off < 0) return NA_REAL;
-  return wsp.hessHist[(size_t)wsp.hessCur*wsp.hessStride + off];
+  return wsp.hessCur < 0 ? wsp.hessEv[off] : wsp.hessHist[(size_t)wsp.hessCur*wsp.hessStride + off];
 }
 
 // ---- eta-space second-order carry (time-varying parameters) ---------------
@@ -3554,8 +3688,7 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // (which1 = -5) does; a record index not after the last one advanced is a
 // new pass (each record advances once per pass).  Reads
 // are NA for subjects whose doses take paths this does not follow (steady
-// state, modeled lag/rate/duration (the origin redistribution),
-// replace/multiply).
+// state, modeled lag/rate/duration (the origin redistribution)).
 
 // The eta-space carry's buffers (allocated on first use).
 static inline void linCmtBetaAlloc(linCmtBind &wsp) {

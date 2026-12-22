@@ -374,7 +374,7 @@ namespace lck {
   // The rates of a 3 cmt model with a negative micro constant, which no longer interlace k21 and k31: one real
   // root by bisection and Newton, the others from the quadratic it leaves.  false: they are complex, r[0] is
   // the real one
-  RXLC_COLD bool signedRates3(const Cubic& c, double *r) {
+  RXLC_COLD inline bool signedRates3(const Cubic& c, double *r) {
     double hi = std::fmax(std::fabs(c.a2.h), std::sqrt(std::fabs(c.a1.h)));
     hi = 2.0 * std::fmax(hi, std::cbrt(std::fabs(c.a0.h)));
     double lo = -hi, x = 0.0;

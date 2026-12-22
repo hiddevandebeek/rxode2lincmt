@@ -108,6 +108,8 @@ struct lcSim {
   lcSimInd ind;
   std::vector<double> solve, inits, ini0, opInits, opIni0, save, infRate, dose, h;
   bool hostIni = true;
+  // rxode2's calc_lhs pass at each row of the solve, after the row's event
+  bool lhsInSolve = false;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -386,6 +388,11 @@ struct lcSim {
     }
     for (size_t k = 0; k < priorRate.size(); k++) infRate[k] += priorRate[k];
     if (!ssInf) applyDose(i, yp, false);
+    if (lhsInSolve) {
+      ind._rxFlag = 11;
+      call(i, -1, useB ? -1 : 0);
+      ind._rxFlag = 1;
+    }
     ind.doSS = 0;
     ind.linSS = 0;
     ind.solvedIdx = i;
@@ -696,6 +703,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
   sim.locf = locf;
   sim.useB = true; sim.hPar = -1; sim.hStep = 0.0;
+  sim.lhsInSolve = true;
   sim.forwardMax = 2;
   sim.neq = m + ncmt*(2*ncmt + oral0) + oral0;
   sim.h.assign(7, 0.0);

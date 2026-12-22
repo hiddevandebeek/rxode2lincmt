@@ -33,7 +33,8 @@ namespace {
   bool hookShapeOk(int nc, int o, int ns, int nl, SEXP th, SEXP rec) {
     const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1);
     const bool counts = ns >= 1 && nl <= lck::ADJ_MAXQ;
-    return model && counts && Rf_length(th) == 2 * nc + o && Rf_isMatrix(rec) && Rf_ncols(rec) == 8;
+    const bool cols = Rf_isMatrix(rec) && (Rf_ncols(rec) == 8 || Rf_ncols(rec) == 9);  // 9th: carried
+    return model && counts && cols && Rf_length(th) == 2 * nc + o;
   }
   bool hookLanesOk(SEXP lane, int nSlot) {
     for (int e = 0; e < Rf_length(lane); ++e)
@@ -56,11 +57,11 @@ namespace {
     for (int i = 0; i < Rf_length(th); ++i) h.in.th[i] = REAL(th)[i];
     h.in.nLane = Rf_length(lane);
     for (int e = 0; e < h.in.nLane; ++e) h.in.lane[e] = INTEGER(lane)[e];
-    const int nr = Rf_nrows(rec);
+    const int nr = Rf_nrows(rec), nc = Rf_ncols(rec);
     const double *m = REAL(rec);  // columns dt rd rc ss tau tinf amt cmt
     for (int k = 0; k < nr; ++k)
       h.rec.push_back(lck::Rec{m[k], m[nr + k], m[2 * nr + k], (int)m[3 * nr + k], m[4 * nr + k], m[5 * nr + k],
-                               m[6 * nr + k], (int)m[7 * nr + k]});
+                               m[6 * nr + k], (int)m[7 * nr + k], nc > 8 ? (int)m[8 * nr + k] : 0});
     h.in.rec = &h.rec;
     h.in.nSet = INTEGER(nSet)[0];
     h.seed.assign(REAL(seed), REAL(seed) + Rf_length(seed));
@@ -145,6 +146,16 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
 namespace {
   // the dose that enters each interval: the amounts on entry minus the amounts the previous row ended with (a row
   // with a steady-state start keeps the dose of its own record); 0 ok, 1 a bad record index, 2 a dose into more
+  // than one compartment
+  // false when row k is not a valid record in order (a record has one row, or its own row then its zero-length
+  // carried steady state)
+  bool tapeRowOrdered(const lck::TapeRow *tr, int k) {
+    if (tr[k].idx < 0) return false;
+    if (k > 0 && tr[k].idx < tr[k - 1].idx) return false;
+    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
+      return false;
+    return true;
+  }
   // than one compartment, 4 a row the sweep does not follow: a dose into a peripheral compartment, or a depot
   // steady-state infusion next to a central rate (the forward steady state drops the central rate)
   // the dose entering row k into r (amt, cmt); returns the number of compartments it enters
@@ -162,7 +173,7 @@ namespace {
   }
   int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec) {
     for (int k = 0; k < nt; ++k) {
-      if (tr[k].idx < 0 || (k > 0 && tr[k].idx <= tr[k - 1].idx)) return 1;
+      if (!tapeRowOrdered(tr, k)) return 1;
       rec[k] = tr[k].rec;
       const bool ssDepotAndCentral = rec[k].ss >= 2 && oral && rec[k].rd != 0.0 && rec[k].rc != 0.0;
       if (ssDepotAndCentral) return 4;
@@ -186,16 +197,17 @@ namespace {
   bool argsOk(const linCmtAdjArgs *a, int nt) {
     return nt > 0 && a->nSet >= 1 && modelOk(a) && lanesOk(a) && seedsOk(a);  // modelOk first: lanesOk reads ncmt
   }
-  // the tape row that carries the state at record i; the rows are in record order.  A record at the time of the
-  // row before it (an observation at an infusion stop, or behind another record at one time) has no row of its own
-  // (dt = 0): its state is what the last row before it ended with.  -1: no row at or before it
+  // the tape row that carries the state at record i: the last row at or before it; the rows are in record order.
+  // A record at the time of the row before it (an observation at an infusion stop, or behind another record at one
+  // time) has no row of its own (dt = 0): its state is what the last row before it ended with.  -1: no row at or
+  // before it
   int tapeRowOf(const lck::TapeRow *tr, int nt, int i) {
     int lo = 0, hi = nt;
     while (lo < hi) {
       const int mid = (lo + hi) / 2;
-      if (tr[mid].idx < i) lo = mid + 1; else hi = mid;
+      if (tr[mid].idx <= i) lo = mid + 1; else hi = mid;
     }
-    return lo < nt && tr[lo].idx == i ? lo : lo - 1;
+    return lo - 1;
   }
   // the observation seeds onto the tape rows (zero elsewhere); an observation record maps to its tape row
   bool denseSeed(const linCmtAdjArgs *a, const lck::TapeRow *tr, int nt, double *d) {
@@ -204,7 +216,7 @@ namespace {
     for (int o = 0; o < a->nObs; ++o) {
       const int i = a->obsRow[o];
       if (i < 0) return false;
-      const int k = k0 < nt && tr[k0].idx == i ? k0 : tapeRowOf(tr, nt, i);
+      const int k = k0 < nt && tr[k0].idx == i && (k0 + 1 == nt || tr[k0 + 1].idx != i) ? k0 : tapeRowOf(tr, nt, i);
       if (k < 0) continue;
       const bool first = k >= hi;  // no seed yet on a row past every row seeded so far
       k0 = k + 1;

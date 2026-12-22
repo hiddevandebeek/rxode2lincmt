@@ -46,6 +46,10 @@
 
 ## Bug fixes
 
+- Second-order `linCmt()` sensitivities follow reset, replace and multiply
+  records.  After a reset they were inherited from before it (a silently wrong
+  FOCEi gradient); after a replace or multiply they were `NA`.
+
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

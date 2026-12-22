@@ -288,13 +288,14 @@ typedef struct linB_s {
 // The block the model's Hessian reads index (see linCmtBpubHess): NA when no
 // record's Hessians are served.  Big enough for the largest shape (3-cmt oral:
 // 4*7*7 + 7*7 doubles).
+// Filled by a thread-safe static initializer: the first touch can come from
+// several solve threads at once.
 static const double *linCmtNaBlock() {
-  static double blk[256];
-  static bool set = false;
-  if (!set) {
-    for (int i = 0; i < 256; ++i) blk[i] = NA_REAL;
-    set = true;
-  }
+  static const double *blk = [] {
+    static double b[256];
+    for (int i = 0; i < 256; ++i) b[i] = NA_REAL;
+    return (const double *)b;
+  }();
   return blk;
 }
 

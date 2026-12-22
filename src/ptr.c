@@ -46,8 +46,9 @@ SEXP _rxode2lincmt_ptr(void) {
   LC_PTR_(linCmtZeroJac)
   LC_PTR_(linCmtFreeInd)
   Rf_setAttrib(ret, R_NamesSymbol, nm);
-  Rf_setAttrib(ret, Rf_install("layoutVersion"), Rf_ScalarInteger(RXLC_LAYOUT_VERSION));
-  UNPROTECT(2);
+  SEXP ver = PROTECT(Rf_ScalarInteger(RXLC_LAYOUT_VERSION));
+  Rf_setAttrib(ret, Rf_install("layoutVersion"), ver);
+  UNPROTECT(3);
   return ret;
 }
 

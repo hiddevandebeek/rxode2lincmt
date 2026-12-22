@@ -245,3 +245,38 @@ test_that("degenerate rate sets give the matrix exponential, not NaN", {
   )
   expect_equal(.b$Alast, drop(.lcExpm(.km, 2) %*% c(100, 0, 0)), tolerance = 1e-10)
 })
+
+test_that("2 cmt with cl = q = 0 has the Jacobian of the limit, not NaN", {
+  .f <- function(cl, q) {
+    linCmtModelDouble(
+      2,
+      cl,
+      20,
+      q,
+      40,
+      0,
+      0,
+      0,
+      c(100, 50, rep(0, 8)),
+      0,
+      2L,
+      0L,
+      1L,
+      TRUE,
+      0L,
+      0,
+      0,
+      0,
+      0L,
+      0L,
+      3L,
+      0.001
+    )
+  }
+  .a <- .f(0, 0)
+  .b <- .f(1e-9, 1e-9)
+  expect_true(all(is.finite(.a$J)))
+  expect_true(all(is.finite(.a$Jg)))
+  expect_equal(.a$J, .b$J, tolerance = 1e-7)
+  expect_equal(.a$Jg, .b$Jg, tolerance = 1e-7)
+})

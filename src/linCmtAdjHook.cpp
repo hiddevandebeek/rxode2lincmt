@@ -406,6 +406,13 @@ namespace {
     const bool sizes = a->trans == 1 && a->nLane > 0 && a->nObs > 0 && a->nW > 0;
     return sizes && a->obsRow && a->w && a->out && modelOk(&b) && lanesOk(&b);
   }
+  // the third-order run follows plain and steady-state doses into the depot or the central compartment: no dropped
+  // share (reset, replace, multiply, compartment off), no carried steady state (ss = 2), no peripheral dose
+  bool thirdFollows(const std::vector<lck::Rec>& rec, int oral) {
+    for (const lck::Rec& r : rec)
+      if (lck::hasDrop(r) || r.carry || (r.amt != 0.0 && r.cmt > oral)) return false;
+    return true;
+  }
   int thirdRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtThirdArgs *a) {
     static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
     static thread_local std::vector<double> M;
@@ -425,8 +432,9 @@ extern "C" int linCmtThirdRows(const void *rows, int nt, linCmtThirdArgs *a) {
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
   std::vector<lck::Rec> rec(nt);
   std::vector<int> row(a->nObs);
-  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec);
+  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec, false);
   if (bad != 0) { a->why = bad; return 0; }
+  if (!thirdFollows(rec, a->oral)) { a->why = 4; return 0; }
   linCmtAdjObsArgs b = linCmtAdjObsArgs();
   b.nObs = a->nObs; b.obsRow = a->obsRow;
   if (!obsRows(&b, tr, nt, row)) return 0;

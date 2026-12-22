@@ -72,6 +72,8 @@
 #'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 #'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 #'   Each may instead hold one such block per record, record-major.
+#'   `advances` (default 1) is how often an added steady state's record is
+#'   evaluated.
 #' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
 #'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
 #'   none), into the record's dose compartment

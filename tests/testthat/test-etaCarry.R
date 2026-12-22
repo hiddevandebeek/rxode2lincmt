@@ -128,6 +128,9 @@ test_that("an added steady state keeps the carry of what was there", {
         .cs <- .ecSsRunning(.type, .ncmt, .oral0)
         .lay <- .ecSsLayout(.ncmt, .oral0)
         .ecExpectFd(.cs, .ncmt, .oral0, .lay, 3L)
+        # the solve evaluates the record after its interval and after its steady state
+        .ecExpectFd(.cs, .ncmt, .oral0, c(.lay, list(advances = 2L)), 3L)
+        .ecExpectFd(.cs, .ncmt, .oral0, c(.lay, list(advances = 3L)), 3L, locf = TRUE)
       }
     }
   }
@@ -264,10 +267,10 @@ test_that("which1 = -15 reads the part of the Jacobian a steady state brought", 
       for (.oral0 in 0:1) {
         .cs <- .ecSsRunning(.type, .ncmt, .oral0)
         .m <- .ncmt + .oral0
-        .row <- .oral0 # central
-        .n <- 2L * .ncmt
-        .j <- cbind(.row, seq_len(.n) - 1L)
-        .q <- cbind(-15L, .row + .m * (seq_len(.n) - 1L))
+        .g <- expand.grid(row = .oral0 + seq_len(.ncmt) - 1L, col = seq_len(2L * .ncmt) - 1L)
+        .n <- nrow(.g)
+        .j <- cbind(.g$row, .g$col)
+        .q <- cbind(-15L, .g$row + .m * .g$col)
         .run <- function(ev, ss) {
           .r <- .hsRun(ev, .cs$theta, .ncmt, .oral0, useB = TRUE, calls = rbind(.j, .q), ss = .ecSsFull(ss, ev))
           .r$calls
@@ -286,6 +289,44 @@ test_that("which1 = -15 reads the part of the Jacobian a steady state brought", 
           .prior <- .run(.ev, .ss0)[.w, seq_len(.n)]
         }
         expect_equal(.out[.w, .n + seq_len(.n)], .out[.w, seq_len(.n)] - .prior, tolerance = 1e-10)
+      }
+    }
+  }
+})
+
+test_that("second-order reads (-20) follow a steady state, an added one with what was there", {
+  for (.type in c(1:3, 12L, 13L)) {
+    for (.ncmt in 1:3) {
+      for (.oral0 in 0:1) {
+        .cs <- .ecSsRunning(.type, .ncmt, .oral0)
+        .p <- .hsPar(.ncmt, .oral0)
+        .k <- seq_len(2L * .ncmt) - 1L
+        .run <- function(p, calls) {
+          .hsRun(
+            .cs$ev,
+            p,
+            .ncmt,
+            .oral0,
+            useB = TRUE,
+            ndiff = 255L,
+            calls = calls,
+            ss = .ecSsFull(.cs$ss, .cs$ev)
+          )$calls
+        }
+        # the central amount's: first order in .k, second in .k x .k
+        .j <- cbind(.oral0, .k)
+        .h <- .run(.p, cbind(-20L, .oral0 * 49L + as.vector(outer(.k, .k, function(k, l) k * 7L + l))))
+        expect_false(anyNA(.h))
+        .fd <- do.call(
+          cbind,
+          lapply(.k, function(l) {
+            .d <- 1e-5 * .p[l + 1L]
+            .up <- replace(.p, l + 1L, .p[l + 1L] + .d)
+            .dn <- replace(.p, l + 1L, .p[l + 1L] - .d)
+            (.run(.up, .j) - .run(.dn, .j)) / (2 * .d)
+          })
+        )
+        expect_equal(.h, .fd, tolerance = 1e-6, ignore_attr = TRUE)
       }
     }
   }

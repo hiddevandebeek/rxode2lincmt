@@ -405,8 +405,36 @@ namespace lck {
       backAll(r, u);
     }
     void dose(const Rec& k, X& x) const {
-      if (in.oral && k.cmt == 0) x.d += k.amt;
-      else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][k.cmt - in.oral] * k.amt;
+      add1(k.amt, k.cmt, x);
+      for (int i = 0; i < in.oral + n; ++i) if (k.more[i] != 0.0) add1(k.more[i], i, x);
+    }
+    void add1(double amt, int cmt, X& x) const {
+      if (in.oral && cmt == 0) x.d += amt;
+      else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][cmt - in.oral] * amt;
+    }
+
+    // ---- records that remove a share of an amount (reset, replace, multiply, compartment off) ----------------------
+    // x+ = D x- with D = L diag(1 - drop) V in the eigenbasis, which carries no derivative: the same map of every
+    // T_s, and its transpose of every costate
+    void drop(const Rec& k, X& x) const {
+      if (in.oral) x.d *= 1.0 - k.drop[0];
+      double y[3];
+      for (int c = 0; c < n; ++c) {
+        y[c] = 0.0;
+        for (int j = 0; j < n; ++j) y[c] += s.V[c][j] * x.w[j];
+        y[c] *= k.drop[in.oral + c];
+      }
+      for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) x.w[j] -= s.L[j][c] * y[c];
+    }
+    void dropAdj(const Rec& k, X& u) const {
+      if (in.oral) u.d *= 1.0 - k.drop[0];
+      double g[3];
+      for (int c = 0; c < n; ++c) {
+        g[c] = 0.0;
+        for (int i = 0; i < n; ++i) g[c] += s.L[i][c] * u.w[i];
+        g[c] *= k.drop[in.oral + c];
+      }
+      for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) u.w[j] -= s.V[c][j] * g[c];
     }
 
     // ---- steady state: the fixed point of a cycle (1: a bolus every tau; 2: an infusion of tinf every tau) ------------
@@ -459,7 +487,6 @@ namespace lck {
       for (int j = 0; j < n; ++j) u.mu.w[j] += v.mu.w[j];
       closeAdj(k.tau, u.mu);
       for (int i = nr; i-- > 0;) reverse(*r[i], at[i], u);
-      u = Cs();  // nothing before the record reaches it
     }
     // an infinite infusion: 0 = K x + b
     void ssInfinite(const Rec& k, St& y) const {
@@ -508,18 +535,32 @@ namespace lck {
         Pk += ka1(u.mu, y.x);
         for (int e = 0; e < m; ++e) { HTd[e] += ka1(u.h, y.T[e]); Pk += ka1(u.a[e], y.T[e]); }
       }
-      u = Cs();
     }
 
     // ---- the two runs ---------------------------------------------------------------------------------------------
-    std::vector<St> cyc;                                // [record of kind 1 or 2][2]
+    std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
+    void add(X& a, const X& b) const {
+      a.d += b.d;
+      for (int j = 0; j < n; ++j) a.w[j] += b.w[j];
+    }
     void run(const std::vector<int>& at, double *g) {
       St y = St();
       size_t o = 0;
       st.resize(R.size());
       for (size_t k = 0; k < R.size(); ++k) {
+        if (hasDrop(R[k])) {
+          drop(R[k], y.x);
+          for (int e = 0; e < m; ++e) drop(R[k], y.T[e]);
+        }
         if (R[k].ss == 0) { if (R[k].amt != 0.0) dose(R[k], y.x); }
-        else { St a[2]; ssForward(R[k], y, a); cyc.push_back(a[0]); cyc.push_back(a[1]); }
+        else {
+          St a[2] = {St(), St()}, z = St();
+          if (R[k].carry) z = y;  // ss = 2: the steady state is added to what the record starts from
+          ssForward(R[k], y, a);
+          ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
+          add(y.x, z.x);
+          for (int e = 0; e < m; ++e) add(y.T[e], z.T[e]);
+        }
         st[k] = y;
         forward(row(R[k].dt, R[k].rd, R[k].rc), y);
         for (; o < at.size() && at[o] <= (int)k; ++o)
@@ -541,7 +582,16 @@ namespace lck {
             for (int e = 0; e < m; ++e) u.a[e].w[j] += s.V[0][j] * wA[(o - 1) * m + e];
           }
         reverse(row(R[k].dt, R[k].rd, R[k].rc), st[k], u);
-        if (R[k].ss != 0) { q -= 2; ssReverse(R[k], &cyc[q], st[k], u); }
+        if (R[k].ss != 0) {
+          const Cs before = R[k].carry ? u : Cs();
+          q -= 2;
+          ssReverse(R[k], &cyc[q], ss[q / 2], u);
+          u = before;
+        }
+        if (hasDrop(R[k])) {
+          dropAdj(R[k], u.h); dropAdj(R[k], u.mu);
+          for (int e = 0; e < m; ++e) dropAdj(R[k], u.a[e]);
+        }
       }
       collect(H, p);
     }

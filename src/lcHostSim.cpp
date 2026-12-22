@@ -306,7 +306,8 @@ struct lcSim {
     ind.idx = i;
     bool ssInf = setupSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
-    if (!ssInf) applyDose(i, yp, false);
+    // a closed-form ss record already leaves the peak as the state (rxode2 does not dose again)
+    if (!ssInf && ss[i] == 0) applyDose(i, yp, false);
     ind.doSS = 0;
     ind.linSS = 0;
     ind.solvedIdx = i;

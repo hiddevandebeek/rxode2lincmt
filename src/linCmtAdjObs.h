@@ -174,8 +174,7 @@ namespace lck {
     struct St { X x, T[M]; };                           // amounts and their slot derivatives
     struct Cs { X h, mu, a[M]; };                       // costates
     const AdjIn& in;
-    const std::vector<Rec>& R;
-    const DoseSeq *q;                                   // the dosing records with their lanes (NULL: fixed doses, R)
+    const DoseSeq& q;                                   // the events and the steps between them
     int mk, m, dl = -1;                                 // slots of the kernel, all lanes, the ka lane
     EigSys<double> s;
     ObsNodes nodes;
@@ -187,8 +186,8 @@ namespace lck {
     // accumulators: h with T_r and with x (first and second order), a_s with x, mu and the sum over s
     double HT[M][3][3], HTd[M], Hx[3][3], Hz[3][3][3], Hp[3][3], Hk, Ax[M][3][3], P[3][3], Pk;
 
-    ObsSweep(const AdjIn& i, ObsScratch& w, std::vector<St>& start, const DoseSeq *dose = nullptr)
-      : in(i), R(*i.rec), q(dose), mk(i.nLane), m(dose ? dose->m : i.nLane), m2(slotMicro(i)), tab(w.tab),
+    ObsSweep(const AdjIn& i, ObsScratch& w, std::vector<St>& start, const DoseSeq& dose)
+      : in(i), q(dose), mk(i.nLane), m(dose.m), m2(slotMicro(i)), tab(w.tab),
         rows(w.rows), st(start) {
       tab.used = rows.used = 0;
       makeEig(adjMicroD(in.ncmt, in.oral, in.trans, in.th), s);
@@ -409,10 +408,6 @@ namespace lck {
       pTerms(r, y, u, F, Z, PP);
       backAll(r, u);
     }
-    void dose(const Rec& k, X& x) const {
-      add1(k.amt, k.cmt, x);
-      for (int i = 0; i < in.oral + n; ++i) if (k.more[i] != 0.0) add1(k.more[i], i, x);
-    }
     void add1(double amt, int cmt, X& x) const {
       if (in.oral && cmt == 0) x.d += amt;
       else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][cmt - in.oral] * amt;
@@ -421,7 +416,7 @@ namespace lck {
     // ---- records that remove a share of an amount (reset, replace, multiply, compartment off) ----------------------
     // x+ = D x- with D = L diag(1 - drop) V in the eigenbasis, which carries no derivative: the same map of every
     // T_s, and its transpose of every costate
-    template <class E> void drop(const E& k, X& x) const {
+    void drop(const DoseEv& k, X& x) const {
       if (in.oral) x.d *= 1.0 - k.drop[0];
       double y[3];
       for (int c = 0; c < n; ++c) {
@@ -431,7 +426,7 @@ namespace lck {
       }
       for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) x.w[j] -= s.L[j][c] * y[c];
     }
-    template <class E> void dropAdj(const E& k, X& u) const {
+    void dropAdj(const DoseEv& k, X& u) const {
       if (in.oral) u.d *= 1.0 - k.drop[0];
       double g[3];
       for (int c = 0; c < n; ++c) {
@@ -473,7 +468,7 @@ namespace lck {
       y = St();
       for (int pass = 0; pass < 3; ++pass) {  // the amounts, their derivatives, the states on the way
         St z = y;
-        if (k.ss == 1 && pass == 0) dose(k, z.x);
+        if (k.ss == 1 && pass == 0) add1(k.amt, k.cmt, z.x);
         for (int i = 0; i < nr && !(k.ss == 1 && pass == 0); ++i) { at[i] = z; forward(*r[i], z); }
         if (pass == 0) { y.x = z.x; close(k.tau, y.x); }
         if (pass == 1) for (int e = 0; e < m; ++e) { y.T[e] = z.T[e]; close(k.tau, y.T[e]); }
@@ -542,8 +537,8 @@ namespace lck {
       }
     }
 
-    // ---- estimated dose parameters: lanes e >= mk with K_e = 0 ------------------------------------------------------
-    std::vector<St> at;                                 // before and after every event
+    // ---- the dosing events: one jump rule for all of them; lanes e >= mk (dose parameters) have K_e = 0 -------------
+    std::vector<St> at;                                 // before and after every event with lanes
     std::vector<double> Hd, pd;                         // what the events and the rates add to H [m][m] and p [m]
     double dotX(const X& a, const X& b) const {
       double v = a.d * b.d;
@@ -585,7 +580,13 @@ namespace lck {
     // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
     //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
     void jump(const DoseEv& e, St& y) const {
-      const double *b0 = q->rate(e.b0), *b1 = q->rate(e.b1);
+      if (e.n == 0) {                                   // no estimated parameter moves it: D x + d alone
+        if (e.drops) for (int s1 = 0; s1 < m; ++s1) drop(e, y.T[s1]);
+        if (e.drops) drop(e, y.x);
+        if (e.d != 0.0) add1(e.d, e.cmt, y.x);
+        return;
+      }
+      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
       const St a = y;
       const X f0 = flow(a.x, b0);
       for (int i = 0; i < e.n; ++i) axpy(e.t1[i], f0, y.T[e.lane[i]]);
@@ -602,8 +603,8 @@ namespace lck {
     // the event's part of H and p, W = x+_sr - D x-_sr for the pairs with a lane s of it, then the costates before it:
     //   W = D_r (T_s- + t_s f-) + D_s (T_r- + t_r f-) + t_r (D T_s'- - T_s'+) + t_s (D T_r'- - T_r'+)
     //       + t_s t_r K (D-part of f- minus f+) + t_sr (D f- - f+)
-    void jumpAdj(const DoseEv& e, const St& y0, const St& y1, Cs& u) {
-      const double *b0 = q->rate(e.b0), *b1 = q->rate(e.b1), none[2] = {0.0, 0.0};
+    void jumpAdj(const DoseEv& e, const St& y0, const St& y1, Cs& u) {  // e.n > 0
+      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1), none[2] = {0.0, 0.0};
       const X f0 = flow(y0.x, b0), f1 = flow(y1.x, b1);
       X df = f0, ddf = flow(f0, none);                  // D f- - f+ and D K f- - K f+
       drop(e, df); axpy(-1.0, f1, df);
@@ -611,7 +612,7 @@ namespace lck {
       int loc[M];
       std::fill(loc, loc + m, -1);
       for (int i = 0; i < e.n; ++i) loc[e.lane[i]] = i;
-      for (int r = 0; r < m && e.n > 0; ++r) {
+      for (int r = 0; r < m; ++r) {
         const int k = loc[r];
         X dr = flowT(r, y0, b0);
         drop(e, dr); axpy(-1.0, flowT(r, y1, b1), dr);
@@ -652,7 +653,7 @@ namespace lck {
       Hd[r * m + z] += h;
       pd[z] += dotX(u.a[r], W);
     }
-    template <class E> void dropAll(const E& k, Cs& u) const {
+    void dropAll(const DoseEv& k, Cs& u) const {
       dropAdj(k, u.h); dropAdj(k, u.mu);
       for (int e = 0; e < m; ++e) dropAdj(k, u.a[e]);
     }
@@ -696,7 +697,7 @@ namespace lck {
         if (dl >= 0) { HTd[e] += kaRate(r, u.h); Pk += kaRate(r, u.a[e]); v += kaRate(r, u.a[dl]); }
         pd[e] += v;
         for (int y = 0; y < m - mk; ++y)
-          if (DoseSeq::any(q->r2(b, z, y))) pair(e, mk + y, forced(r, q->r2(b, z, y)), u, false);
+          if (DoseSeq::any(q.r2(b, z, y))) pair(e, mk + y, forced(r, q.r2(b, z, y)), u, false);
       }
     }
     void slotSum(const Cs& u, double (*al)[3]) const {
@@ -706,17 +707,37 @@ namespace lck {
       }
     }
     double central(const X& x) const { return amount(in.oral, x); }
+    // the steady state of record k; one that is added (ss = 2, carry) keeps what the record starts from
+    std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
+    void steady(const Rec& k, St& y) {
+      const St z = k.carry ? y : St();
+      St a[2] = {St(), St()};
+      ssForward(k, y, a);
+      ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
+      axpy(1.0, z.x, y.x);
+      for (int e = 0; e < m; ++e) axpy(1.0, z.T[e], y.T[e]);
+    }
+    void steadyAdj(const Rec& k, size_t i, Cs& u) {
+      const Cs before = k.carry ? u : Cs();
+      ssReverse(k, &cyc[2 * i], ss[i], u);
+      u = before;
+    }
     // the two runs over the events and steps of q; end (NULL: not wanted): the central amount after every step
-    void runDose(const std::vector<int>& obs, double *g, double *end) {
+    void run(const std::vector<int>& obs, double *g, double *end) {
       St y = St();
       size_t o = 0;
-      st.resize(q->seg.size());
+      st.resize(q.seg.size());
       for (; o < obs.size() && obs[o] < 0; ++o) std::fill(g + o * m, g + (o + 1) * m, 0.0);
-      for (size_t k = 0; k < q->seg.size(); ++k) {
-        const DoseSeg& a = q->seg[k];
-        for (int e = a.e0; e < a.e1; ++e) { at.push_back(y); jump(q->ev[e], y); at.push_back(y); }
+      for (size_t k = 0; k < q.seg.size(); ++k) {
+        const DoseSeg& a = q.seg[k];
+        for (int e = a.e0; e < a.e1; ++e) {
+          if (q.ev[e].n > 0) at.push_back(y);
+          jump(q.ev[e], y);
+          if (q.ev[e].n > 0) at.push_back(y);
+        }
+        if (a.ss >= 0) steady((*in.rec)[a.ss], y);
         st[k] = y;
-        const double *b = q->rate(a.b);
+        const double *b = q.rate(a.b);
         forward(row(a.dt, b[0], b[1]), y);
         rateForward(a.dt, b, y);
         if (end) end[k] = central(y.x);
@@ -724,18 +745,21 @@ namespace lck {
           for (int e = 0; e < m; ++e) g[o * m + e] = central(y.T[e]);
       }
     }
-    void sweepDose(const std::vector<int>& obs, const double *wH, const double *wA, double *H, double *p) {
+    void sweep(const std::vector<int>& obs, const double *wH, const double *wA, double *H, double *p) {
       Cs u = Cs();
       zero();
-      Hd.assign((size_t)m * m, 0.0); pd.assign(m, 0.0);
-      size_t o = obs.size();
-      for (size_t k = q->seg.size(); k-- > 0;) {
-        const DoseSeg& a = q->seg[k];
+      size_t o = obs.size(), i = at.size(), is = ss.size();
+      for (size_t k = q.seg.size(); k-- > 0;) {
+        const DoseSeg& a = q.seg[k];
         for (; o > 0 && obs[o - 1] == (int)k; --o) seedObs(o - 1, wH, wA, u);
-        const double *b = q->rate(a.b);
+        const double *b = q.rate(a.b);
         rateReverse(a.dt, b, u);
         reverse(row(a.dt, b[0], b[1]), st[k], u);
-        for (int e = a.e1; e-- > a.e0;) jumpAdj(q->ev[e], at[2 * e], at[2 * e + 1], u);
+        if (a.ss >= 0) steadyAdj((*in.rec)[a.ss], --is, u);
+        for (int e = a.e1; e-- > a.e0;) {
+          if (q.ev[e].n > 0) { i -= 2; jumpAdj(q.ev[e], at[i], at[i + 1], u); }
+          else if (q.ev[e].drops) dropAll(q.ev[e], u);
+        }
       }
       collect(H, p);
     }
@@ -746,63 +770,13 @@ namespace lck {
       }
     }
 
-    // ---- the two runs ---------------------------------------------------------------------------------------------
-    std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
-    void add(X& a, const X& b) const {
-      a.d += b.d;
-      for (int j = 0; j < n; ++j) a.w[j] += b.w[j];
-    }
-    void run(const std::vector<int>& at, double *g) {
-      St y = St();
-      size_t o = 0;
-      st.resize(R.size());
-      for (size_t k = 0; k < R.size(); ++k) {
-        if (hasDrop(R[k])) {
-          drop(R[k], y.x);
-          for (int e = 0; e < m; ++e) drop(R[k], y.T[e]);
-        }
-        if (R[k].ss == 0) { if (R[k].amt != 0.0) dose(R[k], y.x); }
-        else {
-          St a[2] = {St(), St()}, z = St();
-          if (R[k].carry) z = y;  // ss = 2: the steady state is added to what the record starts from
-          ssForward(R[k], y, a);
-          ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
-          add(y.x, z.x);
-          for (int e = 0; e < m; ++e) add(y.T[e], z.T[e]);
-        }
-        st[k] = y;
-        forward(row(R[k].dt, R[k].rd, R[k].rc), y);
-        for (; o < at.size() && at[o] <= (int)k; ++o)
-          for (int e = 0; e < m; ++e) {
-            double v = 0.0;
-            for (int j = 0; j < n; ++j) v += s.V[0][j] * y.T[e].w[j];
-            g[o * m + e] = at[o] < 0 ? 0.0 : v;
-          }
-      }
-    }
-    void sweep(const std::vector<int>& at, const double *wH, const double *wA, double *H, double *p) {
-      Cs u = Cs();
-      size_t o = at.size(), q = cyc.size();
-      zero();
-      for (size_t k = R.size(); k-- > 0;) {
-        for (; o > 0 && at[o - 1] == (int)k; --o) seedObs(o - 1, wH, wA, u);
-        reverse(row(R[k].dt, R[k].rd, R[k].rc), st[k], u);
-        if (R[k].ss != 0) {
-          const Cs before = R[k].carry ? u : Cs();
-          q -= 2;
-          ssReverse(R[k], &cyc[q], ss[q / 2], u);
-          u = before;
-        }
-        if (hasDrop(R[k])) dropAll(R[k], u);
-      }
-      collect(H, p);
-    }
     void zero() {
       std::fill(&HT[0][0][0], &HT[0][0][0] + m * 9, 0.0); std::fill(HTd, HTd + m, 0.0);
       std::fill(&Hx[0][0], &Hx[0][0] + 9, 0.0); std::fill(&Hz[0][0][0], &Hz[0][0][0] + 27, 0.0);
       std::fill(&Hp[0][0], &Hp[0][0] + 9, 0.0); std::fill(&Ax[0][0][0], &Ax[0][0][0] + m * 9, 0.0);
       std::fill(&P[0][0], &P[0][0] + 9, 0.0);
       Hk = Pk = 0.0;
+      if (m > mk) { Hd.assign((size_t)m * m, 0.0); pd.assign(m, 0.0); }
     }
     // sum_ij (L K_sr V)_ij Y_ij for all slots r: Y onto the micro constants, then their second derivatives
     void second(const double (*Y)[3], int e, double *out) const {
@@ -844,7 +818,7 @@ namespace lck {
         }
         p[e] += e == dl ? Pk : dot(B[e], P);
       }
-      if (q == nullptr) return;
+      if (m == mk) return;
       for (int i = 0; i < m * m; ++i) H[i] += Hd[i];
       for (int e = 0; e < m; ++e) p[e] += pd[e];
     }

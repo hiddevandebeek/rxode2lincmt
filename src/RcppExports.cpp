@@ -204,6 +204,16 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// linCmtCarrySsPart
+bool linCmtCarrySsPart();
+RcppExport SEXP _rxode2lincmt_linCmtCarrySsPart() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(linCmtCarrySsPart());
+    return rcpp_result_gen;
+END_RCPP
+}
 // linCmtCarryFastStats
 NumericVector linCmtCarryFastStats(bool reset);
 RcppExport SEXP _rxode2lincmt_linCmtCarryFastStats(SEXP resetSEXP) {

@@ -3,16 +3,19 @@
 // ONE modal closed-form kernel for 1/2/3-compartment linCmt() steps, written
 // once on the scalar type T (double, stan::math::fvar<>, stan::math::jet<>).
 //
-// The state y (depot?, central, peripherals) obeys y' = A y + b (b: constant
-// infusion rates).  With the rates -x_j (the eigenvalues of A, plus 0 when an
-// infusion runs) sorted, the Newton form of the matrix function is
-//     y(t) = sum_k f[x_0..x_k](t) * prod_{j<k} (A - x_j) [y0; 1]
-// with f(x) = exp(x t).  The divided differences f[x_i..x_j] are exact and
-// smooth through coinciding rates (ka == k10, ka == alpha): below a rate gap
-// of ZTH/t they come from a positive series, above it from the recursion, so
-// there is no band, no special case and no second code path.  Derivatives
-// are the same code evaluated on a dual type.
+// The state y (depot?, central, peripherals) obeys y' = A y + b (b: constant infusion rates).  The
+// mammillary part has the rates -x_k (its eigenvalues, the fastest first), and the Newton form of the
+// matrix function is
+//     y(t) = sum_k f[x_0..x_k](t) * prod_{j<k} (A - x_j) y0,   f(x) = exp(x t),
+// the depot and an infusion feeding it through the same differences with the nodes -ka and 0 added.
+// In this order every difference and every entry of the products is >= 0: nothing cancels, however late
+// or however wide apart the rates.  The differences are smooth through coinciding rates (ka == k10,
+// ka == alpha): below a rate gap of ZTH/t they come from a positive series, above it from the recursion.
+// Derivatives are the same code evaluated on a dual type.  Rates that (nearly) coincide with each other
+// are not smooth functions of theta one by one; there the derivatives are carried by the coefficients
+// of the characteristic polynomial (closeRates(), propClose()).
 #include <cmath>
+#include <utility>
 
 namespace stan { namespace math {
   template <int NM, int ORD> struct jet;
@@ -21,7 +24,10 @@ namespace stan { namespace math {
 
 namespace lck {
 
-  constexpr int MS = 5;  // states (depot, central, 2 peripherals) + input slot
+  // the branches only close or complex rates take: kept out of line and small
+#define RXLC_COLD __attribute__((noinline, cold))
+
+  constexpr int MS = 5;  // length of an array of amounts (depot, central, 2 peripherals)
 
   inline double val(double x) { return x; }
   template <class U> inline double val(const U& x) { return val(x.val()); }
@@ -54,7 +60,6 @@ namespace lck {
   template <class T> struct Micro {
     int ncmt, oral;
     T ka, k10, k12, k21, k13, k31;
-    T kout;  // k10 + k12 + k13, set by makeDisp
   };
 
   // double-double arithmetic for the cubic: near-confluent rates are roots of
@@ -135,67 +140,307 @@ namespace lck {
     r[0] = polish(c, 0.0, lo, true);
     r[1] = polish(c, lo, hi, false);
     r[2] = polish(c, hi, c.a2.h, true);
+    if (r[2] - r[0] < 1e-6 * r[2]) {  // three nearly equal roots are only right in their sum: keep that exact
+      const DD e = ddSum(c.a2, ddNeg(ddSum(ddSum(ddOf(r[0]), ddOf(r[1])), ddOf(r[2]))));
+      for (int i = 0; i < 3; ++i) r[i] += e.h / 3.0;
+    }
   }
 
-  // elimination-phase rates (positive) of the mammillary part: ncmt values.
-  // 3 cmt: the value roots, then two Newton steps on T that pin the value so
-  // the derivatives come out exact to 2nd order.
-  template <class T> int disposition(const Micro<T>& m, T *lam) {
-    if (m.ncmt == 1) {
-      lam[0] = m.k10;
-      return 1;
+  // The rates of a 3 cmt model, ascending.  Without exchange with one peripheral compartment its k is a rate
+  // and the others are those of 2 cmt: exact also where all three coincide
+  inline void rates3(double k10, double k12, double k13, double k21, double k31, double *r) {
+    if (k12 != 0.0 && k13 != 0.0) {
+      cubicRoots(cubicOf(k10, k12, k13, k21, k31), k21, k31, r);
+      return;
     }
-    if (m.ncmt == 2) {
-      using std::sqrt;
-      T s = m.k10 + m.k12 + m.k21;
-      T dk = m.k10 - m.k21;
-      T disc = dk * dk + m.k12 * (m.k12 + 2.0 * (m.k10 + m.k21));
-      // a double root (cl = q = 0 for positive volumes): sqrt'(0) and k10 k21 / 0 are not
-      // finite.  The solution depends on the rates only through their sum and product,
-      // which s / 2 twice keeps to first order.  No pair of rates keeps the product to
-      // second order there, so a second-order type keeps the NaN derivatives.
-      if (Ord<T>::v < 2 && !(val(disc) > 0.0)) {
-        lam[0] = lam[1] = 0.5 * s;
-        return 2;
-      }
-      T d = sqrt(disc);
-      lam[1] = 0.5 * (s + d);
-      // no elimination and no distribution (cl = q = 0): both rates are 0, not 0/0
-      lam[0] = val(lam[1]) > 0.0 ? m.k10 * m.k21 / lam[1] : T(0.0);
-      return 2;
+    const double own = k12 == 0.0 ? k21 : k31, k1 = k12 == 0.0 ? k13 : k12, k = k12 == 0.0 ? k31 : k21;
+    const double u = k10 + k1 - k, l1 = 0.5 * (k10 + k1 + k + std::sqrt(u * u + 4.0 * k1 * k));
+    r[2] = l1;
+    r[1] = l1 > 0.0 ? k10 * (k / l1) : 0.0;
+    r[0] = own;
+    if (r[0] > r[1]) std::swap(r[0], r[1]);
+    if (r[1] > r[2]) std::swap(r[1], r[2]);
+  }
+
+  // Two rates this close (relative to the larger one, to the fastest rate of all, or next to 0) are
+  // not differentiated one by one: their derivatives grow like 1 / gap, 1 / gap^3, ... and only
+  // cancel in the solution.  They stay constants, and Disp::def carries what the constants miss in
+  // the coefficients of their polynomial, which is smooth for every theta.  This costs 5 to 9 times the
+  // instructions, so the first derivatives, which lose less, are served from a nearer distance only.
+  template <class T> constexpr double closeBand() { return Ord<T>::v > 1 ? 0.2 : 0.01; }
+  inline bool closeRates(double hi, double lo, double fastest, double band) {
+    return !(hi - lo > band * hi) || hi - lo < 1e-4 * fastest || hi - lo < 1e-4;
+  }
+
+  // Everything that depends on theta only (not on the record), built once per subject and theta.
+  // The nodes are the disposition rates, x_0 <= x_1 <= x_2 < 0 (the fastest first), and N_0 = I,
+  // N_1 = A - x_0, N_2 = (A - x_0)(A - x_1) are taken of the mammillary part of A alone.  In this
+  // order no entry of them is negative and neither is a divided difference of exp: the solution is
+  // a sum of positive terms, right to the last digits however small it gets.  Their entries are
+  // differences of a rate and a micro constant, which disp3() and disp2() find without cancellation.
+  template <class T> struct Disp {
+    Micro<T> mc;
+    T x[3], xa;       // the nodes; -ka
+    T n1[3];          // N_1: diagonal (off the diagonal: the micro constants)
+    T n2[3][3];       // N_2 (3 cmt)
+    T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types only)
+    int close;        // 0, or 1 + the index c of the basis polynomial with x N_c = N_(c+1) + x_c N_c + def
+    bool turn;        // a complex pair (2 cmt with a negative k): x_0 = x_1 is its real part
+    T w2;             // and w2 the square of its imaginary part
+    T def[3];         // the polynomial of the close nodes less that of A, in the basis N_0, N_1, N_2
+  };
+
+  // The set-up of a theta runs once per subject: its operators are calls, not inlined jets (a third of
+  // the object code of these templates for no measurable time)
+  template <class T> __attribute__((noinline)) T mul(const T& a, const T& b) { return a * b; }
+  template <class T> __attribute__((noinline)) T dvd(const T& a, const T& b) { return a / b; }
+  template <class T> __attribute__((noinline)) T add(const T& a, const T& b) { return a + b; }
+  template <class T> __attribute__((noinline)) T sub(const T& a, const T& b) { return a - b; }
+  inline double mul(double a, double b) { return a * b; }
+  inline double dvd(double a, double b) { return a / b; }
+  inline double add(double a, double b) { return a + b; }
+  inline double sub(double a, double b) { return a - b; }
+
+  // x with the value v
+  template <class T> inline T pin(const T& x, double v) { return x - val(x) + v; }
+  inline double pin(double, double v) { return v; }
+
+  // w <- (x - y) w for a polynomial w in the basis of the m nodes x_k: x N_k = N_(k+1) + x_k N_k, plus
+  // def for N_c, where N_m = 0 (Cayley-Hamilton)
+  template <class T, class Y> void mulNode(const T *x, const T *def, int m, int c, T *w, const Y& y) {
+    const T top = w[c];
+    for (int k = m - 1; k >= 0; --k) {
+      w[k] = (x[k] - y) * w[k];
+      if (k > 0) w[k] += w[k - 1];
+      if (def != nullptr) w[k] += top * def[k];
     }
-    T a2 = m.k10 + m.k12 + m.k13 + m.k21 + m.k31;
-    T a1 = m.k21 * (m.k10 + m.k13) + m.k31 * (m.k10 + m.k12) + m.k21 * m.k31;
-    T a0 = m.k10 * m.k21 * m.k31;
+  }
+
+  // def for the ne close rates with the polynomial x^ne + e[0] x^(ne-1) + ..; own: the third rate is x_0
+  template <class T> RXLC_COLD void closeDef(Disp<T>& d, const T *e, int ne, bool own) {
+    const int n = d.mc.ncmt;
+    d.close = own ? n : ne;
+    for (int k = 0; k < n; ++k) d.def[k] = 0.0;
+    for (int i = 0; i < ne; ++i) {
+      if (i > 0) mulNode<T>(d.x, nullptr, n, 0, d.def, 0.0);
+      d.def[0] -= e[i] - val(e[i]);
+    }
+    if (own) mulNode<T>(d.x, nullptr, n, 0, d.def, d.x[0]);
+  }
+
+  // disp2() for close rates
+  template <class T> RXLC_COLD void close2(Disp<T>& d, const T& ko, double disc) {
+    const Micro<T>& m = d.mc;
+    const double v = std::sqrt(disc), k21 = val(m.k21), u = val(ko) - k21, l1 = 0.5 * (val(ko) + k21 + v);
+    const double big = 0.5 * (std::fabs(u) + v), sm = big > 0.0 ? val(m.k12) * k21 / big : 0.0;
+    d.x[0] = -l1;
+    d.x[1] = l1 > 0.0 ? -(val(m.k10) * k21 / l1) : 0.0;
+    d.n1[0] = pin(T(-ko), u >= 0.0 ? sm : big);
+    d.n1[1] = pin(T(-m.k21), u >= 0.0 ? big : sm);
+    const T e[2] = {ko + m.k21, m.k10 * m.k21};
+    closeDef(d, e, 2, false);
+  }
+
+  // 2 cmt: with u = k10 + k12 - k21 and v = sqrt(u^2 + 4 k12 k21) the rates are (k10 + k12 + k21 +- v) / 2,
+  // l_fast - k21 = (u + v) / 2 and k21 - l_slow = l_fast - k10 - k12 = (v - u) / 2; the smaller of the two
+  // from their product k12 k21
+  template <class T> void disp2(Disp<T>& d) {
+    using std::sqrt;
+    const Micro<T>& m = d.mc;
+    const T ko = add(m.k10, m.k12), u = sub(ko, m.k21), s = add(ko, m.k21), p = mul(m.k12, m.k21);
+    const T disc = add(mul(u, u), T(4.0 * p));
+    const double dv = val(disc), sv = val(s), band = closeBand<T>();  // (l_fast - l_slow)^2, about (2 l)^2
+    if (dv < 0.0) {
+      d.turn = true;
+      d.w2 = -0.25 * disc;
+      d.x[0] = d.x[1] = -0.5 * s;
+      d.n1[0] = -0.5 * u;
+      d.n1[1] = 0.5 * u;
+      return;
+    }
+    if (Ord<T>::v > 0 && !(dv > std::fmax(0.25 * band * band * sv * sv, 1e-8))) {
+      close2(d, ko, dv);
+      return;
+    }
+    const T v = sqrt(disc);
+    const bool pos = val(u) >= 0.0;
+    const T big = 0.5 * (pos ? add(v, u) : sub(v, u));
+    const T sm = val(big) > 0.0 ? dvd(p, big) : T(0.0);
+    d.n1[0] = pos ? sm : big;
+    d.n1[1] = pos ? big : sm;
+    const T l1 = 0.5 * add(s, v);
+    d.x[0] = -l1;
+    // no elimination and no distribution (cl = q = 0): both rates are 0, not 0/0
+    d.x[1] = val(l1) > 0.0 ? T(-dvd(mul(m.k10, m.k21), l1)) : T(0.0);
+  }
+
+  // the root g of g^3 + c[0] g^2 + c[1] g + c[2] next to the double g: Newton steps on the doubles,
+  // then one on T per derivative order with the slope of the first (the value stays).  bound: the fastest rate
+  template <class T> __attribute__((noinline)) T gapRoot(const T *c, double g, double bound) {
+    const double c0 = val(c[0]), c1 = val(c[1]), c2 = val(c[2]);
+    double dp = 1.0;
+    for (int it = 0; it < 3; ++it) {
+      dp = (3.0 * g + 2.0 * c0) * g + c1;
+      if (std::fabs(dp) < 1e-10 * bound * bound) break;  // nearly equal rates: g fits the others as it is
+      const double st = (((g + c0) * g + c1) * g + c2) / dp;
+      if (!(std::fabs(st) < 0.5 * std::fabs(g))) break;  // not a refinement: p' = 0
+      g -= st;
+      if (std::fabs(st) <= 1e-16 * std::fabs(g)) break;
+    }
+    if (c2 == 0.0 && std::fabs(g) <= 1e-15 * std::fabs(c0)) g = 0.0;
+    T r = g;
+    if (dp == 0.0) return r;  // a double root: its derivatives come from Disp::def
+    if (Ord<T>::v >= 1) r = pin(T(add(add(T(c[0] * (g * g)), T(c[1] * g)), c[2]) * (-1.0 / dp)), g);
+    for (int o = 2; o <= Ord<T>::v; ++o) {
+      const T q = add(mul(add(mul(add(r, c[0]), r), c[1]), r), c[2]) * (1.0 / dp);
+      r = pin(T(r - q), g);
+    }
+    return r;
+  }
+
+  // the entries of N_1 (B, Aa, Ab on the diagonal) and N_2 (k E off it) of a 3 cmt model, see disp3()
+  template <class T> struct Pow3 { T B, Aa, Ab, Ea, Eb, cc, aa, bb; };
+
+  // x^3 + e[0] x^2 + e[1] x + e[2], the characteristic polynomial of a 3 cmt model
+  template <class T> void charPoly(const Micro<T>& m, T *e) {
+    const T s = add(m.k21, m.k31), p = mul(m.k21, m.k31);
+    e[0] = add(add(m.k10, add(m.k12, m.k13)), s);
+    e[1] = add(add(mul(m.k10, s), p), add(mul(m.k12, m.k31), mul(m.k13, m.k21)));
+    e[2] = mul(m.k10, p);
+  }
+
+  // N_1 with a constant fastest rate
+  template <class T> void fastConst(Pow3<T>& p, const T *k) {
+    p.B = pin(T(-k[0]), val(p.B));
+    p.Aa = pin(T(-k[1]), val(p.Aa));
+    p.Ab = pin(T(-k[2]), val(p.Ab));
+  }
+
+  // The two faster rates are close: constants in N_1, but N_2 = (A + lf)(A + lm) keeps the true rates and
+  // with them its accuracy.  k: kout, ka, kb, k1a ka, k1b kb
+  template <class T> RXLC_COLD void closeHigh(Disp<T>& d, Pow3<T>& p, const T *k, const double *r) {
+    T e[3], q[2];
+    charPoly(d.mc, e);
+    q[0] = add(e[0], d.x[2]);
+    q[1] = add(e[1], mul(d.x[2], q[0]));
+    p.aa = pin(add(add(k[3], mul(k[1], sub(k[1], q[0]))), q[1]), val(p.aa));
+    p.bb = dvd(mul(k[4], p.Eb), p.Ea);
+    fastConst(p, k);
+    d.x[0] = -r[2];
+    d.x[1] = -r[1];
+    closeDef(d, q, 2, false);
+  }
+
+  // The two slower rates (or all three) are close: constants in N_2 (and N_1)
+  template <class T> RXLC_COLD void closeLow(Disp<T>& d, Pow3<T>& p, const T *k, const double *r, bool all) {
+    T e[3];
+    charPoly(d.mc, e);
+    const Pow3<T> o = p;
+    const double lm = r[1], lf = r[2];
+    if (all) {
+      fastConst(p, k);
+      d.x[0] = -lf;
+    }
+    // lf - kout from the couplings: its derivatives do not cancel where lf is far from ka and kb
+    const bool far = !all && val(o.Ab) > 0.1 * lf;
+    T qa, qb;
+    if (far) {
+      qa = dvd(k[3], p.Aa);
+      qb = dvd(k[4], p.Ab);
+      p.B = pin(add(qa, qb), val(o.B));
+    } else if (!all) {
+      p.B = pin(sub(T(-d.x[0]), k[0]), val(o.B));
+    }
+    p.Ea = pin(sub(p.B, k[1]), val(o.Ea));
+    p.Eb = pin(sub(p.B, k[2]), val(o.Eb));
+    if (far) p.cc = pin(add(mul(qa, p.Ea), mul(qb, p.Eb)), val(o.cc));
+    else p.cc = pin(add(mul(p.B, T(lm - k[0])), add(k[3], k[4])), val(o.cc));
+    p.aa = pin(add(k[3], mul(p.Aa, T(lm - k[1]))), val(o.aa));
+    p.bb = pin(add(k[4], mul(p.Ab, T(lm - k[2]))), val(o.bb));
+    d.x[1] = -lm;
+    d.x[2] = -r[0];
+    if (all) {
+      closeDef(d, e, 3, false);
+      return;
+    }
+    T q[2];  // the fast rate divided out
+    q[1] = dvd(T(-e[2]), d.x[0]);
+    q[0] = dvd(sub(q[1], e[1]), d.x[0]);
+    closeDef(d, q, 2, true);
+  }
+
+  // 3 cmt.  a, b: the peripheral compartments with the smaller and the larger k_j1 =: ka, kb.  The rates
+  // interlace them, ls <= ka <= lm <= kb <= lf, and the gaps gs = ka - ls, nu = lm - ka, gm = kb - lm,
+  // gf = lf - kb are found as roots themselves (of the characteristic polynomial about ka or kb).
+  template <class T> void disp3(Disp<T>& d) {
+    const Micro<T>& m = d.mc;
+    const bool sw = val(m.k21) > val(m.k31);
+    const T &ka = sw ? m.k31 : m.k21, &kb = sw ? m.k21 : m.k31;
+    const T &k1a = sw ? m.k13 : m.k12, &k1b = sw ? m.k12 : m.k13;
+    const int a = sw ? 2 : 1, b = 3 - a;
+    const T ko = add(m.k10, add(m.k12, m.k13)), D = sub(kb, ka), pa = mul(k1a, ka), pb = mul(k1b, kb);
     double r[3];
-    cubicRoots(cubicOf(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31)),
-               val(m.k21), val(m.k31), r);
-    for (int i = 0; i < 3; ++i) {
-      T l = r[i];
-      // Newton steps on T whose value part is dropped.  After the first the root is right
-      // to first order, so p(l) is second order and the second step divides by p'(r) as a
-      // plain double (p'(l) differs from it by first order: third order in the result);
-      // the first step starts from the double r, so it needs no jet products at all.
-      const double pv = (3.0 * r[i] - 2.0 * val(a2)) * r[i] + val(a1);
-      if (Ord<T>::v >= 1) {
-        const double x = r[i];
-        T c = (((x - a2) * x + a1) * x - a0) / pv;
-        l = x - (c - val(c));
+    rates3(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31), r);
+    const T oa = sub(ka, ko), ob = sub(kb, ko), ps = add(pa, pb);
+    const T ca[3] = {sub(oa, D), -add(mul(D, oa), ps), mul(pa, D)};  // about ka: p(ka + g)
+    const T cb[3] = {add(ob, D), sub(mul(D, ob), ps), -mul(pb, D)};  // about kb: p(kb + g)
+    const double av = val(ka), bv = val(kb);
+    T gs = -gapRoot(ca, r[0] - av, r[2]), gf = gapRoot(cb, r[2] - bv, r[2]), nu, gm;
+    if (r[1] - av < bv - r[1]) { nu = gapRoot(ca, r[1] - av, r[2]); gm = sub(D, nu); }
+    else { gm = -gapRoot(cb, r[1] - bv, r[2]); nu = sub(D, gm); }
+    d.x[0] = -pin(add(kb, gf), r[2]);
+    d.x[1] = -pin(add(ka, nu), r[1]);
+    d.x[2] = -pin(sub(ka, gs), r[0]);
+    Pow3<T> p;
+    p.Eb = gs;
+    p.Ea = add(gs, D);
+    p.Aa = add(gf, D);
+    p.Ab = gf;
+    p.B = add(gs, gm);
+    p.cc = mul(gs, p.Ea);
+    p.aa = add(pa, mul(p.Aa, nu));
+    p.bb = pin(sub(pb, mul(gf, gm)), val(p.Ea) > 0.0 ? val(pb) * (val(gs) / val(p.Ea)) : 0.0);
+    d.close = 0;
+    if (Ord<T>::v > 0) {
+      const double band = closeBand<T>();
+      const bool lo = closeRates(r[1], r[0], r[2], band), hi = closeRates(r[2], r[1], r[2], band);
+      if (lo || hi) {
+        const T k[5] = {ko, ka, kb, pa, pb};
+        if (lo) closeLow(d, p, k, r, hi);
+        else closeHigh(d, p, k, r);
       }
-      if (Ord<T>::v >= 2) {
-        T c = (((l - a2) * l + a1) * l - a0) / pv;
-        l = l - (c - val(c));
-      }
-      lam[i] = l;
     }
-    return 3;
+    d.n1[0] = p.B; d.n1[a] = p.Aa; d.n1[b] = p.Ab;
+    d.n2[0][0] = p.cc; d.n2[a][a] = p.aa; d.n2[b][b] = p.bb;
+    d.n2[0][a] = mul(ka, p.Ea); d.n2[a][0] = mul(k1a, p.Ea);
+    d.n2[0][b] = mul(kb, p.Eb); d.n2[b][0] = mul(k1b, p.Eb);
+    d.n2[a][b] = mul(k1a, kb); d.n2[b][a] = mul(k1b, ka);
   }
 
-  // Divided differences of exp(x t) over x_i >= ... >= x_j.  Small spans
-  // (span * t < ZTH): exp(x_j t) * t^k * sum_m g_m / (m+k)!, g_m = h_m(z_l),
-  // z_l = (x_l - x_j) t >= 0 (all terms positive, derivatives exact through
-  // z = 0); otherwise the recursion (k = 1: expm1 form), whose cancellation
-  // is bounded by k / ZTH.
+  template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc) {
+    d.mc = mc;
+    d.close = 0;
+    d.turn = false;
+    if (mc.ncmt == 1) d.x[0] = -mc.k10;
+    else if (mc.ncmt == 2) disp2(d);
+    else disp3(d);
+    d.xa = mc.oral ? T(-mc.ka) : T(0.0);
+    if constexpr (InvDiv<T>::v) {
+      using stan::math::inv;
+      const T *x[5];
+      const T zero = 0.0;
+      int n = 0;
+      for (int i = 0; i < mc.ncmt; ++i) x[n++] = &d.x[i];
+      if (mc.oral) x[n++] = &d.xa;
+      x[n++] = &zero;
+      for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+    }
+  }
+
+  // Divided differences of exp(x t).  Small spans (span * t < ZTH): exp(x_0 t) * t^k * sum_m g_m / (m+k)!,
+  // g_m = h_m(z_l), z_l = (x_l - x_0) t >= 0 for the smallest node x_0 (all terms positive, derivatives
+  // exact through z = 0); otherwise the recursion, whose cancellation is bounded by k / ZTH.
 #ifndef ZTHV
 #define ZTHV 0.1
 #endif
@@ -215,7 +460,7 @@ namespace lck {
     return MH;
   }
 
-  constexpr int KS = 4;  // inputs z_l of one series: k <= 3 (3 cmt oral)
+  constexpr int KS = 4;  // inputs z_l of one series: 3 rates, -ka and 0 without the lowest
 
   // one more input z (index q) into the complete symmetric polynomials h_m
   // and their derivatives in the inputs, h_m <- h_m + z h_{m-1}
@@ -265,20 +510,21 @@ namespace lck {
     }
   }
 
-  // exp(x_j t) t^k s(z) on T: s is built in doubles with its derivatives in
-  // z and lifted to T by its Taylor expansion about val(z): a few T products
+  // exp(x_0 t) t^k s(z) on T for the k + 1 nodes x, the smallest first: s is built in doubles with its
+  // derivatives in z and lifted to T by its Taylor expansion about val(z): a few T products
   // instead of a degree-M polynomial in T
-  template <class T> T ddSeries(const T *x, int i, int j, double t) {
+  template <class T> T ddSeries(const T *x, int k, double t) {
     using std::exp;
-    const int k = j - i, ord = Ord<T>::v;
+    const int ord = Ord<T>::v;
     T z[KS];
     double zv[KS], s, g[KS], H[KS][KS];
+    double zmax = 0.0, tk = 1.0;
     for (int l = 0; l < k; ++l) {
-      z[l] = (x[i + l] - x[j]) * t;
+      z[l] = (x[1 + l] - x[0]) * t;
       zv[l] = val(z[l]);
+      zmax = std::fmax(zmax, zv[l]);
+      tk *= t;
     }
-    double zmax = 0.0;
-    for (int l = 0; l < k; ++l) zmax = std::fmax(zmax, zv[l]);
     const int M = seriesTerms(zmax, k, t);
     SerJet a;
     serInit(a, k, M, ord);
@@ -292,225 +538,431 @@ namespace lck {
     }
     for (int l = 0; l < k && ord > 1; ++l)
       for (int p = l; p < k; ++p) r = r + (l == p ? 0.5 : 1.0) * H[l][p] * (d[l] * d[p]);
-    double tk = 1.0;
-    for (int q = 0; q < k; ++q) tk *= t;
-    return exp(x[j] * t) * r * tk;
+    return exp(x[0] * t) * r * tk;
+  }
+
+  // k = 1: s(z) = sum_m z^m / (m+1)! and its derivatives
+  template <class T> T ddSeries1(const T& x0, const T& x1, double t) {
+    using std::exp;
+    const T z = (x1 - x0) * t;
+    const double zv = val(z);
+    double c = 1.0, s = 0.0, g = 0.0, h = 0.0;
+    int n = 2;
+    for (double q = zv * (t > 1.0 ? t * t : 1.0); q > 1e-18 && n < MH; ++n) q *= zv / n;
+    for (int m = 2; m <= n + 1; ++m) c /= m;
+    for (int m = n; m >= 0; --m) {  // Horner; c = 1 / (m+1)!
+      h = h * zv + 2.0 * g;
+      g = g * zv + s;
+      s = s * zv + c;
+      c *= m + 1;
+    }
+    if constexpr (Ord<T>::v == 0) return std::exp(x0 * t) * s * t;
+    else {
+      const T d = z - zv;
+      T r = s + g * d;
+      if (Ord<T>::v > 1) r = r + 0.5 * h * (d * d);
+      return exp(x0 * t) * r * t;
+    }
+  }
+
+  // the same for a long list of plain doubles
+  inline double ddSeriesD(const double *x, int k, double t) {
+    constexpr int M = 40;
+    double v[M + 1] = {1.0}, c = std::exp(x[0] * t), s = 0.0, zmax = 0.0;
+    for (int l = 1; l <= k; ++l) zmax = std::fmax(zmax, (x[l] - x[0]) * t);
+    int n = 1;
+    for (double q = zmax; q > 1e-18 && n < M; q *= zmax / n) ++n;
+    for (int l = 1; l <= k; ++l) {
+      const double z = (x[l] - x[0]) * t;
+      if (z == 0.0) continue;
+      for (int m = 1; m <= n; ++m) v[m] += z * v[m - 1];
+    }
+    for (int q = 1; q <= k; ++q) c *= t / q;
+    for (int m = 0; m <= n; ++m) {
+      s += c * v[m];
+      c /= m + 1 + k;
+    }
+    return s;
   }
 
   // y += a * b; the jets overload this (found by argument-dependent lookup) to skip the
   // product temporary
   template <class T> inline void madd(T& y, const T& a, const T& b) { y += a * b; }
 
+  // Divided differences of exp(x t) over x_i .. x_(i+len-1) with na times the node xa and nz times the
+  // node 0 added: e[i][len].  A difference is that without its smallest node less that without
+  // its largest one, over the span; those come from the same table (a node x) or from one with an added
+  // node less (noA, noZ).  rows: how many i are needed.
+  template <class T, int NX> struct DdTab { T e[NX + 1][NX + 1]; };
+  template <class T, int NX> struct DdFill {
+    enum { NL = NX + 5 };                 // nodes of one difference
+    const T *x, *xa, *ix;                 // ix: reciprocal spans (Disp::ix) or NULL
+    int nx, oral;
+    double t, near;                       // the series below the span near / t
+
+    // a node of a difference: the index of an x, nx for xa, -1 for 0
+    T node(int k) const { return k < 0 ? T(0.0) : (k < nx ? T(x[k]) : T(*xa)); }
+    double at(int k) const { return k < 0 ? 0.0 : (k < nx ? val(x[k]) : val(*xa)); }
+    void ends(int i, int len, int na, int nz, int& lo, int& hi) const {
+      const int none = -2, add[2] = {na > 0 ? nx : none, nz > 0 ? -1 : none};
+      lo = len > 0 ? i : (na > 0 ? nx : -1);
+      hi = len > 0 ? i + len - 1 : lo;
+      for (int k : add) {
+        if (k == none) continue;
+        if (at(k) < at(lo)) lo = k;
+        if (at(k) >= at(hi) && k != lo) hi = k;
+      }
+    }
+    T series(int i, int len, int na, int nz, int low) const {
+      T y[NL];
+      int k = 1;
+      y[0] = node(low);
+      for (int j = i; j < i + len; ++j) if (j != low) y[k++] = x[j];
+      for (int j = low == nx ? 1 : 0; j < na; ++j) y[k++] = *xa;
+      for (int j = low < 0 ? 1 : 0; j < nz; ++j) y[k++] = 0.0;
+      if constexpr (NX > 3) return ddSeriesD(y, k - 1, t);
+      else return k == 2 ? ddSeries1(y[0], y[1], t) : ddSeries(y, k - 1, t);
+    }
+    // the difference over the nodes with the ends lo and hi, from that without lo (up) and without hi (dn)
+    T step(const T& up, const T& dn, int lo, int hi, int i, int len, int na, int nz) const {
+      const double sp = at(hi) - at(lo);
+      if (!(sp * t >= near)) return series(i, len, na, nz, lo);
+      if constexpr (InvDiv<T>::v) {
+        const int p = lo < 0 ? nx + oral : lo, q = hi < 0 ? nx + oral : hi;
+        return p < q ? divInv(dn - up, ix[5 * p + q], -sp) : divInv(up - dn, ix[5 * q + p], sp);
+      } else {
+        return (up - dn) / (node(hi) - node(lo));
+      }
+    }
+    void fill(DdTab<T, NX>& o, int na, int nz, const DdTab<T, NX> *noA, const DdTab<T, NX> *noZ, int rows) const {
+      using std::exp;
+      for (int len = na + nz > 0 ? 0 : 1; len <= nx; ++len)
+        for (int i = 0; i < rows && i + len <= nx; ++i) {
+          int lo, hi;
+          ends(i, len, na, nz, lo, hi);
+          T& e = o.e[i][len];
+          if (len + na + nz == 1) { e = exp(node(lo) * t); continue; }
+          const auto less = [&](int k, int r) -> const T& {  // without the node k
+            return k == nx ? noA->e[i][len] : (k < 0 ? noZ->e[i][len] : o.e[r][len - 1]);
+          };
+          e = step(less(lo, i + 1), less(hi, i), lo, hi, i, len, na, nz);
+        }
+    }
+  };
+
+  // The coefficients of a record: the divided differences over x_0 .. x_k alone (e), with -ka (g),
+  // with 0 (u) and with both (h)
   template <class T> struct Prop {
-    int m, n, c;  // nodes, states, central index
-    const T *x;   // sorted nodes, descending (0 first when an infusion runs)
-    const T *ix;  // ix[i * MS + j] = 1 / (x_i - x_j) of the same nodes (InvDiv types)
-    const T *st;  // st[4 i + ..]: the sums stepA() adds node x_i to, see Disp
-    T f[MS];      // f[k] = divided difference of x_0..x_k
-    const Micro<T> *mc;
+    T e[3], g[3], u[3], h[3];
+    T ed, eu;  // the depot: exp(-ka t) and (1 - exp(-ka t)) / ka
   };
+  enum { RATE_C = 1, RATE_D = 2 };  // what a record needs: rates into the central, the depot
 
-  // f[k] = divided difference of x_0..x_k, level by level in one row: level
-  // len overwrites cur[i] = f[x_i..x_(i+len)] from cur[i], cur[i+1]
-  template <class T> void ddRow(Prop<T>& p, double t) {
+  // Close rates.  With every node listed Ord + 1 times the Newton form of exp(A t) ends
+  // exactly: a full set of nodes is Disp::def, which has no value.  Each term is brought back to the
+  // basis N_0, N_1, N_2, so nothing is divided by a gap and no close rate is differentiated; -ka, repeated
+  // in the same way, enters by its Taylor series.
+  // the differences over the repeated nodes x: alone, with a + 1 times -ka, with 0, with both
+  struct CloseTab {
+    enum { NX = 12 };  // 3 rates, orders 0 to 3
+    DdTab<double, NX> E, G[4], U, H[4];
+    void fill(const DdFill<double, NX>& f, int na, int need) {
+      f.fill(E, 0, 0, nullptr, nullptr, f.nx + 1);
+      if (need) f.fill(U, 0, 1, nullptr, &E, f.nx + 1);
+      for (int a = 0; a < na; ++a) {
+        f.fill(G[a], a + 1, 0, a > 0 ? &G[a - 1] : &E, nullptr, f.nx + 1);
+        if (need & RATE_D) f.fill(H[a], a + 1, 1, a > 0 ? &H[a - 1] : &U, &G[a], f.nx + 1);
+      }
+    }
+  };
+  // sum_a tab[a] da[a]: the Taylor series in -ka of the difference over x_0 .. x_j
+  template <class T, class Tab> T kaTaylor(const Tab *tab, const T *da, int na, int j) {
+    T s = 0.0;
+    for (int a = 0; a < na; ++a) s += tab[a].e[0][j + 1] * da[a];
+    return s;
+  }
+  template <class T> RXLC_COLD void propClose(Prop<T>& p, const Disp<T>& d, int need, double t) {
     using std::exp;
-    T cur[MS];
-    for (int i = 0; i < p.m; ++i) cur[i] = exp(p.x[i] * t);
-    p.f[0] = cur[0];
-    for (int len = 1; len < p.m; ++len) {
-      for (int i = 0; i + len < p.m; ++i) {
-        const int j = i + len;
-        const double sv = val(p.x[i]) - val(p.x[j]);
-        if (sv * t < ZTH) cur[i] = ddSeries(p.x, i, j, t);
-        else if constexpr (InvDiv<T>::v) cur[i] = divInv(cur[i] - cur[i + 1], p.ix[i * MS + j], sv);
-        else cur[i] = (cur[i] - cur[i + 1]) / (p.x[i] - p.x[j]);
+    const int n = d.mc.ncmt, na = d.mc.oral ? Ord<T>::v + 1 : 0;
+    int nx = 0;
+    double x[CloseTab::NX];
+    for (int i = 0; i < n; ++i) for (int r = 0; r <= Ord<T>::v; ++r) x[nx++] = val(d.x[i]);
+    const double xa = val(d.xa);
+    CloseTab c;
+    c.fill(DdFill<double, CloseTab::NX>{x, &xa, nullptr, nx, d.mc.oral, t, 4.0}, na, need);
+    T w[3], da[4];
+    da[0] = 1.0;
+    for (int a = 1; a < na; ++a) da[a] = da[a - 1] * (d.xa - xa);
+    for (int k = 0; k < n; ++k) {
+      w[k] = k == 0 ? 1.0 : 0.0;
+      p.e[k] = p.g[k] = p.u[k] = p.h[k] = 0.0;
+    }
+    for (int j = 0; j < nx; ++j) {
+      const T g = kaTaylor(c.G, da, na, j), h = kaTaylor(c.H, da, need & RATE_D ? na : 0, j);
+      for (int k = 0; k < n; ++k) {
+        p.e[k] += c.E.e[0][j + 1] * w[k];
+        if (need) p.u[k] += c.U.e[0][j + 1] * w[k];
+        madd(p.g[k], g, w[k]);
+        madd(p.h[k], h, w[k]);
       }
-      p.f[len] = cur[0];
+      mulNode(d.x, d.def, n, d.close - 1, w, x[j]);
     }
+    if (na > 0) p.ed = exp(d.xa * t);
+    if (need & RATE_D) p.eu = expm1T(T(d.xa * t)) / d.xa;
   }
 
-  // Everything that depends on theta only (not on the record): the micro
-  // constants and the sorted nodes -lambda_i, -ka, built once per subject and
-  // theta.  xs[0] = 0 is the node an infusion adds in front.
-  template <class T> struct Disp {
-    Micro<T> mc;
-    int m;  // nodes without the infusion node
-    T xs[MS];
-    T ixs[MS * MS];  // 1 / (xs_i - xs_j), i < j, for the InvDiv types only
-    // per node: -(kout + x), -(ka + x), k21 + x, k31 + x: what stepA() combines with
-    // every record's amounts, the same for all of them
-    T sts[4 * MS];
-  };
-
-  // the sums of Disp::sts and the reciprocal spans of Disp::ixs, per node
-  template <class T> void nodeSums(Disp<T>& d) {
-    const Micro<T>& mc = d.mc;
-    for (int i = 0; i <= d.m; ++i) {
-      d.sts[4 * i] = -(mc.kout + d.xs[i]);
-      if (mc.oral) d.sts[4 * i + 1] = -(mc.ka + d.xs[i]);
-      if (mc.ncmt > 1) d.sts[4 * i + 2] = mc.k21 + d.xs[i];
-      if (mc.ncmt > 2) d.sts[4 * i + 3] = mc.k31 + d.xs[i];
-    }
-    if constexpr (InvDiv<T>::v) {
-      using stan::math::inv;
-      for (int i = 0; i <= d.m; ++i)
-        for (int j = i + 1; j <= d.m; ++j) d.ixs[i * MS + j] = inv(d.xs[i] - d.xs[j]);
-    }
-  }
-
-  template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc) {
-    T lam[3];
-    const int nl = disposition(mc, lam);
-    d.mc = mc;
-    d.mc.kout = mc.k10;
-    if (mc.ncmt > 1) d.mc.kout = d.mc.kout + mc.k12;
-    if (mc.ncmt > 2) d.mc.kout = d.mc.kout + mc.k13;
-    d.m = 0;
-    d.xs[0] = 0.0;
-    T *x = d.xs + 1;
-    for (int i = 0; i < nl; ++i) x[d.m++] = -lam[i];
-    if (mc.oral) x[d.m++] = -mc.ka;
-    for (int i = 1; i < d.m; ++i)  // insertion sort, descending
-      for (int j = i; j > 0 && val(x[j]) > val(x[j - 1]); --j) {
-        T tmp = x[j]; x[j] = x[j - 1]; x[j - 1] = tmp;
+  // A complex pair m +- i w (m = x_0, w^2 = w2): exp(A t) = C + S (A - m) with C = exp(m t) cos(w t) and
+  // S = exp(m t) sin(w t) / w, entire functions of w2
+  template <class T> void turnCS(const Disp<T>& d, double t, T& C, T& S) {
+    using std::exp;
+    const double h = val(d.w2), w = std::sqrt(h), z = h * t * t;
+    double c0 = std::cos(w * t), s0, s1, s2;  // cos, and sin / w with its derivatives in w2
+    if (z < 9.0) {
+      s0 = s1 = s2 = 0.0;
+      double q = t;  // (-1)^n t^(2n+1) / (2n+1)!
+      double hp[3] = {1.0, 0.0, 0.0};  // h^n and its derivatives
+      for (int n = 0; n < 22; ++n) {
+        s0 += q * hp[0]; s1 += q * hp[1]; s2 += q * hp[2];
+        hp[2] = hp[2] * h + 2.0 * hp[1]; hp[1] = hp[1] * h + hp[0]; hp[0] *= h;
+        q *= -t * t / ((2.0 * n + 2.0) * (2.0 * n + 3.0));
       }
-    nodeSums(d);
+    } else {
+      s0 = std::sin(w * t) / w;
+      s1 = (t * c0 - s0) / (2.0 * h);
+      s2 = (-0.5 * t * t * s0 - 3.0 * s1) / (2.0 * h);
+    }
+    const T e = exp(d.x[0] * t), g = d.w2 - h;
+    C = e * (c0 - 0.5 * t * (s0 * g + 0.5 * s1 * (g * g)));
+    S = e * (s0 + s1 * g + 0.5 * s2 * (g * g));
+  }
+  // the coefficients of (f(A) - f(y)) / (A - y) from those of f(A) = C + S (A - m), k = m - y
+  template <class T> void turnNode(const Disp<T>& d, const T& C, const T& S, const T& fy, const T& k, T *o) {
+    o[1] = (k * S - (C - fy)) / (k * k + d.w2);
+    o[0] = S - k * o[1];
+  }
+  template <class T> RXLC_COLD void propTurn(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    using std::exp;
+    const T one = 1.0, k = d.x[0] - d.xa;
+    turnCS(d, t, p.e[0], p.e[1]);
+    if (need) turnNode(d, p.e[0], p.e[1], one, d.x[0], p.u);
+    if (!d.mc.oral) return;
+    p.ed = exp(d.xa * t);
+    turnNode(d, p.e[0], p.e[1], p.ed, k, p.g);
+    if (!(need & RATE_D)) return;
+    p.eu = expm1T(T(d.xa * t)) / d.xa;
+    turnNode(d, p.g[0], p.g[1], p.eu, d.x[0], p.h);
   }
 
-  // the per-record part: the divided differences over the nodes (inf: with
-  // the infusion node 0 in front)
-  template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, bool inf, double t,
-                                   bool sub1 = false) {
-    p.mc = &d.mc;
-    p.c = d.mc.oral;
-    p.n = d.mc.oral + d.mc.ncmt;
-    p.x = d.xs + (inf ? 0 : 1);
-    p.ix = d.ixs + (inf ? 0 : MS + 1);
-    p.st = d.sts + (inf ? 0 : 4);
-    p.m = d.m + (inf ? 1 : 0);
-    ddRow(p, t);
-    if (sub1) p.f[0] = expm1T(p.x[0] * t);
+  // nodes in any order (-ka above the fastest rate, a rate below 0)
+  template <class T> __attribute__((noinline)) void propAny(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    const int n = d.mc.ncmt, oral = d.mc.oral;
+    DdTab<T, 3> E, G, U, H;
+    const DdFill<T, 3> f = {d.x, &d.xa, d.ix, n, oral, t, ZTH};
+    f.fill(E, 0, 0, nullptr, nullptr, n + 1);
+    if (oral) f.fill(G, 1, 0, &E, nullptr, n + 1);
+    if (need) f.fill(U, 0, 1, nullptr, &E, n + 1);
+    if (need & RATE_D) f.fill(H, 1, 1, &U, &G, n + 1);
+    for (int k = 0; k < n; ++k) {
+      p.e[k] = E.e[0][k + 1];
+      if (oral) p.g[k] = G.e[0][k + 1];
+      if (need) p.u[k] = U.e[0][k + 1];
+      if (need & RATE_D) p.h[k] = H.e[0][k + 1];
+    }
+    if (oral) p.ed = G.e[0][0];
+    if (need & RATE_D) p.eu = H.e[0][0];
   }
 
-  // w <- (A - xk) w; with an infusion the input slot a (starts at 1, w <-
-  // (A - xk) w + b a, a <- -xk a) carries the constant rates
-  template <class T> void stepA(const Prop<T>& p, const T& xk, const T *st, double rd,
-                                double rc, bool inf, T *w, T& a) {
-    const Micro<T>& m = *p.mc;
-    const int c = p.c;
-    const T wc = w[c];
-    T cen = st[0] * wc;
+  // The usual order -ka < x_0 <= x_1 <= x_2 <= 0: the lowest and the highest node of each difference are
+  // known, and only the first rows of G and H are needed.  Bolus into 1 and 2 cmt first.
+  template <class T> void propIv(Prop<T>& p, const DdFill<T, 3>& o) {
+    using std::exp;
+    p.e[0] = exp(o.x[0] * o.t);
+    if (o.nx == 2) p.e[1] = o.step(exp(o.x[1] * o.t), p.e[0], 0, 1, 0, 2, 0, 0);
+  }
+  template <class T> void propOrd(Prop<T>& p, const DdFill<T, 3>& o, int need) {
+    using std::exp;
+    const int n = o.nx, oral = o.oral;
+    const T one = 1.0;
+    T c[3], u[3];  // the differences over x_i .. x_(i+k), without and with 0
+    for (int i = 0; i < n; ++i) c[i] = exp(o.x[i] * o.t);
+    if (oral) p.ed = exp(*o.xa * o.t);
+    if (need & RATE_D) p.eu = o.step(one, p.ed, n, -1, 0, 0, 1, 1);
+    for (int k = 0; k < n; ++k) {
+      for (int i = 0; k > 0 && i + k < n; ++i) c[i] = o.step(c[i + 1], c[i], i, i + k, i, k + 1, 0, 0);
+      for (int i = 0; need && i + k < n; ++i) u[i] = o.step(k > 0 ? u[i + 1] : one, c[i], i, -1, i, k + 1, 0, 1);
+      p.e[k] = c[0];
+      if (need) p.u[k] = u[0];
+      if (oral) p.g[k] = o.step(c[0], k > 0 ? p.g[k - 1] : p.ed, n, k, 0, k + 1, 1, 0);
+      if (need & RATE_D) p.h[k] = o.step(u[0], p.g[k], n, -1, 0, k + 1, 1, 1);
+    }
+  }
+  template <class T> void propOpen(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    const int n = d.mc.ncmt, oral = d.mc.oral;
+    const DdFill<T, 3> o = {d.x, &d.xa, d.ix, n, oral, t, ZTH};
+    if (n < 3 && !oral && !need) propIv(p, o);
+    else if ((oral && !(val(d.xa) < val(d.x[0]))) || (need && val(d.x[n - 1]) > 0.0)) propAny(p, d, need, t);
+    else propOrd(p, o, need);
+  }
+
+  template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    if (d.turn) propTurn(p, d, need, t);
+    else if (d.close) propClose(p, d, need, t);
+    else propOpen(p, d, need, t);
+  }
+  inline int needOf(const double rd, const double rc) { return (rc != 0.0 ? RATE_C : 0) | (rd != 0.0 ? RATE_D : 0); }
+
+  // o = v[0] + N_1 v[1] + N_2 v[2]
+  template <class T> void applyPow(const Disp<T>& d, const T (*v)[3], T *o) {
+    const Micro<T>& m = d.mc;
+    const int n = m.ncmt;
+    for (int i = 0; i < n; ++i) o[i] = v[0][i];
+    if (n == 1) return;
+    for (int i = 0; i < n; ++i) madd(o[i], d.n1[i], v[1][i]);
+    madd(o[0], m.k21, v[1][1]);
+    madd(o[1], m.k12, v[1][0]);
+    if (n == 2) return;
+    madd(o[0], m.k31, v[1][2]);
+    madd(o[2], m.k13, v[1][0]);
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) madd(o[i], d.n2[i][j], v[2][j]);
+  }
+
+  // y = exp(A t) y0 with the input rates rd to the depot and rc to the central compartment:
+  // sum_k N_k (e_k y0 + F_k e_central), F_k what the depot and the rates deliver
+  template <class T> void applyProp(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
+    const Micro<T>& m = d.mc;
+    const int c = m.oral, n = m.ncmt;
+    const T *z = y0 + c;
+    T v[3][3], kd;
+    if (m.oral) kd = m.ka * y0[0];
+    for (int k = 0; k < n; ++k) {
+      v[k][0] = p.e[k] * z[0];
+      if (m.oral) madd(v[k][0], kd, p.g[k]);
+      if (rd != 0.0) madd(v[k][0], T(m.ka * rd), p.h[k]);
+      if (rc != 0.0) v[k][0] += rc * p.u[k];
+      for (int i = 1; i < n; ++i) v[k][i] = p.e[k] * z[i];
+    }
     if (m.oral) {
-      const T w0 = w[0];
-      madd(cen, m.ka, w0);
-      w[0] = st[1] * w0;
-      if (inf) w[0] = w[0] + rd * a;
+      y[0] = p.ed * y0[0];
+      if (rd != 0.0) y[0] += rd * p.eu;
     }
-    if (m.ncmt > 1) {
-      madd(cen, m.k21, w[c + 1]);
-      w[c + 1] = m.k12 * wc - st[2] * w[c + 1];
-    }
-    if (m.ncmt > 2) {
-      madd(cen, m.k31, w[c + 2]);
-      w[c + 2] = m.k13 * wc - st[3] * w[c + 2];
-    }
-    if (inf) {
-      cen += rc * a;
-      a = -xk * a;
-    }
-    w[c] = cen;
+    applyPow(d, v, y + c);
   }
 
-  // y = f(A) [y0; 1] (input rates rd to the depot, rc to the central)
-  template <class T> void applyProp(const Prop<T>& p, const T *y0, double rd, double rc,
-                                T *y) {
-    T w[MS], a = 1.0;
-    const bool inf = rd != 0.0 || rc != 0.0;
-    for (int i = 0; i < p.n; ++i) { w[i] = y0[i]; y[i] = p.f[0] * w[i]; }
-    for (int k = 1; k < p.m; ++k) {
-      stepA(p, p.x[k - 1], p.st + 4 * (k - 1), rd, rc, inf, w, a);
-      for (int i = 0; i < p.n; ++i) madd(y[i], p.f[k], w[i]);
-    }
-  }
-
-  template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
-                                    double t, T *y) {
+  template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
     Prop<T> p;
-    makeProp(p, dp, rd != 0.0 || rc != 0.0, t);
-    applyProp(p, y0, rd, rc, y);
+    makeProp(p, dp, needOf(rd, rc), t);
+    applyProp(p, dp, y0, rd, rc, y);
   }
 
-  // The divided differences of the last few distinct (dt, infusion) of one theta
-  // context: records of a subject repeat their time spacings, and so do the
-  // passes at one theta; the entries depend on nothing else.
+  // The coefficients of the last few distinct (dt, rates or not) of one theta context: records of a
+  // subject repeat their time spacings, and so do the passes at one theta; the entries depend on
+  // nothing else.
   template <class T> struct PropCache {
     static constexpr int NE = 8;
-    struct Ent { double t; bool inf; T f[MS]; };
+    struct Ent { double t; int need; Prop<T> p; };
     int n = 0, next = 0;
     Ent e[NE];
     void clear() { n = 0; next = 0; }
+    const Prop<T>& get(const Disp<T>& dp, int need, double t) {
+      for (int i = 0; i < n; ++i) if (e[i].t == t && e[i].need == need) return e[i].p;
+      Ent& s = e[n < NE ? n++ : (next++ % NE)];
+      s.t = t;
+      s.need = need;
+      makeProp(s.p, dp, need, t);
+      return s.p;
+    }
   };
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
                                     double t, T *y, PropCache<T>& pc) {
-    Prop<T> p;
-    const bool inf = rd != 0.0 || rc != 0.0;
-    int hit = -1;
-    for (int i = 0; i < pc.n; ++i)
-      if (pc.e[i].t == t && pc.e[i].inf == inf) { hit = i; break; }
-    if (hit >= 0) {
-      p.mc = &dp.mc;
-      p.c = dp.mc.oral;
-      p.n = dp.mc.oral + dp.mc.ncmt;
-      p.x = dp.xs + (inf ? 0 : 1);
-      p.ix = dp.ixs + (inf ? 0 : MS + 1);
-      p.st = dp.sts + (inf ? 0 : 4);
-      p.m = dp.m + (inf ? 1 : 0);
-      for (int k = 0; k < p.m; ++k) p.f[k] = pc.e[hit].f[k];
-    } else {
-      makeProp(p, dp, inf, t);
-      const int slot = pc.n < PropCache<T>::NE ? pc.n++ : (pc.next++ % PropCache<T>::NE);
-      pc.e[slot].t = t;
-      pc.e[slot].inf = inf;
-      for (int k = 0; k < p.m; ++k) pc.e[slot].f[k] = p.f[k];
-    }
-    applyProp(p, y0, rd, rc, y);
+    applyProp(pc.get(dp, needOf(rd, rc), t), dp, y0, rd, rc, y);
   }
 
-  // x = M^-1 b, M n x n (Gaussian elimination without pivoting: M = I - Phi is
-  // strictly diagonally dominant in the modal basis for these models)
-  template <class T> void solveSmall(T M[MS][MS], T *b, int n) {
-    for (int k = 0; k < n; ++k)
-      for (int i = k + 1; i < n; ++i) {
-        T r = M[i][k] / M[k][k];
-        for (int j = k + 1; j < n; ++j) M[i][j] = M[i][j] - r * M[k][j];
-        b[i] = b[i] - r * b[k];
+  inline const Disp<double>& valOf(const Disp<double>& d, Disp<double>&) { return d; }
+  template <class T> const Disp<double>& valOf(const Disp<T>& d, Disp<double>& v) {
+    const Micro<T>& m = d.mc;
+    v.mc = Micro<double>{m.ncmt, m.oral, val(m.ka), val(m.k10), val(m.k12), val(m.k21), val(m.k13), val(m.k31)};
+    v.xa = val(d.xa);
+    v.close = 0;
+    v.turn = d.turn;
+    if (d.turn) v.w2 = val(d.w2);
+    for (int i = 0; i < m.ncmt; ++i) {
+      v.x[i] = val(d.x[i]);
+      if (m.ncmt > 1) v.n1[i] = val(d.n1[i]);
+      for (int j = 0; m.ncmt > 2 && j < 3; ++j) v.n2[i][j] = val(d.n2[i][j]);
+    }
+    return v;
+  }
+
+  // (I - Phi(tau))^-1 of the values.  What a unit in compartment j leaves behind elsewhere (o[i][j], i != j)
+  // and what of it is gone (loss[j] = k10 int Phi_cj) are positive and sum to 1 - Phi_jj: the elimination on
+  // them adds positive numbers only and keeps every digit for tau rates near 0
+  struct SsInv {
+    int n;
+    double o[4][4], piv[4];
+    SsInv(const Disp<double>& d, double tau) : n(d.mc.oral + d.mc.ncmt) {
+      Prop<double> p, q;
+      makeProp(p, d, RATE_C | RATE_D, tau);
+      q = p;
+      for (int k = 0; k < d.mc.ncmt; ++k) { q.e[k] = p.u[k]; q.g[k] = p.h[k]; }
+      double loss[4];
+      for (int j = 0; j < n; ++j) {
+        double e[4] = {0.0, 0.0, 0.0, 0.0}, y[4];
+        e[j] = 1.0;
+        applyProp(q, d, e, 0.0, 0.0, y);
+        loss[j] = d.mc.k10 * y[d.mc.oral];
+        applyProp(p, d, e, 0.0, 0.0, y);
+        for (int i = 0; i < n; ++i) o[i][j] = y[i];
       }
-    for (int i = n - 1; i >= 0; --i) {
-      T s = b[i];
-      for (int j = i + 1; j < n; ++j) s = s - M[i][j] * b[j];
-      b[i] = s / M[i][i];
+      for (int k = 0; k < n; ++k) {
+        piv[k] = loss[k];
+        for (int i = k + 1; i < n; ++i) piv[k] += o[i][k];
+        for (int j = k + 1; j < n; ++j) {
+          const double f = o[k][j] / piv[k];
+          loss[j] += loss[k] * f;
+          for (int i = k + 1; i < n; ++i) if (i != j) o[i][j] += o[i][k] * f;
+        }
+      }
     }
+    template <class T> __attribute__((noinline)) void solve(T *z) const {
+      for (int k = 0; k < n; ++k) for (int i = k + 1; i < n; ++i) z[i] += z[k] * (o[i][k] / piv[k]);
+      for (int k = n - 1; k >= 0; --k) {
+        for (int j = k + 1; j < n; ++j) z[k] += z[j] * o[k][j];
+        z[k] = z[k] * (1.0 / piv[k]);
+      }
+    }
+  };
+
+  // the derivatives of order o alone; where a type cannot tell them apart, all of them
+  template <class T> inline T orderPart(const T& x, int) { return pin(x, 0.0); }
+  template <int NM> stan::math::jet<NM, 2> orderPart(stan::math::jet<NM, 2> x, int o) {
+    x.v_ = 0.0;
+    if (o == 1) for (double& h : x.h_) h = 0.0;
+    else for (double& g : x.g_) g = 0.0;
+    return x;
   }
 
-  // (I - Phi(tau)) y = z, Phi - I from the same kernel with expm1 in f[0]
-  template <class T> void ssSolve(const Disp<T>& dp, double tau, T *z) {
-    Prop<T> p;
-    makeProp(p, dp, false, tau, true);
-    T M[MS][MS], e[MS], col[MS];
-    for (int j = 0; j < p.n; ++j) {
-      for (int i = 0; i < p.n; ++i) e[i] = (i == j) ? 1.0 : 0.0;
-      applyProp(p, e, 0.0, 0.0, col);
-      for (int i = 0; i < p.n; ++i) M[i][j] = -col[i];
-    }
-    solveSmall(M, z, p.n);
-  }
-
-  // state just after a bolus dose (vector d) at steady state with interval tau
+  // state just after a bolus dose (vector d) at steady state with interval tau: y = Phi y + d, solved
+  // for the values, then once per derivative order.  Each order is solved once, from the lower ones as they
+  // are: a rate near 0 divides their rounding by itself, which only cancels while they stay the same
   template <class T> void ssBolus(const Disp<T>& dp, const T *d, double tau, T *y) {
-    int n = dp.mc.oral + dp.mc.ncmt;
-    for (int i = 0; i < n; ++i) y[i] = d[i];
-    ssSolve(dp, tau, y);
+    const int n = dp.mc.oral + dp.mc.ncmt;
+    Disp<double> dv;
+    const SsInv inv(valOf(dp, dv), tau);
+    double yv[4];
+    for (int i = 0; i < n; ++i) yv[i] = val(d[i]);
+    inv.solve(yv);
+    for (int i = 0; i < n; ++i) y[i] = yv[i];
+    if (Ord<T>::v == 0) return;
+    Prop<T> p;
+    makeProp(p, dp, 0, tau);
+    for (int o = 1; o <= Ord<T>::v; ++o) {
+      T r[4];
+      applyProp(p, dp, y, 0.0, 0.0, r);
+      for (int i = 0; i < n; ++i) r[i] = orderPart(T(r[i] - y[i] + d[i]), o);
+      inv.solve(r);
+      for (int i = 0; i < n; ++i) y[i] += r[i];
+    }
   }
 
   // infinite infusion: y = -A^-1 b, every compartment in closed form
@@ -539,8 +991,8 @@ namespace lck {
     T zero[MS], z[MS];
     for (int i = 0; i < n; ++i) zero[i] = 0.0;
     propagate(dp, zero, rd, rc, dur, z);
-    propagate(dp, z, 0.0, 0.0, tau - dur, y);
-    ssSolve(dp, tau, y);
+    propagate(dp, z, 0.0, 0.0, tau - dur, zero);
+    ssBolus(dp, zero, tau, y);
   }
 
 }  // namespace lck

@@ -12,6 +12,9 @@
   a depot steady-state infusion next to a central rate.
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
+- `linCmtThird()` returns weighted sums of the concentration with their derivatives in the slots to the third order,
+  from the same tape and the same dosing records as `linCmtAdjObs()`.  Both give an observation right behind a dosing
+  record a row of its own.
 
 ## Performance
 

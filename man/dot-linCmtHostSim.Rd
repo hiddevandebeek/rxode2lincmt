@@ -73,7 +73,7 @@ passes (\code{NA} for the record's own); a 0 x 0 matrix for none}
 
 \item{ss}{per-record steady-state type (0 none, 1 infinite infusion, 2
 repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
-solved state, `ss = 2`) evaluated at that record}
+solved state, \code{ss = 2}) evaluated at that record}
 
 \item{ssTau, ssVar}{steady-state interval and infusion duration or bolus
 amount per record}

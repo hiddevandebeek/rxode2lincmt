@@ -16,6 +16,7 @@
 #include <deque>
 #include "linCmtAdj.h"
 #include "linCmtAdjObs.h"
+#include "linCmtThird.h"
 #include "linCmtTape.h"
 #include "linCmtExt.h"
 #include "linCmtAdjApi.h"
@@ -365,6 +366,71 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 6));
   SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
   SET_VECTOR_ELT(r, 3, vec(g2, n, nL)); SET_VECTOR_ELT(r, 4, vec(H2, nL, nL)); SET_VECTOR_ELT(r, 5, vec(p2, 1, nL));
+  UNPROTECT(3);
+  return r;
+}
+
+// ---- the weighted sums to the third order (linCmtThird.h) ------------------------------------------------------------
+namespace {
+  bool thirdArgsOk(const linCmtThirdArgs *a) {
+    double none = 0.0;
+    linCmtAdjArgs b = linCmtAdjArgs();
+    b.ncmt = a->ncmt; b.oral = a->oral; b.th = a->th; b.nLane = a->nLane; b.lane = a->lane; b.pbar = &none;
+    const bool sizes = a->trans == 1 && a->nLane > 0 && a->nObs > 0 && a->nW > 0;
+    return sizes && a->obsRow && a->w && a->out && modelOk(&b) && lanesOk(&b);
+  }
+  int thirdRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtThirdArgs *a) {
+    static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
+    static thread_local std::vector<double> M;
+    double lam[3], ka;
+    if (!lck::thirdRates(in, lam, ka)) return 6;
+    M.assign((size_t)a->nW * in.ncmt * 16, 0.0);
+    const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
+    lck::ThirdRun(in, lam, ka, kaSlot, rows).run(row, a->w, a->nW, M.data());
+    lck::ThirdMap(in, lam).apply(M.data(), a->nW, a->out);
+    return 0;
+  }
+}  // namespace
+
+extern "C" int linCmtThirdRows(const void *rows, int nt, linCmtThirdArgs *a) {
+  a->why = 1;
+  if (nt < 1 || !thirdArgsOk(a)) return 0;
+  const lck::TapeRow *tr = (const lck::TapeRow*)rows;
+  std::vector<lck::Rec> rec(nt);
+  std::vector<int> row(a->nObs);
+  const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec);
+  if (bad != 0) { a->why = bad; return 0; }
+  linCmtAdjObsArgs b = linCmtAdjObsArgs();
+  b.nObs = a->nObs; b.obsRow = a->obsRow;
+  if (!obsRows(&b, tr, nt, row)) return 0;
+  lck::AdjIn in;
+  in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = a->nLane; in.rec = &rec;
+  std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
+  std::copy(a->lane, a->lane + a->nLane, in.lane);
+  a->why = thirdRun(in, row, a);
+  return a->why == 0;
+}
+
+// one observation per record, weights w [obs][l]: the matrix [.][l] of the sums and their derivatives
+extern "C" SEXP _rxode2lincmt_lcThird(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, SEXP rec, SEXP w) {
+  SEXP one = PROTECT(Rf_ScalarInteger(1));
+  const int N = Rf_length(lane), n = Rf_nrows(rec), nA = INTEGER(ncmt)[0] + INTEGER(oral)[0];
+  SEXP sd = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n * nA * (1 + N)));
+  std::fill(REAL(sd), REAL(sd) + Rf_xlength(sd), 0.0);
+  hookCheck(ncmt, oral, th, lane, rec, one, sd);
+  if (N < 1 || Rf_nrows(w) != n) (Rf_error)("lcThird: weights of the wrong length");
+  SEXP r = PROTECT(Rf_allocMatrix(REALSXP, lck::Ser3Alg(N).len, Rf_ncols(w)));
+  int why = 0;
+  {
+    HookIn h;
+    hookIn(h, ncmt, oral, one, th, lane, rec, one, sd);
+    std::vector<int> row(n);
+    for (int k = 0; k < n; ++k) row[k] = k;
+    linCmtThirdArgs a = linCmtThirdArgs();
+    a.nObs = n; a.nW = Rf_ncols(w); a.w = REAL(w); a.out = REAL(r);
+    why = thirdRun(h.in, row, &a);
+  }
+  if (why != 0) (Rf_error)("lcThird: refused (%d)", why);
   UNPROTECT(3);
   return r;
 }

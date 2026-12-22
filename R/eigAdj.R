@@ -32,3 +32,17 @@
   )
   stats::setNames(.r, c("g", "H", "p", "g0", "H0", "p0"))
 }
+
+# Test hook of the weighted sums to the third order (src/linCmtThird.h), one observation of the concentration per record,
+# w: [rec][sum]; returns [value, first, second (i >= j), third (i >= j >= k)][sum]
+.lcThird <- function(ncmt, oral, th, lane, rec, w) {
+  .Call(
+    `_rxode2lincmt_lcThird`,
+    as.integer(ncmt),
+    as.integer(oral),
+    as.double(th),
+    as.integer(lane),
+    matrix(as.double(rec), ncol = 8),
+    matrix(as.double(w), nrow = NROW(rec))
+  )
+}

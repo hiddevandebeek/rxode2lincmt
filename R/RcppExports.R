@@ -29,7 +29,8 @@
 #'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-#'   repeated infusion, 3 repeated bolus) evaluated at that record
+#'   repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
+#'   solved state, `ss = 2`) evaluated at that record
 #' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 #'   amount per record
 #' @param ssCmt steady-state bolus compartment per record
@@ -229,6 +230,16 @@ linCmtModelHess <- function(dt, p1, v1, p2, p3, p4, p5, ka, alastNV, alastH, rat
 #' @export
 .linCmtCarryMaxPairs <- function() {
     .Call(`_rxode2lincmt_linCmtCarryMaxPairs`)
+}
+
+#' Whether linCmtB(which1 = -15) reads a steady state's part of the Jacobian
+#'
+#' nlmixr2est's first-order carry needs it at steady-state records.
+#' @return `TRUE`
+#' @keywords internal
+#' @export
+.linCmtCarrySsPart <- function() {
+    .Call(`_rxode2lincmt_linCmtCarrySsPart`)
 }
 
 #' Read (and optionally reset) the linCmt() carry-advance fast-path counters

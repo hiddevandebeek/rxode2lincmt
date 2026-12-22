@@ -252,3 +252,36 @@ test_that("the eta carry divides by the row's own volume when the volume changes
     }
   }
 })
+
+test_that("which1 = -15 reads the part of the Jacobian a steady state brought", {
+  for (.type in c(1:3, 12L, 13L)) {
+    for (.ncmt in 1:3) {
+      for (.oral0 in 0:1) {
+        .cs <- .ecSsRunning(.type, .ncmt, .oral0)
+        .m <- .ncmt + .oral0
+        .row <- .oral0 # central
+        .n <- 2L * .ncmt
+        .j <- cbind(.row, seq_len(.n) - 1L)
+        .q <- cbind(-15L, .row + .m * (seq_len(.n) - 1L))
+        .run <- function(ev, ss) {
+          .r <- .hsRun(ev, .cs$theta, .ncmt, .oral0, useB = TRUE, calls = rbind(.j, .q), ss = .ecSsFull(ss, ev))
+          .r$calls
+        }
+        .out <- .run(.cs$ev, .cs$ss)
+        .w <- which(.cs$ss$type > 0L)
+        expect_true(all(.out[-.w, .n + seq_len(.n)] == 0))
+        # what is there without the steady state
+        .prior <- 0
+        if (.type > 10L) {
+          .ev <- .cs$ev
+          .ev[.w, c("amt", "rate")] <- 0
+          .ev$cmt[.w] <- -1L
+          .ss0 <- .cs$ss
+          .ss0$type <- 0L
+          .prior <- .run(.ev, .ss0)[.w, seq_len(.n)]
+        }
+        expect_equal(.out[.w, .n + seq_len(.n)], .out[.w, seq_len(.n)] - .prior, tolerance = 1e-10)
+      }
+    }
+  }
+})

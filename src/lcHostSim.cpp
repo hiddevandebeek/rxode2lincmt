@@ -328,7 +328,12 @@ struct lcSim {
       ind.linSS = linCmtNormal;
       advanceTo(i, t[i], t[i] + ssTau[i], yp, val);
     }
-    for (size_t k = 0; k < prior.size(); k++) yp[k] += prior[k];
+    if (added) {
+      // the record's value is over the summed amounts
+      const double ssOnly = yp[oral0];
+      for (int k = 0; k < neq; k++) yp[k] += prior[k];
+      val[i] *= yp[oral0]/ssOnly;
+    }
     for (size_t k = 0; k < priorRate.size(); k++) infRate[k] += priorRate[k];
     if (!ssInf) applyDose(i, yp, false);
     ind.doSS = 0;

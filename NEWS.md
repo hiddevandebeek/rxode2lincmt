@@ -7,10 +7,10 @@
   respect to the PK slots that carry an eta (what a FOCEi gradient needs) from one forward and one backward pass.
   One to three compartments, with or without a depot, bolus and infusion doses, steady state.  The entries are
   registered with `R_RegisterCCallable()`; nothing in the forward solve changes.  Reset, replace, multiply and
-  compartment-off records, doses
-  into any compartment and several doses on one record are transposed.  Refused (`why = 4`):
-  a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
-  `q = 0`) are served in double-double arithmetic by the same sweep.
+  compartment-off records, doses into any compartment and several doses on one record are transposed.  A multiply
+  record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
+  such a subject is refused).  Refused (`why = 4`): a depot steady-state infusion next to a central rate.  Zero,
+  equal and nearly equal rates (for example `q = 0`) are served in double-double arithmetic by the same sweep.
 
 ## Performance
 

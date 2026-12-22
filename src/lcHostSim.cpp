@@ -125,6 +125,7 @@ struct lcSim {
   lcIndIntP_t savedRow;
   lcIndSolveThread_t savedThread;
   lcIndDblP_t savedIni;
+  lcDoseRec_t savedRec;
 
   // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
   double call(int i, int which1, int which2, double p2In = NA_REAL) {
@@ -227,6 +228,8 @@ struct lcSim {
     savedRow = _lcIndLinCmtCarryRow;
     savedThread = _lcIndSolveThread;
     savedIni = _lcIndLinCmtIni;
+    savedRec = _lcDoseRec;
+    _lcDoseRec = NULL;  // it reads rxode2's own structs
     bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
@@ -267,6 +270,7 @@ struct lcSim {
     _lcIndLinCmtCarryRow = savedRow;
     _lcIndSolveThread = savedThread;
     _lcIndLinCmtIni = savedIni;
+    _lcDoseRec = savedRec;
     lcSimRxCur = NULL;
   }
 

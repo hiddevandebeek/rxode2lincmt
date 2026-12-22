@@ -3,12 +3,12 @@
 ## New features
 
 - A costate-sweep (adjoint) kernel on the one-kernel `linCmt()` solve: `linCmtAdjTape()` records one row per solved
-  interval, `linCmtAdjSweep()` returns the derivatives of a weighted sum of the central amounts with respect to the
-  PK slots and to each dose record's bioavailability, lag time, rate and duration, in one backward pass.  Bolus and
-  infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
-  with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
-  lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
-  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  Refused (`why = 4`):
+  interval, `linCmtAdjObs()` returns the first and the contracted second derivatives of the central amounts with
+  respect to the PK slots that carry an eta (what a FOCEi gradient needs) from one forward and one backward pass.
+  One to three compartments, with or without a depot, bolus and infusion doses, steady state.  The entries are
+  registered with `R_RegisterCCallable()`; nothing in the forward solve changes.  Reset, replace, multiply and
+  compartment-off records, doses
+  into any compartment and several doses on one record are transposed.  Refused (`why = 4`):
   a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
   `q = 0`) are served in double-double arithmetic by the same sweep.
 

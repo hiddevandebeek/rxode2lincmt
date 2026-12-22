@@ -546,6 +546,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.ini0.assign(inits.begin(), inits.end());
   sim.opIni0.assign(opInits.begin(), opInits.end());
   sim.hostIni = hostIni;
+  sim.lhsInSolve = true;
   sim.fillRecords();
   sim.setupStructs(sensType, ndiff, sensPhi, lagMask, originMask);
   NumericVector val(n, NA_REAL), lhs(n, NA_REAL);

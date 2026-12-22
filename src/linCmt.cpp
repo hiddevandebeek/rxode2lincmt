@@ -3699,6 +3699,9 @@ static int linCmtTapeValue = 0;
 extern "C" void linCmtAdjValueOnly(int on) {
   linCmtTapeValue = on;
 }
+static inline bool linCmtValueOnly(const linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind) {
+  return wsp.tapeOn && linCmtTapeValue && RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
+}
 
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
@@ -3724,9 +3727,10 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (wsp.tapeOn) linCmtTapePush(wsp, ind, op, idx, _t, a, r, ncmt + oral0, oral0);
   const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
   lcb.lc.setDt(dt);
-  const bool probe = linCmtBssProbe(wsp, ind, idx);
-  if (!probe) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
-  if (!probe && IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
+  const bool valueOnly = linCmtValueOnly(wsp, rx, ind);  // no derivative is read: no carry records
+  const bool probe = !valueOnly && linCmtBssProbe(wsp, ind, idx);
+  if (!probe && !valueOnly) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
+  if (!probe && !valueOnly && IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
     // matches its interval's parameters against them)
     if ((int)wsp.solveThHave.size() <= idx) {
@@ -3741,7 +3745,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = !probe && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
-  if (adRow && wsp.tapeOn && linCmtTapeValue) {  // nothing reads the row's derivatives: the sweep gives them
+  if (valueOnly) {  // nothing reads the row's derivatives: the sweep gives them
     lcb.lc.valuePass(thetaSens, lcb.fx);
     return;
   }
@@ -3922,7 +3926,7 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 
   linCmtBsolveRow(lcb, wsp, rx, ind, op, id, idx, _t, a, r, ncmt, oral0, trans, theta, thetaSens);
   if (wsp.tapeOn) linCmtTapeAfter(wsp, ind, idx, ncmt + oral0);
-  linCmtBssKeepJ(lcb, wsp, ind, idx);
+  if (!linCmtValueOnly(wsp, rx, ind)) linCmtBssKeepJ(lcb, wsp, ind, idx);
   if (OPT(op, linCmtOriginMask) != 0 && IND(ind, _rxFlag) != 11) {
     linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans);
   }

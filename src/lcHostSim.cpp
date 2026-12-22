@@ -314,6 +314,21 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // rxode2's ssSavedToAdd(): the rates at an added steady state's record,
+  // evaluated with rxSsAdvance 1 and 0 once it is solved; nothing is kept
+  void probeRates(int i, const double *yp) {
+    NumericVector v(n);
+    const int linSS = ind.linSS;
+    ind.linSS = linCmtNormal;
+    for (int adv = 1; adv >= 0; adv--) {
+      std::vector<double> y(yp, yp + neq);
+      ind.doSS = adv;
+      advanceTo(i, t[i] + ssTau[i], t[i], y.data(), v);
+    }
+    ind.doSS = 1;
+    ind.linSS = linSS;
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -338,6 +353,7 @@ struct lcSim {
       advanceTo(i, t[i], t[i] + ssTau[i], yp, val);
     }
     if (added) {
+      probeRates(i, yp);
       // the record's value is over the summed amounts
       const double ssOnly = yp[oral0];
       for (int k = 0; k < neq; k++) yp[k] += prior[k];
@@ -528,8 +544,10 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
 struct lcSimEtaPass {
   NumericVector in[4];
   int base[4];
+  int advances;
 
   lcSimEtaPass(List ps, int n) {
+    advances = ps.containsElementNamed("advances") ? as<int>(ps["advances"]) : 1;
     const int E = LCSIM_ETA_MAX;
     const char *nm[4] = {"G", "GG", "F", "FF"};
     const int b[4] = {7*E, 7*E*E, 4*E, 4*E*E};
@@ -582,9 +600,13 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
                         NumericMatrix &C1, NumericMatrix &C2) {
   const int E = LCSIM_ETA_MAX;
   sim.call(i, -1, -1);
-  lcSimEtaSet(sim, i, -30, -31, 7, ps.row(0, i), ps.row(1, i));
-  lcSimEtaSet(sim, i, -37, -38, 4, ps.row(2, i), ps.row(3, i));
-  sim.call(i, -32, 0);
+  // rxode2 evaluates an added steady state's record more than once
+  const int adv = sim.ss[i] > 10 ? ps.advances : 1;
+  for (int k = 0; k < adv; k++) {
+    lcSimEtaSet(sim, i, -30, -31, 7, ps.row(0, i), ps.row(1, i));
+    lcSimEtaSet(sim, i, -37, -38, 4, ps.row(2, i), ps.row(3, i));
+    sim.call(i, -32, 0);
+  }
   for (int a = 0; a < E; a++) {
     C1(i, a) = sim.call(i, -33, a);
     for (int b = 0; b < E; b++) C2(i, a*E + b) = sim.call(i, -34, a*E + b);
@@ -606,6 +628,8 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 //'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 //'   Each may instead hold one such block per record, record-major.
+//'   `advances` (default 1) is how often an added steady state's record is
+//'   evaluated.
 //' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
 //'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
 //'   none), into the record's dose compartment

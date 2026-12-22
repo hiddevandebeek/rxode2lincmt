@@ -128,6 +128,9 @@ test_that("an added steady state keeps the carry of what was there", {
         .cs <- .ecSsRunning(.type, .ncmt, .oral0)
         .lay <- .ecSsLayout(.ncmt, .oral0)
         .ecExpectFd(.cs, .ncmt, .oral0, .lay, 3L)
+        # the solve evaluates the record after its interval and after its steady state
+        .ecExpectFd(.cs, .ncmt, .oral0, c(.lay, list(advances = 2L)), 3L)
+        .ecExpectFd(.cs, .ncmt, .oral0, c(.lay, list(advances = 3L)), 3L, locf = TRUE)
       }
     }
   }
@@ -264,10 +267,10 @@ test_that("which1 = -15 reads the part of the Jacobian a steady state brought", 
       for (.oral0 in 0:1) {
         .cs <- .ecSsRunning(.type, .ncmt, .oral0)
         .m <- .ncmt + .oral0
-        .row <- .oral0 # central
-        .n <- 2L * .ncmt
-        .j <- cbind(.row, seq_len(.n) - 1L)
-        .q <- cbind(-15L, .row + .m * (seq_len(.n) - 1L))
+        .g <- expand.grid(row = .oral0 + seq_len(.ncmt) - 1L, col = seq_len(2L * .ncmt) - 1L)
+        .n <- nrow(.g)
+        .j <- cbind(.g$row, .g$col)
+        .q <- cbind(-15L, .g$row + .m * .g$col)
         .run <- function(ev, ss) {
           .r <- .hsRun(ev, .cs$theta, .ncmt, .oral0, useB = TRUE, calls = rbind(.j, .q), ss = .ecSsFull(ss, ev))
           .r$calls

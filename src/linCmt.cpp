@@ -3130,6 +3130,9 @@ static int linCmtTapeValue = 0;
 extern "C" void linCmtAdjValueOnly(int on) {
   linCmtTapeValue = on;
 }
+static inline bool linCmtValueOnly(const linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind) {
+  return wsp.tapeOn && linCmtTapeValue && RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
+}
 
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
@@ -3152,7 +3155,8 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcBump(linCmtValCompN);
   if (wsp.tapeOn) linCmtTapePush(wsp, ind, op, idx, _t, a, r, ncmt + oral0, oral0);
   lcb.lc.setDt(IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior)));
-  if (IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
+  const bool valueOnly = linCmtValueOnly(wsp, rx, ind);
+  if (!valueOnly && IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
     // matches its interval's parameters against them)
     if ((int)wsp.solveThHave.size() <= idx) {
@@ -3167,7 +3171,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
-  if (adRow && wsp.tapeOn && linCmtTapeValue) {  // nothing reads the row's derivatives: the sweep gives them
+  if (valueOnly) {  // nothing reads the row's derivatives: the sweep gives them
     lcb.lc.valuePass(thetaSens, lcb.fx);
     return;
   }

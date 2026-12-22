@@ -3980,51 +3980,68 @@ static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, in
 }
 // The subject's tape with a row for every observation that reads the central amount right behind a dosing record.  Such
 // a record is not solved (no time passes), so the solve left no row; here it gets one of length 0 with the solve's
-// amounts at the record, and the events before it are read like those of any other row.  NULL with why set: refused.
-static const lck::TapeRow *linCmtTapeObs(rx_solving_options_ind *ind, int m, int central, const int *obsRow, int nObs,
-                                         int *nt, int *why) {
-  linCmtBind &wsp = linCmtBindGet(ind);
-  rx_solving_options *op = RXS(getRxSolve_(), op);
-  const int off = OPT(op, linOffset);
-  if (obsRow == NULL) nObs = 0;            // refused by the caller's check
-  if (wsp.tapeSs.on && !wsp.tapeIter) {  // a last steady-state dose no solve started from: an observation may
-    const int *o = std::upper_bound(obsRow, obsRow + nObs, wsp.tapeSs.idx);
-    if (o != obsRow + nObs) linCmtTapeSsClose(wsp, ind, *o, getAdvan(*o), m, off);
-  }
-  *why = 4;
-  if (wsp.tapeBad || wsp.tapeIter) return NULL;
-  static thread_local std::vector<lck::TapeRow> full;
-  const std::vector<lck::TapeRow> &tape = wsp.tape;
-  bool grown = false;
-  size_t k = 0;  // the next row of the solve
-  auto next = [&]() {
-    if (grown) {
-      const bool behind = tape[k].rec.ss == 0 && (k == 0 || full.back().idx != tape[k - 1].idx);
+// amounts at the record, and the events before it are read like those of any other row.
+struct LinCmtObsTape {
+  rx_solving_options_ind *ind;
+  rx_solving_options *op;
+  const std::vector<lck::TapeRow> &tape;
+  std::vector<lck::TapeRow> &full;  // read once a row was added (grown)
+  int m, central, off;
+  bool grown;
+  size_t k;                         // the next row of the solve
+
+  const lck::TapeRow *last() const { return grown ? &full.back() : (k > 0 ? &tape[k - 1] : NULL); }
+  // the rows of the solve up to record idx; the first behind an added row drops what follows that one
+  void upTo(int idx) {
+    for (; k < tape.size() && tape[k].idx <= idx; ++k) {
+      if (!grown) continue;
+      const int from = full.back().idx;
+      const bool behind = tape[k].rec.ss == 0 && (k == 0 || from != tape[k - 1].idx);
       full.push_back(tape[k]);
-      if (behind) linCmtTapeDrop(ind, full[full.size() - 2].idx, tape[k].idx, m, off, full.back().rec);
+      if (behind) linCmtTapeDrop(ind, from, tape[k].idx, m, off, full.back().rec);
     }
-    ++k;
-  };
-  for (int o = 0; o < nObs; ++o) {
-    while (k < tape.size() && tape[k].idx <= obsRow[o]) next();
-    const lck::TapeRow *last = grown ? &full.back() : (k > 0 ? &tape[k - 1] : NULL);
-    if (last != NULL && last->idx == obsRow[o]) continue;
+  }
+  void obs(int idx) {
+    upTo(idx);
+    const lck::TapeRow *p = last();
+    if (p != NULL && p->idx == idx) return;
     lck::TapeRow w = lck::TapeRow();
-    w.idx = obsRow[o];
-    if (last != NULL) linCmtTapeDrop(ind, last->idx, w.idx, m, off, w.rec);
-    const double *a = getAdvan(w.idx);
-    if (w.rec.drop[central] == 0.0 && a[central] == (last != NULL ? last->after[central] : 0.0)) continue;
+    w.idx = idx;
+    if (p != NULL) linCmtTapeDrop(ind, p->idx, idx, m, off, w.rec);
+    const double *a = getAdvan(idx);
+    const double was = p != NULL ? p->after[central] : 0.0;
+    if (w.rec.drop[central] == 0.0 && a[central] == was) return;  // no event moved the central amount
     std::copy(a, a + m, w.before);
     std::copy(a, a + m, w.after);
     if (!grown) full.assign(tape.begin(), tape.begin() + k);
     grown = true;
     full.push_back(w);
   }
-  while (grown && k < tape.size()) next();
-  *nt = (int)(grown ? full.size() : tape.size());
+};
+// a last steady-state dose no solve started from: an observation behind it reads its row
+static void linCmtTapeLastSs(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int m,
+                             const int *obsRow, int nObs) {
+  if (!wsp.tapeSs.on || wsp.tapeIter) return;
+  const int *o = std::upper_bound(obsRow, obsRow + nObs, wsp.tapeSs.idx);
+  if (o != obsRow + nObs) linCmtTapeSsClose(wsp, ind, *o, getAdvan(*o), m, OPT(op, linOffset));
+}
+// its rows; NULL with why set: refused
+static const lck::TapeRow *linCmtTapeObs(rx_solving_options_ind *ind, int m, int central, const int *obsRow, int nObs,
+                                         int *nt, int *why) {
+  static thread_local std::vector<lck::TapeRow> full;
+  linCmtBind &wsp = linCmtBindGet(ind);
+  rx_solving_options *op = RXS(getRxSolve_(), op);
+  if (obsRow == NULL) nObs = 0;  // refused by the caller's check
+  linCmtTapeLastSs(wsp, ind, op, m, obsRow, nObs);
+  *why = 4;
+  if (wsp.tapeBad || wsp.tapeIter) return NULL;
+  LinCmtObsTape t{ind, op, wsp.tape, full, m, central, OPT(op, linOffset), false, 0};
+  for (int o = 0; o < nObs; ++o) t.obs(obsRow[o]);
+  if (t.grown) t.upTo(INT_MAX);
+  const std::vector<lck::TapeRow> &rows = t.grown ? full : wsp.tape;
+  *nt = (int)rows.size();
   *why = 3;
-  if (*nt == 0) return NULL;
-  return grown ? full.data() : tape.data();
+  return *nt > 0 ? rows.data() : NULL;
 }
 extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a);
 extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {

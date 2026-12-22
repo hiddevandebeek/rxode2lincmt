@@ -3907,3 +3907,4 @@ extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   const void *rows = linCmtAdjUsable(ind, &n, &a->why);
   return rows == NULL ? 0 : linCmtAdjObsRows(rows, n, a);
 }
+extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }

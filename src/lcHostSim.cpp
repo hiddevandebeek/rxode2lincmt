@@ -322,6 +322,32 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // rxode2 iterates a steady state with an interval a few times before it
+  // uses the closed form, which starts over
+  void iterateSs(int i, const double *yp) {
+    NumericVector v(n);
+    const int linSS = ind.linSS;
+    ind.linSS = linCmtNormal;
+    std::vector<double> y(yp, yp + neq);
+    for (int k = 0; k < 2; k++) advanceTo(i, t[i], t[i] + ssTau[i], y.data(), v);
+    ind.linSS = linSS;
+  }
+
+  // rxode2's ssSavedToAdd(): the rates at an added steady state's record,
+  // evaluated with rxSsAdvance 1 and 0 once it is solved; nothing is kept
+  void probeRates(int i, const double *yp) {
+    NumericVector v(n);
+    const int linSS = ind.linSS;
+    ind.linSS = linCmtNormal;
+    for (int adv = 1; adv >= 0; adv--) {
+      std::vector<double> y(yp, yp + neq);
+      ind.doSS = adv;
+      advanceTo(i, t[i] + ssTau[i], t[i], y.data(), v);
+    }
+    ind.doSS = 1;
+    ind.linSS = linSS;
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -337,6 +363,7 @@ struct lcSim {
       std::fill(infRate.begin(), infRate.end(), 0.0);
     }
     bool ssInf = setupSs(i, yp);
+    if (ss[i] % 10 > linCmtSsInf8) iterateSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
     if (ss[i] % 10 == linCmtSsBolus) {
       // rxode2's handleSSbolus(): the closed form is the state just after
@@ -346,6 +373,7 @@ struct lcSim {
       advanceTo(i, t[i], t[i] + ssTau[i], yp, val);
     }
     if (added) {
+      probeRates(i, yp);
       // the record's value is over the summed amounts
       const double ssOnly = yp[oral0];
       for (int k = 0; k < neq; k++) yp[k] += prior[k];
@@ -761,6 +789,8 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 //'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 //'   Each may instead hold one such block per record, record-major.
+//'   `advances` (default 1) is how often an added steady state's record is
+//'   evaluated.
 //' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
 //'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
 //'   none), into the record's dose compartment

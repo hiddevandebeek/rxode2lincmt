@@ -100,6 +100,10 @@
   brought.  With a covariate that changes between records the carried
   sensitivities kept a part of what was there before the steady state.
 
+- The second-order reads (`which1 = -20`, `-21`) serve a subject with an
+  `ss = 2` dose.  They were `NA`, so FOCEi with `fast = TRUE` took that
+  subject's outer gradient from finite differences.
+
 - `getWh()` reads an `ss = 3` record as `ss = 1`, as rxode2 does; it was not
   recognised as a steady state.
 

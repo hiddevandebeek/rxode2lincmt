@@ -87,6 +87,10 @@
   `ss = 2` dose.  They were `NA`, so FOCEi with `fast = TRUE` took that
   subject's outer gradient from finite differences.
 
+- The second-order reads are kept for the records before a steady-state
+  infusion with an interval.  rxode2 iterates it between the infusion's start
+  and stop records, which was taken for a new solve and set them to 0.
+
 - `getWh()` reads an `ss = 3` record as `ss = 1`, as rxode2 does; it was not
   recognised as a steady state.
 

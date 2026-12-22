@@ -3,6 +3,7 @@
 // The eigenbasis of the linCmt() kernel: central block K = V diag(mu) L, L = V^-1, with the eigenvectors in closed form
 // from the rates.  The depot is no mode of it (it feeds the modes at the rate ka), so ka may meet a rate.
 #include "linCmtRec.h"
+#include <limits>
 
 namespace lck {
   template <class T> struct EigSys {
@@ -35,8 +36,11 @@ namespace lck {
     T a1 = m.k21 * (m.k10 + m.k13) + m.k31 * (m.k10 + m.k12) + m.k21 * m.k31;
     T a0 = m.k10 * m.k21 * m.k31;
     double r[3];
-    cubicRoots(cubicOf(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31)),
-               val(m.k21), val(m.k31), r);
+    const Cubic cb = cubicOf(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31));
+    if (std::fmin(std::fmin(val(m.k10), val(m.k12)), std::fmin(val(m.k13), std::fmin(val(m.k21), val(m.k31)))) >= 0.0)
+      cubicRoots(cb, val(m.k21), val(m.k31), r);
+    else if (!signedRates3(cb, r))  // complex rates have no real eigenbasis: not served
+      r[0] = r[1] = r[2] = std::numeric_limits<double>::quiet_NaN();
     for (int i = 0; i < 3; ++i) {
       T l = r[i];
       // Newton steps on T whose value part is dropped.  After the first the root is right

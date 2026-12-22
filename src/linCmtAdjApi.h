@@ -13,9 +13,8 @@
  *     row's interval (per unit amount), lag,
  *     infusion start, infusion stop, central rate rc, depot rate rd (both 0 on a row with no rate on),
  *     steady-state stop time.
- * The slots are one set for the whole subject (no time-varying PK parameters).  Refused (why 4): a reset, replace
- * or multiply record after the first row, a dose into a peripheral compartment, and a depot steady-state infusion
- * next to a central rate. */
+ * The slots are one set for the whole subject (no time-varying PK parameters).  Refused (why 4): a depot
+ * steady-state infusion next to a central rate. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -54,6 +53,11 @@ typedef struct {
   double *p;               /* out, nLane */
   int why;                 /* as in linCmtAdjArgs */
 } linCmtAdjObsArgs;
+/* What a caller of "linCmtAdjObs" compares, before its first call, with the value of the entry "linCmtAdjObsLayout"
+ * (int (void)): the struct is declared on both sides.  Raise the version when a field changes its meaning or place.
+ * The tape rows have no public layout: a caller reads their number only. */
+#define LINCMT_ADJ_OBS_VERSION 1
+#define LINCMT_ADJ_OBS_LAYOUT (LINCMT_ADJ_OBS_VERSION * 1000 + (int)sizeof(linCmtAdjObsArgs))
 #ifdef __cplusplus
 }
 #endif

@@ -11,8 +11,9 @@ namespace lck {
 
   template <class T> void recStart(const Disp<T>& dp, const Rec& r, T *y) {
     const int n = dp.mc.oral + dp.mc.ncmt;
+    for (int i = 0; i < n; ++i) if (r.drop[i] != 0.0) y[i] = y[i] * (1.0 - r.drop[i]);
     T d[MS];
-    for (int i = 0; i < n; ++i) d[i] = i == r.cmt ? r.amt : 0.0;
+    for (int i = 0; i < n; ++i) d[i] = (i == r.cmt ? r.amt : 0.0) + r.more[i < TAPE_N ? i : 0];
     T z[MS];
     T *x = r.carry ? z : y;  // a carried steady state is added to the amounts the record starts from
     if (r.ss == 1) ssBolus(dp, d, r.tau, x);

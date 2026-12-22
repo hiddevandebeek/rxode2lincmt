@@ -8,6 +8,8 @@
 #' * `"sameTimeObs"`: an observation at the time of a dose record (or at an infusion stop), with no tape row of its
 #'   own, is seeded on the last row at or before it.
 #' * `"adjSteadyState"`: the adjoint tape has rows for closed-form steady-state doses (`ss = 1`, `ss = 2`).
+#' * `"adjEvents"`: the adjoint tape and sweep take reset, replace and multiply records and doses into any
+#'   compartment.
 #'
 #' @return character vector of capability names
 #' @examples
@@ -15,5 +17,5 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  c("etaOrder1", "sameTimeObs", "adjSteadyState")
+  c("etaOrder1", "sameTimeObs", "adjSteadyState", "adjEvents")
 }

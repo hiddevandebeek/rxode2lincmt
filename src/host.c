@@ -74,6 +74,7 @@ lcOpInt_t _lcOpNumLinCarry = NULL;
 lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
 lcIndDblP_t _lcIndLinCmtF = NULL;
+lcIndIi_t _lcIndIi = NULL;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
@@ -101,6 +102,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcIndLinCmtCarryRow = all ? row : NULL;
   _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
   _lcIndLinCmtF = (lcIndDblP_t) lcRxode2PtrNamed(p, "rxode2IndLinCmtF");
+  _lcIndIi = (lcIndIi_t) lcRxode2PtrNamed(p, "rxode2IndIi");
   return R_NilValue;
 }
 
@@ -122,7 +124,7 @@ SEXP _rxode2lincmt_hasLinCmtIni(void) {
 
 // Whether rxode2 sends the f() of the doses (.linCmtDoseSens())
 SEXP _rxode2lincmt_hasLinCmtF(void) {
-  return Rf_ScalarLogical(_lcIndLinCmtF != NULL);
+  return Rf_ScalarLogical(_lcIndLinCmtF != NULL && _lcIndIi != NULL);
 }
 
 // Test hook: the offsets currently held and which host functions are bound

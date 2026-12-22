@@ -75,6 +75,9 @@ typedef double *(*lcIndDblP_t)(rx_solving_options_ind *);
 extern lcIndDblP_t _lcIndLinCmtIni;
 /* ind->linCmtF: the f() of the last dose into each linCmt() compartment */
 extern lcIndDblP_t _lcIndLinCmtF;
+/* the dose interval of a raw record */
+typedef double (*lcIndIi_t)(rx_solving_options_ind *, int);
+extern lcIndIi_t _lcIndIi;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */

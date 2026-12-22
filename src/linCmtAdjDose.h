@@ -180,6 +180,16 @@ namespace lck {
       val[r.cmt][DOSE_F] = f;
       if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = f * r.amt / r.rate;
     }
+    double now() const { return clock; }
+    // an infusion that started `age` ago, in a state that holds it already (a steady state); one record, as event()
+    void running(const DoseRec& r, double age) {
+      Inf f = start(r);
+      f.t0 = clock - age;
+      addRate(f, 1.0);
+      inf.push_back(f);
+      fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
+    }
+    void stopAll() { off(-1); }
     void event(const DoseRec& r) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
       DoseEv e;

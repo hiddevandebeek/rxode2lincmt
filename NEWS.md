@@ -77,6 +77,12 @@
   row's volume.  With a volume that changes between records it used the
   previous record's on the row of the change.
 
+- The first-order carry's advance (`which1 = -5`) restarts at a steady-state
+  record that replaces the state (`ss = 1`, 3 and a constant infusion), and
+  `which1 = -15` reads the part of the amounts' Jacobian a steady state
+  brought.  With a covariate that changes between records the carried
+  sensitivities kept a part of what was there before the steady state.
+
 - `getWh()` reads an `ss = 3` record as `ss = 1`, as rxode2 does; it was not
   recognised as a steady state.
 

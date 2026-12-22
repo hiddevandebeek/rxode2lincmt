@@ -2463,13 +2463,15 @@ static inline void linCmtBcarryEvent(rx_solving_options_ind *ind,
 }
 
 // Record idx's steady state: 0 none, 1 one that replaces the state (ss = 1, 3
-// and a constant infusion), 2 one added to it (ss = 2).
+// and a constant infusion), 2 one added to it (ss = 2).  The record that stops
+// a steady state's infusion has its flag too, with a negative rate: 0.
 static inline int linCmtSsKind(rx_solving_options_ind *ind, int idx) {
   if (idx < 0) return 0;
   const int evid = getEvid(ind, IND(ind, ix)[idx]);
   if (evid < 100) return 0;
   int wh, cmt, wh100, whI, wh0;
   getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
+  if (whI != 0 && getDose(ind, IND(ind, ix)[idx]) <= 0) return 0;
   if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) return 2;
   return wh0 == EVID0_SS || wh0 == EVID0_SS0 || wh0 == EVID0_SSINF;
 }

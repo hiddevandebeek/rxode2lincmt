@@ -32,8 +32,9 @@ the central compartment from time 0.
 ## coinciding_rates_ref.txt
 
 Reference values where the rates of the compartment system coincide, nearly
-coincide (relative distance 1e-1 to 1e-16), are 0, complex (negative micro
-constants) or lie far apart: the central concentration with its gradient and
+coincide (relative distance 1e-1 to 1e-16), are 0, belong to negative micro
+constants (real or complex) or lie far apart, and for one model in four time
+units: the central concentration with its gradient and
 Hessian at 90 digits, from the Taylor series of the matrix exponential on
 numbers that carry both derivatives.  Made by `coinciding_rates_ref.py`
 (standard library only).  One case per line:

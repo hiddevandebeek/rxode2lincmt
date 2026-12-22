@@ -51,8 +51,8 @@
     function(k) {
       k < nr &&
         (rec[k + 1, 7] != 0 ||
-           rec[k + 1, 4] != 0 ||
-           ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
+          rec[k + 1, 4] != 0 ||
+          ((rec[k + 1, 2] + rec[k + 1, 3] != 0) != (rec[k, 2] + rec[k, 3] != 0)))
     },
     logical(1)
   )
@@ -63,7 +63,9 @@
         next
       }
       a[seq_len(1 + nQ), seq_len(nA), k, s] <- outer(
-        seq_len(1 + nQ), seq_len(nA), function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s)
+        seq_len(1 + nQ),
+        seq_len(nA),
+        function(i, j) sin(0.7 * i + 1.3 * j + 0.31 * k + 2 * s)
       )
     }
   }
@@ -176,6 +178,35 @@ test_that("record bars: dose, rates, lag (also with ss), infusion start and stop
   }
 })
 
+# a carried steady state (rxode2 ss = 2, column 9) is added to the amounts the record starts from: the slot bars equal
+# the forward lanes, and its lag shifts only the added steady state
+test_that("a carried steady state: slot bars and lag bar", {
+  for (nm in c("P1", "P2", "P3", "IV2")) {
+    m <- .eaTheta[[nm]]
+    nA <- m$ncmt + m$oral
+    for (sc in c("ss1", "ss2")) {
+      rec <- cbind(.eaRec(sc, m$oral), 0)
+      rec[9, 9] <- 1
+      seed <- .eaSeed(rec, nA, length(m$lane))
+      o <- .eaRun(m, rec, seed)
+      info <- paste(nm, sc)
+      expect_equal(o$pbar, o$ref, tolerance = 1e-9, info = info)
+      rec0 <- rec
+      rec0[9, 9] <- 0
+      expect_false(isTRUE(all.equal(o$S, .eaObj(m, rec0, seed))), info = info)
+      nr <- nrow(rec)
+      b <- o$rbar[(seq_len(2) - 1) * nr + 9, , drop = FALSE]
+      h <- 1e-4
+      recU <- recD <- rec
+      recU[8, 1] <- recU[8, 1] + h
+      recU[9, 1] <- recU[9, 1] - h
+      recD[8, 1] <- recD[8, 1] - h
+      recD[9, 1] <- recD[9, 1] + h
+      expect_equal(b[, 2], (.eaObj(m, recU, seed) - .eaObj(m, recD, seed)) / (2 * h), tolerance = 1e-7, info = info)
+    }
+  }
+})
+
 test_that("the hook refuses inputs that do not fit the model", {
   m <- .eaTheta$P1
   rec <- .eaRec("bolus", m$oral)
@@ -187,4 +218,37 @@ test_that("the hook refuses inputs that do not fit the model", {
   expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, c(0L, 3L), rec, 2L, seed), "lane out of range")
   expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, -1L, seed), "bad model")
   expect_error(.lcAdjEig(m$ncmt, m$oral, 1L, m$th, m$lane, rec, 3L, seed), "seed of the wrong length")
+})
+
+test_that("the FOCEi contractions of the central amount equal the second-order forward lanes", {
+  for (nm in names(.eaTheta)) {
+    m <- .eaTheta[[nm]]
+    for (sc in .eaScn) {
+      rec <- .eaRec(sc, m$oral)
+      n <- nrow(rec)
+      for (lane in unique(list(m$lane[1], m$lane, seq_along(m$th) - 1L))) {
+        o <- .lcAdjObs(m$ncmt, m$oral, 1L, m$th, lane, rec, sin(seq_len(n)), cos(seq_len(n * length(lane))))
+        info <- paste(nm, sc, length(lane))
+        expect_equal(o$g, o$g0, tolerance = 1e-10, info = info)
+        expect_equal(o$H, o$H0, tolerance = 1e-9, info = info)
+        expect_equal(o$p, o$p0, tolerance = 1e-9, info = info)
+      }
+    }
+  }
+})
+
+test_that("the FOCEi contractions follow a carried steady state", {
+  for (nm in c("P1", "P2", "P3", "IV2")) {
+    m <- .eaTheta[[nm]]
+    for (sc in c("ss1", "ss2")) {
+      rec <- cbind(.eaRec(sc, m$oral), 0)
+      rec[9, 9] <- 1
+      n <- nrow(rec)
+      o <- .lcAdjObs(m$ncmt, m$oral, 1L, m$th, m$lane, rec, sin(seq_len(n)), cos(seq_len(n * length(m$lane))))
+      info <- paste(nm, sc)
+      expect_equal(o$g, o$g0, tolerance = 1e-10, info = info)
+      expect_equal(o$H, o$H0, tolerance = 1e-9, info = info)
+      expect_equal(o$p, o$p0, tolerance = 1e-9, info = info)
+    }
+  }
 })

@@ -75,10 +75,18 @@ test_that("value, first and second derivatives equal the second-order forward la
         # C = A / v
         g <- r[1 + seq_len(n), l]
         info <- paste(nm, sc, l)
-        expect_equal(g * v + r[1, l] * e, drop(w[, l] %*% matrix(o$g0, nr, n, byrow = is.null(dim(o$g0)))),
-          tolerance = 1e-9, info = info
+        expect_equal(
+          g * v + r[1, l] * e,
+          drop(w[, l] %*% matrix(o$g0, nr, n, byrow = is.null(dim(o$g0)))),
+          tolerance = 1e-9,
+          info = info
         )
-        expect_equal(.ltSym2(r[, l], n) * v + outer(g, e) + outer(e, g), matrix(o$H0, n, n), tolerance = 1e-8, info = info)
+        expect_equal(
+          .ltSym2(r[, l], n) * v + outer(g, e) + outer(e, g),
+          matrix(o$H0, n, n),
+          tolerance = 1e-8,
+          info = info
+        )
       }
     }
   }

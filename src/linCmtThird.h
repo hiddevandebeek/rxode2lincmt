@@ -6,8 +6,13 @@
 // alpha_i the share of mode i of a central dose.  z_i depends on the slots through lambda_i and ka only, so a row
 // carries the Taylor coefficients of z_i in (lambda_i, ka), at most 10 numbers per mode, and an observation adds them
 // to the sums of its weights.  The slots enter once per subject: v, alpha_i and lambda_i to the third order.
+// The dosing records are the events and steps of the adjoint (DoseSeq, linCmtAdjDose.h).  An event that changes the
+// disposition amounts in another ratio than a central dose does (a dose into a peripheral compartment; a replace,
+// multiply or compartment off of one of several) mixes the modes: z_i then depends on every slot, and ThirdMix runs
+// the subject with the amounts themselves as series in the slots.
 #include "linCmtAdj.h"
 #include "linCmtAdjApi.h"
+#include "linCmtAdjDose.h"
 #include <algorithm>
 #include <cmath>
 
@@ -60,7 +65,37 @@ namespace lck {
     double w[3][4][4], z1[3][4][4];        // depot amount -> mode i; the rates -> mode i
   };
 
+  // do the events of q mix the modes?
+  inline bool thirdMixes(const DoseSeq& q, const AdjIn& in) {
+    const int c = in.oral, end = in.oral + in.ncmt;
+    for (const DoseEv& e : q.ev) {
+      if (e.d != 0.0 && e.cmt > c) return true;
+      for (int j = c + 1; j < end; ++j) if (e.drop[j] != e.drop[c]) return true;
+    }
+    for (const DoseSeg& a : q.seg) if (a.ss >= 0 && (*in.rec)[a.ss].ss == 1 && (*in.rec)[a.ss].cmt > c) return true;
+    return false;
+  }
+
+  // the events, steady states and steps of q in order; obs(o) after the step of every observation o
+  template <class Run, class Obs> void thirdWalk(Run& r, const DoseSeq& q, const std::vector<Rec>& rec,
+                                                 const std::vector<int>& at, Obs obs) {
+    const size_t nObs = at.size();
+    size_t o = 0;
+    while (o < nObs && at[o] < 0) ++o;     // nothing dosed yet
+    for (size_t k = 0; k < q.seg.size() && o < nObs; ++k) {
+      const DoseSeg& a = q.seg[k];
+      for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e]);
+      if (a.ss >= 0) r.steadyAt(rec[a.ss]);
+      const double *b = q.rate(a.b);
+      if (a.dt != 0.0) r.step(a.dt, b[0], b[1]);
+      for (; o < nObs && at[o] == (int)k; ++o) obs(o);
+    }
+  }
+
   class ThirdRun {
+    friend class ThirdMix;
+    template <class Run, class Obs> friend void thirdWalk(Run&, const DoseSeq&, const std::vector<Rec>&,
+                                                          const std::vector<int>&, Obs);
     const AdjIn& in;
     const int n, nb;                       // modes; orders of ka in use (1 without a ka slot)
     double lam[3], ka;
@@ -158,9 +193,18 @@ namespace lck {
       shift(r.ed, d, 1, nb);
       for (int b = 0; b < nb; ++b) d[b] += r.dd[b];
     }
-    void dose(const Rec& k) {
-      if (in.oral && k.cmt == 0) d[0] += k.amt;
-      else for (int i = 0; i < n; ++i) z[i][0][0] += k.amt;
+    void step(double dt, double rd, double rc) { advance(row(dt, rd, rc)); }
+    void dose(int cmt, double amt) {
+      if (in.oral && cmt == 0) d[0] += amt;
+      else for (int i = 0; i < n; ++i) z[i][0][0] += amt;
+    }
+    // x+ = (1 - drop) x- + d e_cmt, with one share for all disposition amounts
+    void jump(const DoseEv& e) {
+      if (e.drops) {
+        for (int j = 0; j < n * 16; ++j) (&z[0][0][0])[j] *= 1.0 - e.drop[in.oral];
+        for (int b = 0; in.oral && b < 4; ++b) d[b] *= 1.0 - e.drop[0];
+      }
+      if (e.d != 0.0) dose(e.cmt, e.d);
     }
     void clear() { std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0); std::fill(d, d + 4, 0.0); }
     // x = x / (1 - e), e the coefficients of e^(-x0) over a cycle
@@ -191,12 +235,21 @@ namespace lck {
       clear();
       if (k.ss == 3) { plateau(k); return; }
       if (k.ss == 1) {
-        dose(k);
+        dose(k.cmt, k.amt);
       } else {
         advance(row(k.tinf, k.rd, k.rc));
         if (k.tau > k.tinf) advance(row(k.tau - k.tinf, 0.0, 0.0));
       }
       fixedPoint(k.tau);
+    }
+    // a carried steady state (rxode2 ss = 2) is added to the amounts
+    void steadyAt(const Rec& k) {
+      double z0[48], d0[4];
+      std::copy(&z[0][0][0], &z[0][0][0] + 48, z0); std::copy(d, d + 4, d0);
+      steady(k);
+      if (!k.carry) return;
+      for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
+      for (int b = 0; b < 4; ++b) d[b] += d0[b];
     }
 
   public:
@@ -207,17 +260,9 @@ namespace lck {
       clear();
     }
     // M[(l * n + i) * 16 + a * 4 + b] = sum_o w[l][o] z_i(o), coefficient (a, b)
-    void run(const std::vector<int>& at, const double *w, int nW, double *M) {
-      const std::vector<Rec>& R = *in.rec;
+    void run(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW, double *M) {
       const size_t nObs = at.size();
-      size_t o = 0;
-      while (o < nObs && at[o] < 0) ++o;   // nothing dosed yet
-      for (size_t k = 0; k < R.size() && o < nObs; ++k) {
-        if (R[k].ss != 0) steady(R[k]);
-        else if (R[k].amt != 0.0) dose(R[k]);
-        advance(row(R[k].dt, R[k].rd, R[k].rc));
-        for (; o < nObs && at[o] == (int)k; ++o) add(w + o, nObs, nW, M);
-      }
+      thirdWalk(*this, q, *in.rec, at, [&](size_t o) { add(w + o, nObs, nW, M); });
     }
 
   private:
@@ -232,6 +277,7 @@ namespace lck {
 
   // the slots of a subject: 1/v alpha_i dlambda_i^a dka^b to the third order
   class ThirdMap {
+    friend class ThirdMix;
     const AdjIn& in;
     Ser3Alg g;
     int laneOf[7], n;
@@ -272,13 +318,16 @@ namespace lck {
         x.v[0] = l0;                       // the value is the eigenvalue already
       }
     }
-    // alpha_i = prod_c (k_c - lambda_i) / prod_j (lambda_j - lambda_i)
-    void share(int i, Ser3& r) const {
+    // alpha_i = prod_c (k_c - lambda_i) / prod_j (lambda_j - lambda_i); per >= 0: the same of a dose into that
+    // peripheral compartment, k_per in the place of its factor
+    void share(int i, Ser3& r, int per = -1) const {
       const Ser3 *kp[2] = {&k21, &k31};
       Ser3 den, q;
       g.constant(r, 1.0); g.constant(den, 1.0);
       for (int j = 0; j < n - 1; ++j) {
-        q = *kp[j]; g.axpy(q, -1.0, lam[i]); g.mul(r, r, q);
+        q = *kp[j];
+        if (j != per) g.axpy(q, -1.0, lam[i]);
+        g.mul(r, r, q);
         q = lam[j < i ? j : j + 1]; g.axpy(q, -1.0, lam[i]); g.mul(den, den, q);
       }
       g.inv(q, den);
@@ -321,6 +370,156 @@ namespace lck {
           if (a < 3) g.mul(pa, pa, dl);
         }
       }
+    }
+  };
+
+  // The run whose events mix the modes: y_i = alpha_i z_i, the part of mode i in the central amount, and the depot as
+  // series in the slots.  A step is y_i = e_i y_i + alpha_i (w_i d + u_i), its coefficients those of ThirdRun::row.
+  class ThirdMix {
+    template <class Run, class Obs> friend void thirdWalk(Run&, const DoseSeq&, const std::vector<Rec>&,
+                                                          const std::vector<int>&, Obs);
+    struct Step { Ser3 e[3], w[3], u[3], ed, dd; };
+    ThirdRun& r;
+    const ThirdMap& m;
+    const Ser3Alg& g;
+    const int n, oral, nb;
+    Ser3 mono[3][4][4], al[3], y[3], d;    // mono: dlambda_i^a dka^b
+    std::vector<Step> steps;               // of r.rows
+    bool ok = true;
+
+    void lift(const double (*c)[4], int i, Ser3& x) const {
+      g.constant(x, 0.0);
+      for (int a = 0; a < 4; ++a) for (int b = 0; b < nb && a + b < 4; ++b) g.axpy(x, c[a][b], mono[i][a][b]);
+    }
+    void liftKa(const double *c, Ser3& x) const {
+      g.constant(x, 0.0);
+      for (int b = 0; b < nb; ++b) g.axpy(x, c[b], mono[0][0][b]);
+    }
+    void liftLam(const double *c, int i, Ser3& x) const {
+      g.constant(x, 0.0);
+      for (int a = 0; a < 4; ++a) g.axpy(x, c[a], mono[i][a][0]);
+    }
+    const Step& stepOf(double dt, double rd, double rc) {
+      const ThirdRow& k = r.row(dt, rd, rc);
+      const size_t at = &k - r.rows.data();
+      if (at < steps.size()) return steps[at];
+      size_t j = steps.size();
+      steps.resize(at + 1);                // with the rows of a steady state's cycle in between, which are not read
+      for (; j <= at; ++j) fill(r.rows[j], steps[j]);
+      return steps[at];
+    }
+    void fill(const ThirdRow& k, Step& s) const {
+      for (int i = 0; i < n; ++i) {
+        liftLam(k.el[i], i, s.e[i]);
+        if (oral) { lift(k.w[i], i, s.w[i]); g.mul(s.w[i], s.w[i], al[i]); }
+        lift(k.z1[i], i, s.u[i]); g.mul(s.u[i], s.u[i], al[i]);
+      }
+      if (oral) { liftKa(k.ed, s.ed); liftKa(k.dd, s.dd); }
+    }
+    void step(double dt, double rd, double rc) {
+      const Step& s = stepOf(dt, rd, rc);
+      Ser3 q;
+      for (int i = 0; i < n; ++i) {
+        g.mul(y[i], y[i], s.e[i]);
+        g.axpy(y[i], 1.0, s.u[i]);
+        if (oral) { g.mul(q, s.w[i], d); g.axpy(y[i], 1.0, q); }
+      }
+      if (oral) { g.mul(d, d, s.ed); g.axpy(d, 1.0, s.dd); }
+    }
+    void central(Ser3& x) const {
+      x = y[0];
+      for (int i = 1; i < n; ++i) g.axpy(x, 1.0, y[i]);
+    }
+    // the amount of peripheral compartment c (0, 1): sum_i y_i k1c / (kc1 - lambda_i)
+    void peripheral(int c, Ser3& x) {
+      const Ser3 &out = c == 0 ? m.k21 : m.k31, &into = c == 0 ? m.k12 : m.k13;
+      g.constant(x, 0.0);
+      for (int i = 0; i < n; ++i) {
+        Ser3 q = out;
+        g.axpy(q, -1.0, m.lam[i]);
+        if (std::fabs(q.v[0]) < 0.01 * out.v[0]) { ok = false; return; }   // as in thirdRates
+        g.inv(q, q);
+        g.mul(q, q, y[i]);
+        g.axpy(x, 1.0, q);
+      }
+      g.mul(x, x, into);
+    }
+    // the response of the modes to a dose into disposition compartment c (0: central)
+    void into(int c, int i, Ser3& x) const { if (c == 0) x = al[i]; else m.share(i, x, c - 1); }
+    // y += f x0 e_c, x0 (NULL: 1) an amount
+    void add(int c, double f, const Ser3 *x0) {
+      Ser3 q;
+      for (int i = 0; i < n; ++i) {
+        into(c, i, q);
+        if (x0) g.mul(q, q, *x0);
+        g.axpy(y[i], f, q);
+      }
+    }
+    void scale(Ser3& x, double f) const { for (int k = 0; k < g.len; ++k) x.v[k] *= f; }
+    void drop(const DoseEv& e) {
+      if (oral) scale(d, 1.0 - e.drop[0]);
+      const double *share = e.drop + oral;
+      if (std::count(share, share + n, share[0]) == n) {
+        for (int i = 0; i < n; ++i) scale(y[i], 1.0 - share[0]);
+        return;
+      }
+      Ser3 x[3];                           // the amounts before the event
+      for (int c = 0; c < n; ++c) if (share[c] != 0.0) { if (c == 0) central(x[0]); else peripheral(c - 1, x[c]); }
+      for (int c = 0; c < n; ++c) if (share[c] != 0.0) add(c, -share[c], &x[c]);
+    }
+    void jump(const DoseEv& e) {
+      if (e.drops) drop(e);
+      if (e.d == 0.0) return;
+      if (oral && e.cmt == 0) d.v[0] += e.d;
+      else add(e.cmt - oral, e.d, nullptr);
+    }
+    // the steady state of ThirdRun; the cycle of a peripheral dose is that of a central one, but for the first share
+    void steadyAt(Rec k) {
+      const int c = k.ss == 1 && k.cmt > oral ? k.cmt - oral : 0;
+      if (c > 0) k.cmt = oral;
+      r.steady(k);
+      for (int i = 0; i < n; ++i) {
+        Ser3 q, s;
+        lift(r.z[i], i, q);
+        into(c, i, s);
+        g.mul(q, q, s);
+        if (k.carry) g.axpy(y[i], 1.0, q); else y[i] = q;
+      }
+      Ser3 q;
+      liftKa(r.d, q);
+      if (k.carry) g.axpy(d, 1.0, q); else d = q;
+    }
+
+  public:
+    ThirdMix(ThirdRun& run, const ThirdMap& map)
+      : r(run), m(map), g(map.g), n(run.n), oral(run.in.oral), nb(run.nb) {
+      Ser3 dl, dk;
+      g.slot(dk, 0.0, oral ? m.laneOf[2 * n] : -1);
+      g.constant(d, 0.0);
+      for (int i = 0; i < n; ++i) {
+        g.constant(y[i], 0.0);
+        m.share(i, al[i]);
+        dl = m.lam[i]; dl.v[0] = 0.0;
+        for (int a = 0; a < 4; ++a) for (int b = 0; b < nb && a + b < 4; ++b) {
+          if (a + b == 0) g.constant(mono[i][0][0], 1.0);
+          else if (b > 0) g.mul(mono[i][a][b], mono[i][a][b - 1], dk);
+          else g.mul(mono[i][a][0], mono[i][a - 1][0], dl);
+        }
+      }
+    }
+    // out[l][.] = sum_o w[l][o] C(o) with its derivatives; false: an amount that is not smooth here
+    bool run(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW, double *out) {
+      const size_t nObs = at.size();
+      std::vector<Ser3> sum(nW);
+      for (Ser3& s : sum) g.constant(s, 0.0);
+      thirdWalk(*this, q, *r.in.rec, at, [&](size_t o) {
+        for (int l = 0; l < nW; ++l) for (int i = 0; i < n; ++i) g.axpy(sum[l], w[l * nObs + o], y[i]);
+      });
+      for (int l = 0; l < nW; ++l) {
+        g.mul(sum[l], sum[l], m.vi);
+        std::copy(sum[l].v, sum[l].v + g.len, out + (size_t)l * g.len);
+      }
+      return ok;
     }
   };
 

@@ -38,6 +38,41 @@
   rec
 }
 
+# the same with 13 to 17 columns: carry drop[4] more[4] (depot first)
+.ltEvents <- c("reset", "replace", "multiply", "off", "peripheral", "ssPeripheral", "superposed", "ties")
+.ltRecEv <- function(sc, ncmt, oral) {
+  rec <- cbind(.ltRec("inf", oral), matrix(0, 11, 9))
+  .drop <- 9 + seq_len(ncmt + oral)
+  .last <- ncmt + oral - 1
+  if (sc == "reset") {
+    rec[5, .drop] <- 1
+  } else if (sc == "replace") {
+    rec[4, .drop[oral + 1]] <- 1
+    rec[4, 7:8] <- c(70, oral)
+  } else if (sc == "multiply") {
+    rec[4, .drop[oral + 1]] <- 0.4
+    rec[7, .drop[ncmt + oral]] <- -0.5
+  } else if (sc == "off") {
+    rec[7, .drop[ncmt + oral]] <- 1
+    rec[4, .drop[1]] <- 1
+  } else if (sc == "peripheral") {
+    rec[5, 8] <- .last
+    rec[7, 13 + .last + 1] <- 80
+  } else if (sc == "ssPeripheral") {
+    rec[1, c(4, 8)] <- c(1, .last)
+  } else if (sc == "superposed") {
+    rec[9, c(4, 9)] <- 1
+  } else {
+    # several events at one time, the last behind the last step
+    rec[c(1, 5, 11), 1] <- 0
+    rec[11, .drop[oral + 1]] <- 1
+    rec[11, 7:8] <- c(5, oral)
+  }
+  rec
+}
+.ltCase <- function(sc, m) if (sc %in% .ltEvents) .ltRecEv(sc, m$ncmt, m$oral) else .ltRec(sc, m$oral)
+.ltAll <- c("bolus", "central", "inf", "ss1", "ss2", "ss3", .ltEvents)
+
 # the second-order part of the result as a matrix; the third-order part as an array
 .ltSym2 <- function(v, n) {
   h <- matrix(0, n, n)
@@ -63,8 +98,8 @@ test_that("value, first and second derivatives equal the second-order forward la
   for (nm in names(.ltTheta)) {
     m <- .ltTheta[[nm]]
     n <- length(m$th)
-    for (sc in c("bolus", "central", "inf", "ss1", "ss2", "ss3")) {
-      rec <- .ltRec(sc, m$oral)
+    for (sc in .ltAll) {
+      rec <- .ltCase(sc, m)
       nr <- nrow(rec)
       w <- cbind(sin(seq_len(nr)), cos(2 * seq_len(nr)))
       r <- .lcThird(m$ncmt, m$oral, m$th, seq_len(n) - 1L, rec, w)
@@ -96,8 +131,8 @@ test_that("the third derivatives equal differences of the second", {
   for (nm in names(.ltTheta)) {
     m <- .ltTheta[[nm]]
     n <- length(m$th)
-    for (sc in c("bolus", "central", "inf", "ss1", "ss2", "ss3")) {
-      rec <- .ltRec(sc, m$oral)
+    for (sc in .ltAll) {
+      rec <- .ltCase(sc, m)
       w <- sin(seq_len(nrow(rec)))
       s2 <- function(th) .ltSym2(.lcThird(m$ncmt, m$oral, th, seq_len(n) - 1L, rec, w), n)
       # in units of each slot, so that the entries compare

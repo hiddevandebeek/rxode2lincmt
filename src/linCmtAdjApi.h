@@ -36,7 +36,7 @@ typedef struct {
                               4 an event or dose the sweep does not follow */
 } linCmtAdjArgs;
 
-/* The FOCEi contractions of one subject with fixed doses ("linCmtAdjObs"), over the same tape: the central amount's
+/* The FOCEi contractions of one subject ("linCmtAdjObs"), over the same tape: the central amount's
  * slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
  *   H[s][r] = sum_o wH[o] d2A(o)/ds dr   and   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr   (s, r: lanes). */
 typedef struct {
@@ -51,12 +51,15 @@ typedef struct {
   void *ctx;
   double *H;               /* out, nLane * nLane */
   double *p;               /* out, nLane */
-  int why;                 /* as in linCmtAdjArgs */
+  int why;                 /* as in linCmtAdjArgs; 6: the dosing records do not give the amounts of the solve */
+  /* Lanes >= 7 are dose parameters: 7 + 4 * compartment (depot first) + 0 f(), 1 alag(), 2 rate(), 3 dur(), behind the
+   * slots; laneVal [nLane]: their values (slots: not read).  Not read without such a lane. */
+  const double *laneVal;
 } linCmtAdjObsArgs;
 /* What a caller of "linCmtAdjObs" compares, before its first call, with the value of the entry "linCmtAdjObsLayout"
  * (int (void)): the struct is declared on both sides.  Raise the version when a field changes its meaning or place.
  * The tape rows have no public layout: a caller reads their number only. */
-#define LINCMT_ADJ_OBS_VERSION 1
+#define LINCMT_ADJ_OBS_VERSION 2  // 2: laneVal, the dose lanes
 #define LINCMT_ADJ_OBS_LAYOUT (LINCMT_ADJ_OBS_VERSION * 1000 + (int)sizeof(linCmtAdjObsArgs))
 /* Weighted sums of the concentration of one subject, S_l = sum_o w[l][o] C(o), and their derivatives in the lanes'
  * slots to the third order ("linCmtThird"), over the same tape: out[l] holds the value, the first derivatives [i], the
@@ -73,6 +76,9 @@ typedef struct {
   double *out;             /* [l][.] */
   int why;                 /* as in linCmtAdjArgs; 6: two rates of the disposition (nearly) coincide */
 } linCmtThirdArgs;
+/* as LINCMT_ADJ_OBS_LAYOUT, for "linCmtThird" (entry "linCmtThirdLayout") */
+#define LINCMT_THIRD_VERSION 1
+#define LINCMT_THIRD_LAYOUT (LINCMT_THIRD_VERSION * 1000 + (int)sizeof(linCmtThirdArgs))
 #ifdef __cplusplus
 }
 #endif

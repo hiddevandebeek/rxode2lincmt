@@ -13,6 +13,7 @@
 #include "lcHost.h"
 #include "linCmt.h"
 #include "linCmtTape.h"
+#include "linCmtAdjDose.h"
 #include "linCmtAdjApi.h"
 #include "linCmtSensType.h"
 #include "linCmtExt.h"
@@ -3916,30 +3917,130 @@ extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
   const void *rows = linCmtAdjUsable(ind, &a->nTape, &a->why);
   return rows == NULL ? 0 : linCmtAdjSweepRows(rows, a->nTape, a);
 }
-extern "C" int linCmtAdjObsRows(const void *rows, int nt, const double *keep, linCmtAdjObsArgs *a);
+// The dosing records of the solve as the event list of the adjoint (linCmtAdjDose.h)
+struct LinCmtDoseList {
+  rx_solving_options_ind *ind;
+  std::vector<lck::DoseRec> rec;
+  std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
+
+  // the start of the infusion that raw record `raw` stops, -1 without
+  int startOf(int raw, bool model) {
+    for (size_t i = 0; i < open.size(); ++i) {
+      const int on = open[i].second, start = open[i].first;
+      const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
+      if (model ? on != raw - 1 : !same) continue;
+      open.erase(open.begin() + i);
+      return start;
+    }
+    return -1;
+  }
+  void infusion(int raw, int whI, lck::DoseRec& r) {
+    const bool rateOn = whI == EVIDF_MODEL_RATE_ON, durOn = whI == EVIDF_MODEL_DUR_ON;
+    const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
+    if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
+      r.type = lck::DoseRec::STOP;
+      r.on = startOf(raw, modelOff);
+      return;
+    }
+    r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
+    if (rateOn || durOn) {  // rxode2 keeps the rate in the record of the stop, which follows
+      r.type = rateOn ? lck::DoseRec::MODEL_RATE : lck::DoseRec::MODEL_DUR;
+      r.rate = -getDose(ind, raw + 1);
+    }
+    open.push_back(std::make_pair((int)rec.size(), raw));
+  }
+  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose)
+  bool add(int at, int n, int off) {
+    const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
+    if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+    if (ev < 100) return true;
+    int wh, cmt, wh100, whI, wh0;
+    getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
+    const int c = cmt - off;
+    const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
+    if (other) return true;
+    lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
+    if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
+    else if (wh0 != EVID0_REGULAR) return false;
+    else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
+    else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
+    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    rec.push_back(r);
+    return true;
+  }
+};
+extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a);
+// linCmtAdjObs with dose parameters among the lanes: the dosing records apart, up to the last observation
+static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, int nt, linCmtAdjObsArgs *a) {
+  const linCmtBind &wsp = linCmtBindGet(ind);
+  LinCmtDoseList l{ind, {}, {}};
+  for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
+    if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
+  return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);
+}
+// The subject's tape with a row for every observation that reads the central amount right behind a dosing record.  Such
+// a record is not solved (no time passes), so the solve left no row; here it gets one of length 0 with the solve's
+// amounts at the record, and the events before it are read like those of any other row.  NULL with why set: refused.
+static const lck::TapeRow *linCmtTapeObs(rx_solving_options_ind *ind, int m, int central, const int *obsRow, int nObs,
+                                         int *nt, int *why) {
+  linCmtBind &wsp = linCmtBindGet(ind);
+  rx_solving_options *op = RXS(getRxSolve_(), op);
+  const int off = OPT(op, linOffset);
+  if (obsRow == NULL) nObs = 0;            // refused by the caller's check
+  if (wsp.tapeSs.on && !wsp.tapeIter) {  // a last steady-state dose no solve started from: an observation may
+    const int *o = std::upper_bound(obsRow, obsRow + nObs, wsp.tapeSs.idx);
+    if (o != obsRow + nObs) linCmtTapeSsClose(wsp, ind, *o, getAdvan(*o), m, off);
+  }
+  *why = 4;
+  if (wsp.tapeBad || wsp.tapeIter) return NULL;
+  static thread_local std::vector<lck::TapeRow> full;
+  const std::vector<lck::TapeRow> &tape = wsp.tape;
+  bool grown = false;
+  size_t k = 0;  // the next row of the solve
+  auto next = [&]() {
+    if (grown) {
+      const bool behind = tape[k].rec.ss == 0 && (k == 0 || full.back().idx != tape[k - 1].idx);
+      full.push_back(tape[k]);
+      if (behind) linCmtTapeDrop(ind, full[full.size() - 2].idx, tape[k].idx, m, off, full.back().rec);
+    }
+    ++k;
+  };
+  for (int o = 0; o < nObs; ++o) {
+    while (k < tape.size() && tape[k].idx <= obsRow[o]) next();
+    const lck::TapeRow *last = grown ? &full.back() : (k > 0 ? &tape[k - 1] : NULL);
+    if (last != NULL && last->idx == obsRow[o]) continue;
+    lck::TapeRow w = lck::TapeRow();
+    w.idx = obsRow[o];
+    if (last != NULL) linCmtTapeDrop(ind, last->idx, w.idx, m, off, w.rec);
+    const double *a = getAdvan(w.idx);
+    if (w.rec.drop[central] == 0.0 && a[central] == (last != NULL ? last->after[central] : 0.0)) continue;
+    std::copy(a, a + m, w.before);
+    std::copy(a, a + m, w.after);
+    if (!grown) full.assign(tape.begin(), tape.begin() + k);
+    grown = true;
+    full.push_back(w);
+  }
+  while (grown && k < tape.size()) next();
+  *nt = (int)(grown ? full.size() : tape.size());
+  *why = 3;
+  if (*nt == 0) return NULL;
+  return grown ? full.data() : tape.data();
+}
+extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a);
 extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   int n = 0;
-  const void *rows = linCmtAdjUsable(ind, &n, &a->why);
-  if (rows == NULL) return 0;
-  // A record at the time of an event is not solved (no row): it reads the last row before it, of whose central amount
-  // the events between leave the share keep (1 - drop, as for a row); what they add has no derivative
-  const linCmtBind &wsp = linCmtBindGet(ind);
-  const lck::TapeRow *tr = (const lck::TapeRow*)rows;
-  const int c = a->oral;  // the central amount
-  std::vector<double> keep(a->nObs > 0 ? a->nObs : 0, 1.0);
-  for (int o = 0, k = -1; o < a->nObs; ++o) {
-    while (k + 1 < n && tr[k + 1].idx <= a->obsRow[o]) ++k;
-    if (k < 0 || tr[k].idx >= a->obsRow[o]) continue;
-    lck::Rec r;
-    linCmtTapeDrop(ind, tr[k].idx, a->obsRow[o], wsp.tapeN, wsp.tapeOff, r);
-    keep[o] = 1.0 - r.drop[c];
+  if (a->nLane > 0 && a->lane && a->lane[a->nLane - 1] >= lck::LANE_DOSE) {
+    const void *raw = linCmtAdjUsable(ind, &n, &a->why);
+    return raw == NULL ? 0 : linCmtAdjObsDoseInd(ind, raw, n, a);
   }
-  return linCmtAdjObsRows(rows, n, keep.data(), a);
+  const lck::TapeRow *rows = linCmtTapeObs(ind, a->ncmt + a->oral, a->oral, a->obsRow, a->nObs, &n, &a->why);
+  return rows == NULL ? 0 : linCmtAdjObsRows(rows, n, a);
 }
 extern "C" int linCmtThirdRows(const void *rows, int nt, linCmtThirdArgs *a);
 extern "C" int linCmtThird(rx_solving_options_ind *ind, linCmtThirdArgs *a) {
   int n = 0;
-  const void *rows = linCmtAdjUsable(ind, &n, &a->why);
+  const lck::TapeRow *rows = linCmtTapeObs(ind, a->ncmt + a->oral, a->oral, a->obsRow, a->nObs, &n, &a->why);
   return rows == NULL ? 0 : linCmtThirdRows(rows, n, a);
 }
+extern "C" int linCmtThirdLayout(void) { return LINCMT_THIRD_LAYOUT; }
 extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }

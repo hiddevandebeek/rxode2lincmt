@@ -76,6 +76,9 @@
   `which1 = -15` reads the part of the amounts' Jacobian a steady state
   brought.  With a covariate that changes between records the carried
   sensitivities kept a part of what was there before the steady state.
+  The subject takes the full advance from that record on: a steady state is
+  solved with its own record's parameters, which the constant-parameter
+  shortcut did not compare.
 
 - The second-order reads (`which1 = -20`, `-21`) serve a subject with an
   `ss = 2` dose.  They were `NA`, so FOCEi with `fast = TRUE` took that

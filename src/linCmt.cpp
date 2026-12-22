@@ -2257,9 +2257,12 @@ static inline int linCmtSsKind(rx_solving_options_ind *ind, int idx) {
 // from 0, as after iniSubject().
 // Tlast restarts too: the next row advances zero columns, so its interval
 // does not matter, and a reset shifts the solve's time.  A steady state's own
-// part of the row is read with which1 = -15.  Otherwise the
-// previous record's replace or multiply applies, and the constant-theta
-// fast path may skip the advance.  Returns true when the row takes no M.
+// part of the row is read with which1 = -15.  It is solved with the record's
+// own parameters, which can differ from those of the intervals on both sides
+// (thNow is an interval's), so the subject leaves the constant-theta fast
+// path there for the pass.  Otherwise the previous record's replace or
+// multiply applies, and the fast path may skip the advance.  Returns true
+// when the row takes no M.
 static inline bool linCmtBcarryPre(rx_solving_options_ind *ind, rx_solving_options *op,
                                    int idx, int m, const lcCarryV &v,
                                    const double *thNow, double _t) {
@@ -2268,7 +2271,9 @@ static inline bool linCmtBcarryPre(rx_solving_options_ind *ind, rx_solving_optio
 #pragma omp atomic
   linCmtCarryAdvCallsN++;
   const bool reset = records && idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3;
-  if (reset || (records && linCmtSsKind(ind, idx) == 1)) {
+  const int ssKind = records ? linCmtSsKind(ind, idx) : 0;
+  if (ssKind != 0) IND(ind, linCmtCarryVarying) = 2;
+  if (reset || ssKind == 1) {
     for (int p = 0; p < v.npair; ++p) {
       for (int r = 0; r < m; ++r) v.at(r, p) = 0.0;
     }

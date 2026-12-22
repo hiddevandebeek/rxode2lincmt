@@ -402,6 +402,7 @@ typedef struct linCmtBind_s {
   // Hessian does not follow (origin redistribution, replace/multiply).
   int hessUnsupported = -1;
   int hessLast = -1; // record of the last second-order step taken
+  int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
   // The parameters of the last second-order step: the quadratic carry
@@ -3808,11 +3809,14 @@ static inline void linCmtBsetupSs(stan::math::linCmtStan &lc, rx_solving_options
 // on a later re-query.  The model's calc_lhs pass at a row (_rxFlag 11) runs
 // after the row's event was applied, with solvedIdx still the previous row's:
 // its rate is the one after an infusion's stop, not the interval's, so it
-// does not overwrite the solve's.
+// does not overwrite the solve's.  A record at the time of the one before it
+// has no interval: that pass is the only call to cache its rate.
 static inline void linCmtBcacheRate(rx_solving_options_ind *ind, rx_solving_options *op,
                                     int idx, const double *r) {
   if (OPT(op, numLin) > 0 && (IND(ind, doSS) ||
-                              (IND(ind, solvedIdx) < idx && IND(ind, _rxFlag) != 11))) {
+                              (IND(ind, solvedIdx) < idx &&
+                               (IND(ind, _rxFlag) != 11 || linCmtBindGet(ind).rateIdx != idx)))) {
+    linCmtBindGet(ind).rateIdx = idx;
     double *rslot = linCmtBRateSlot(ind, idx, OPT(op, numLin), 1);
     if (rslot != NULL) std::copy(r, r + OPT(op, numLin), rslot);
   }

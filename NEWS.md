@@ -51,6 +51,8 @@
   changed within the subject: the rate cache for the stop row was overwritten
   by the calc_lhs pass, which runs after the stop, so the interval ending at
   the stop was advanced with rate 0.  Boluses and values were not affected.
+  The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
+  right too when the next record starts or stops an infusion.
 
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject

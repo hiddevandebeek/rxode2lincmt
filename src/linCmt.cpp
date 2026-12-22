@@ -3109,13 +3109,15 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   rec.seq.push_back(st);
 }
 
-// Before the first call of record idx's steady state: keep the parameters and
-// the rates its interval was solved with (linCmtBind::ssRec).
+// Before the first call of record idx's steady state (rxode2 iterates it before
+// it uses a closed form): keep the parameters and the rates its interval was
+// solved with (linCmtBind::ssRec).
 static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
                                   rx_solving_options *op, int idx) {
-  if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
+  if (idx < 0 || !IND(ind, doSS) || IND(ind, linCmtHparIndex) >= -1) return;
   if ((int)wsp.ssRec.size() <= idx) wsp.ssRec.resize(idx + 1);
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+  if (idx == wsp.ssRecIdx && rec.state != 0) return; // not its first
   const int nLin = OPT(op, numLin);
   const double *rate = linCmtBRateSlot(ind, idx, nLin, 0);
   rec.havePrior = rate != NULL && idx < (int)wsp.solveThHave.size() && wsp.solveThHave[idx];
@@ -3230,7 +3232,7 @@ static inline double *linCmtBrowState(linB_t &lcb, rx_solve *rx,
   lcb.lc.sensTheta(theta, thetaSens, linCmtSensIsAD(RXS(rx, sensType)), RXS(rx, linCmtScale));
   linCmtBsetupSs(lcb.lc, ind);
   double *r = getLinRate;
-  if (IND(ind, linSS) != linCmtNormal) linCmtBssPrior(linCmtBindGet(ind), ind, op, idx);
+  linCmtBssPrior(linCmtBindGet(ind), ind, op, idx);
   linCmtBcacheRate(ind, op, idx, r);
   lcb.lc.setPtr(a, r, IND(ind, linCmtSave));
   return r;

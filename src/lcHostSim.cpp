@@ -314,6 +314,17 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // rxode2 iterates a steady state with an interval a few times before it
+  // uses the closed form, which starts over
+  void iterateSs(int i, const double *yp) {
+    NumericVector v(n);
+    const int linSS = ind.linSS;
+    ind.linSS = linCmtNormal;
+    std::vector<double> y(yp, yp + neq);
+    for (int k = 0; k < 2; k++) advanceTo(i, t[i], t[i] + ssTau[i], y.data(), v);
+    ind.linSS = linSS;
+  }
+
   // rxode2's ssSavedToAdd(): the rates at an added steady state's record,
   // evaluated with rxSsAdvance 1 and 0 once it is solved; nothing is kept
   void probeRates(int i, const double *yp) {
@@ -344,6 +355,7 @@ struct lcSim {
       std::fill(infRate.begin(), infRate.end(), 0.0);
     }
     bool ssInf = setupSs(i, yp);
+    if (ss[i] % 10 > linCmtSsInf8) iterateSs(i, yp);
     if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
     if (ss[i] % 10 == linCmtSsBolus) {
       // rxode2's handleSSbolus(): the closed form is the state just after

@@ -418,7 +418,7 @@ namespace lck {
       else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][cmt - in.oral] * amt;
     }
 
-    // ---- records that remove a share of an amount (reset, replace, multiply, compartment off) --------------------------
+    // ---- records that remove a share of an amount (reset, replace, multiply, compartment off) ----------------------
     // x+ = D x- with D = L diag(1 - drop) V in the eigenbasis, which carries no derivative: the same map of every
     // T_s, and its transpose of every costate
     template <class E> void drop(const E& k, X& x) const {

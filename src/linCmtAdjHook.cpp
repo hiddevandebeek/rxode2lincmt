@@ -302,11 +302,11 @@ namespace {
 namespace {
   // both runs over the records in.rec; row: the record of every observation (-1: none); keep (NULL: 1): what the
   // events between that row and the observation leave of the central amount, so also of its derivatives
-  template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, const double *keep,
-                                linCmtAdjObsArgs *a) {
-    static thread_local lck::ObsScratch w;
-    static thread_local std::vector<typename lck::ObsSweep<n>::St> start;
-    lck::ObsSweep<n> k(in, w, start);
+  template <int n, class F> bool obsRunF(const lck::AdjIn& in, const lck::EigSys<double>& eig,
+                                         const std::vector<int>& row, const double *keep, linCmtAdjObsArgs *a) {
+    static thread_local lck::ObsScratch<F> w;
+    static thread_local std::vector<typename lck::ObsSweep<n, F>::St> start;
+    lck::ObsSweep<n, F> k(in, eig, w, start);
     const size_t nw = row.size() * in.nLane;
     w.g.assign(nw, 0.0); w.wA.assign(nw, 0.0); w.wH.assign(row.size(), 0.0);
     k.run(row, w.g.data());
@@ -318,6 +318,14 @@ namespace {
     }
     k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
     return true;
+  }
+  // the same sweep in both cases: in double-double where the eigenbasis is close to singular
+  template <int n> bool obsRunN(const lck::AdjIn& in, const std::vector<int>& row, const double *keep,
+                                linCmtAdjObsArgs *a) {
+    lck::EigSys<double> eig;
+    lck::makeEig(lck::adjMicroD(in.ncmt, in.oral, in.trans, in.th), eig);
+    if (n > 1 && lck::closeEig(eig)) return obsRunF<n, lck::D2>(in, eig, row, keep, a);
+    return obsRunF<n, double>(in, eig, row, keep, a);
   }
   bool obsRun(const lck::AdjIn& in, const std::vector<int>& row, const double *keep, linCmtAdjObsArgs *a) {
     if (in.ncmt == 1) return obsRunN<1>(in, row, keep, a);

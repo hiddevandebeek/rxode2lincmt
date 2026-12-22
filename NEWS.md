@@ -9,7 +9,8 @@
   with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
   lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
   into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  Refused (`why = 4`):
-  a depot steady-state infusion next to a central rate.
+  a depot steady-state infusion next to a central rate.  Zero, equal and nearly equal rates (for example
+  `q = 0`) are served in double-double arithmetic by the same sweep.
 
 ## Performance
 

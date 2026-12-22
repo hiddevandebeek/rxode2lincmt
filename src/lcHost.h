@@ -104,6 +104,9 @@ static inline rx_solve *getRxSolve_(void) {
 #define EVID0_INFRM 8
 #define EVID0_SS0 9
 #define EVID0_SS 10
+#define EVID0_SS3 11
+#define EVID0_SS30 12
+#define EVID0_SSINF3 13
 #define EVID0_SS20 19
 #define EVID0_SS2 20
 #define EVID0_OFF 30
@@ -120,6 +123,11 @@ static inline void getWh(int evid, int *wh, int *cmt, int *wh100, int *whI, int 
   *wh0   = (*wh % 10000) / 100;
   *cmt   = *wh0 - 1 + *wh100 * 100;
   *wh0   = evid - *wh100 * 100000 - *whI * 10000 - *wh0 * 100;
+  // ss = 3 reads as ss = 1 (rxode2#1728)
+  if (evid >= 100 && *wh0 >= EVID0_SS3 && *wh0 <= EVID0_SSINF3) {
+    *wh0 = (*wh0 == EVID0_SS3) ? EVID0_SS :
+      ((*wh0 == EVID0_SS30) ? EVID0_SS0 : EVID0_SSINF);
+  }
 }
 
 /* From rxode2's rxode2parse.h / rxode2parseHandleEvid.h / rxode2.h */

@@ -49,6 +49,129 @@ test_that("the eta carry hook rejects a malformed layout", {
   )
 })
 
+# a bolus, then a steady state at t = 4 (ss = 1 with ii = 12: type 3 a
+# bolus, 2 an infusion over 2, 1 a constant infusion; 13 and 12 the first two
+# added to what is there, ss = 2), then observations; clearance changes at
+# t = 6
+.ecSsCase <- function(type, ncmt, oral0) {
+  .full <- type
+  type <- type %% 10L
+  .obs <- c(1, 2, 5, 6, 8, 12, 16, 20)
+  .cmt <- if (type == 3L) 0L else oral0
+  .ev <- rbind(
+    data.frame(time = 0, cmt = 0L, amt = 100, rate = 0),
+    data.frame(time = 4, cmt = .cmt, amt = if (type == 3L) 100 else 0, rate = if (type == 3L) 0 else 25),
+    if (type == 2L) data.frame(time = 6, cmt = .cmt, amt = 0, rate = -25),
+    data.frame(time = .obs, cmt = -1L, amt = 0, rate = 0)
+  )
+  .ev <- .ev[order(.ev$time, -.ev$cmt), ]
+  rownames(.ev) <- NULL
+  .n <- nrow(.ev)
+  .ss <- data.frame(type = integer(.n), tau = 0, var = 0)
+  .w <- which(.ev$time == 4)
+  .ss$type[.w] <- .full
+  .ss$tau[.w] <- 12
+  .ss$var[.w] <- switch(type, 0, 2, 100)
+  .th <- .hsTheta(.hsPar(ncmt, oral0), .n)
+  .th[.ev$time >= 6, 1] <- 2.6
+  list(ev = .ev, theta = .th, ss = .ss)
+}
+
+# CL on 0, V on 1, ka (oral) on 0 and 2; a peripheral volume on 2 otherwise
+.ecSsLayout <- function(ncmt, oral0) {
+  .k3 <- if (oral0) {
+    2L * ncmt
+  } else if (ncmt > 1L) {
+    3L
+  } else {
+    1L
+  }
+  .ecLayout(
+    data.frame(r = c(0L, 1L, .k3), a = c(0L, 1L, 2L), g = c(0.3, 2, 0.15)),
+    data.frame(r = c(0L, 1L, .k3), a = c(0L, 1L, 0L), b = c(0L, 1L, 2L), g = c(0.05, 0.5, 0.02))
+  )
+}
+
+test_that("the eta carry follows a steady-state record", {
+  skip_on_cran()
+  for (.type in c(1:3, 12L, 13L)) {
+    for (.ncmt in 1:3) {
+      for (.oral0 in 0:1) {
+        .ecExpectFd(.ecSsCase(.type, .ncmt, .oral0), .ncmt, .oral0, .ecSsLayout(.ncmt, .oral0), 3L)
+      }
+    }
+  }
+})
+
+# the case with an infusion from 0 to 7 running through the steady state, and
+# clearance and volume changing at t = 3 and t = 6: an added steady state takes
+# the interval before it with its own rate and parameters
+.ecSsRunning <- function(type, ncmt, oral0) {
+  .cs <- .ecSsCase(type, ncmt, oral0)
+  .add <- data.frame(time = c(0, 3, 7), cmt = c(oral0, -1L, oral0), amt = 0, rate = c(15, 0, -15))
+  .ev <- rbind(.cs$ev, .add)
+  .o <- order(.ev$time, -.ev$cmt)
+  .ss <- rbind(.cs$ss, data.frame(type = integer(3), tau = 0, var = 0))[.o, ]
+  .ev <- .ev[.o, ]
+  .th <- .hsTheta(.hsPar(ncmt, oral0), nrow(.ev))
+  .th[.ev$time >= 3, 1] <- 2.6
+  .th[.ev$time >= 3, 2] <- .th[1, 2] * 1.2
+  .th[.ev$time >= 6, 1] <- 1.7
+  .th[.ev$time >= 6, 2] <- .th[1, 2] * 0.8
+  list(ev = .ev, theta = .th, ss = .ss)
+}
+
+test_that("an added steady state keeps the carry of what was there", {
+  for (.type in 12:13) {
+    for (.ncmt in 1:3) {
+      for (.oral0 in 0:1) {
+        .cs <- .ecSsRunning(.type, .ncmt, .oral0)
+        .lay <- .ecSsLayout(.ncmt, .oral0)
+        .ecExpectFd(.cs, .ncmt, .oral0, .lay, 3L)
+      }
+    }
+  }
+})
+
+test_that("the eta carry follows two steady-state records in one subject", {
+  for (.type in c(2L, 3L, 13L)) {
+    .cs <- .ecSsCase(.type, 2L, 0L)
+    .w <- which(.cs$ev$time == 4)
+    .at <- which(.cs$ev$time == 12)
+    .cs$ev[.at, c("cmt", "amt", "rate")] <- .cs$ev[.w, c("cmt", "amt", "rate")]
+    .cs$ss[.at, ] <- .cs$ss[.w, ]
+    if (.type == 2L) {
+      # its stop
+      .cs$ev[.cs$ev$time == 16, c("cmt", "rate")] <- c(0, -25)
+    }
+    .ecExpectFd(.cs, 2L, 0L, .ecSsLayout(2L, 0L), 3L)
+  }
+})
+
+test_that("the eta carry follows a modeled bioavailability on a steady-state bolus", {
+  for (.oral0 in 0:1) {
+    .lay <- .ecSsLayout(2L, .oral0)
+    .f <- .ecLayout(
+      f1 = data.frame(r = 0L, a = c(1L, 3L), g = c(0.2, -0.1)),
+      f2 = data.frame(r = 0L, a = 3L, b = 3L, g = 0.04)
+    )
+    .lay$F <- .f$F
+    .lay$FF <- .f$FF
+    .ecExpectFd(.ecSsCase(3L, 2L, .oral0), 2L, .oral0, .lay, 4L)
+    .ecExpectFd(.ecSsCase(13L, 2L, .oral0), 2L, .oral0, .lay, 4L)
+  }
+})
+
+test_that("a modeled bioavailability on a steady-state infusion reads NA", {
+  .cs <- .ecSsCase(2L, 1L, 0L)
+  .lay <- .ecSsLayout(1L, 0L)
+  .lay$F <- .ecLayout(f1 = data.frame(r = 0L, a = 1L, g = 0.2))$F
+  .p <- .ecRun(.cs$ev, .cs$theta, 1L, 0L, list(.lay), .cs$ss)$passes[[1]]
+  .w <- .cs$ev$time >= 4
+  expect_true(all(is.na(.p$C1[.w, 1])))
+  expect_true(all(!is.na(.p$C1[!.w, 1])))
+})
+
 test_that("a one-record subject starts a new pass at every solve", {
   # the record index and time never go back, so the pass is found by the
   # same record advancing again; the layouts set the same entries (inputs
@@ -114,4 +237,18 @@ test_that("an input a record leaves unset is zero, not the previous record's", {
   .late <- .ecLayout(data.frame(r = 1L, a = 1L, g = 2))
   .lay <- .ecRows(ifelse(.cs$ev$time < 6, list(.early), list(.late)))
   .ecExpectFd(.cs, 1L, 1L, .lay, 2L)
+})
+
+test_that("the eta carry divides by the row's own volume when the volume changes", {
+  # under locf the step into a row uses the previous row's parameters, but the
+  # row's concentration is over its own volume
+  for (ncmt in 1:3) {
+    for (oral0 in 0:1) {
+      ev <- .hsEv(oral0)
+      th <- .hsTheta(.hsPar(ncmt, oral0), nrow(ev))
+      th[ev$time >= 6, 1] <- th[ev$time >= 6, 1] * 1.3
+      th[ev$time >= 6, 2] <- th[ev$time >= 6, 2] * 0.7
+      .ecExpectFd(list(ev = ev, theta = th), ncmt, oral0, .ecLayoutA(), 3L)
+    }
+  }
 })

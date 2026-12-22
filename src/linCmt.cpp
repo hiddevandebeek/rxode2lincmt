@@ -357,6 +357,19 @@ typedef struct linCmtBind_s {
   double etaPprev[7] = {0, 0, 0, 0, 0, 0, 0};
   std::vector<double> etaGprev, etaGGprev;
   int etaHavePrev = 0;
+  // The kernel calls that solved each steady-state record, for the eta-space
+  // carry to replay (linCmtBssRecord): state 0 none, 1 recorded, 2 solved
+  // without a closed form (iterated), which the carry cannot follow.  An added
+  // steady state (ss = 2) also needs the interval before it: its parameters
+  // and rates, which the steady-state calls overwrite in solveTh and the rate
+  // cache (linCmtBssPrior).
+  struct ssRec_s {
+    std::vector<stan::math::linCmtStan::etaSsStage> seq;
+    int state = 0, havePrior = 0;
+    double priorTh[7] = {0, 0, 0, 0, 0, 0, 0}, priorRate[2] = {0, 0};
+  };
+  std::vector<ssRec_s> ssRec;
+  int ssRecIdx = -1;
   // The per-origin decomposition's propagator of the initial amounts: row k
   // is the amounts a unit initial amount in compartment k has become, laid
   // out as ind->linCmtOrigin.  Times the initial amounts
@@ -418,7 +431,8 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
 extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
   if (IND(ind, linCmtBind) != NULL) {
     linCmtBind *b = (linCmtBind*)(IND(ind, linCmtBind));
-    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet)) {
+    if (!b->finalFree && (b->hessStride > 0 || !b->etaS1.empty() || b->originPSet ||
+                          !b->solveTh.empty() || !b->ssRec.empty())) {
       linCmtBind keep;
       keep.hessHist.swap(b->hessHist);
       keep.hessHave.swap(b->hessHave);
@@ -440,6 +454,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       memcpy(keep.etaPprev, b->etaPprev, sizeof(keep.etaPprev));
       keep.etaGprev.swap(b->etaGprev); keep.etaGGprev.swap(b->etaGGprev);
       keep.etaHavePrev = b->etaHavePrev;
+      keep.ssRec.swap(b->ssRec); keep.ssRecIdx = b->ssRecIdx;
       memcpy(keep.originP, b->originP, sizeof(keep.originP));
       memcpy(keep.originPOut, b->originPOut, sizeof(keep.originPOut));
       keep.originPSet = b->originPSet;
@@ -2754,7 +2769,8 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 
 // Doses whose input the second-order carries do not follow: a modeled lag,
 // rate or duration (they move or reshape the input in time), replace and
-// multiply records, and (ss != NULL) steady state.  A modeled bioavailability
+// multiply records and an added steady state (ssCounts = 0, the
+// parameter-space carry only).  A modeled bioavailability
 // is not among them: it scales a dose amount, which carries no dependence on
 // the PK parameters (the eta-space carry adds its own eta dependence as a
 // jump).  rxode2 sets linCmtOriginMask for any modeled input, F included, so
@@ -2765,14 +2781,13 @@ static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
   int dosed = 0, ssInf = 0, rm = 0;
   linCmtDoseScan(ind, op, &dosed, &ssInf, NULL, &rm);
   // The eta-space carry (ssCounts) applies replace and multiply records
-  // itself (linCmtBetaSentinel); an added steady state (ss = 2) it does not.
+  // itself (linCmtBetaSentinel) and replays a steady state's solve
+  // (linCmtBetaSsStep).
   if (rm && !ssCounts) return 1;
-  if (ssCounts && ssInf) return 1;
   if (OPT(op, linCmtLagMask) != 0) return 1;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
     getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
-    if (ssCounts && (wh0 == EVID0_SS2 || wh0 == EVID0_SS20)) return 1;
     if (whI == EVIDF_MODEL_DUR_ON || whI == EVIDF_MODEL_DUR_OFF ||
         whI == EVIDF_MODEL_RATE_ON || whI == EVIDF_MODEL_RATE_OFF) {
       return 1;
@@ -2935,6 +2950,58 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return true;
 }
 
+// Record a solved call at a steady-state record for the eta-space carry
+// (linCmtBind::ssRec): a closed form starts the record's sequence, a later
+// call at the same record adds an advance.  A steady state solved without a
+// closed form (doSS, linSS normal, nothing started) is marked unknown.  A
+// first call at any other record clears what an earlier pass left there.
+static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
+                                   int idx, double dt, const double *r, int oral0,
+                                   const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
+  const int linSS = IND(ind, linSS);
+  const bool first = idx != wsp.ssRecIdx || linSS != linCmtNormal;
+  wsp.ssRecIdx = idx;
+  if ((int)wsp.ssRec.size() <= idx) {
+    if (linSS == linCmtNormal && !IND(ind, doSS)) return; // the common case
+    wsp.ssRec.resize(idx + 1);
+  }
+  linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+  if (first) {
+    rec.seq.clear();
+    rec.state = linSS != linCmtNormal ? 1 : 0;
+  }
+  if (rec.state != 1) {
+    if (IND(ind, doSS)) rec.state = 2;
+    return;
+  }
+  stan::math::linCmtStan::etaSsStage st;
+  st.type = linSS;
+  st.cmt = IND(ind, linSSbolusCmt);
+  st.var = IND(ind, linSSvar);
+  st.tau = IND(ind, linSStau);
+  st.dt = dt;
+  st.rate[0] = r[0];
+  st.rate[1] = oral0 ? r[1] : 0.0;
+  for (int i = 0; i < 7; i++) st.th[i] = i < theta.size() ? theta(i) : 0.0;
+  rec.seq.push_back(st);
+}
+
+// Before the first call of record idx's steady state: keep the parameters and
+// the rates its interval was solved with (linCmtBind::ssRec).
+static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
+                                  rx_solving_options *op, int idx) {
+  if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
+  if ((int)wsp.ssRec.size() <= idx) wsp.ssRec.resize(idx + 1);
+  linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+  const int nLin = OPT(op, numLin);
+  const double *rate = linCmtBRateSlot(ind, idx, nLin, 0);
+  rec.havePrior = rate != NULL && idx < (int)wsp.solveThHave.size() && wsp.solveThHave[idx];
+  if (!rec.havePrior) return;
+  std::copy(rate, rate + (nLin < 2 ? nLin : 2), rec.priorRate);
+  std::copy(&wsp.solveTh[(size_t)idx*7], &wsp.solveTh[(size_t)idx*7] + 7, rec.priorTh);
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -2954,7 +3021,9 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     return;
   }
   lcBump(linCmtValCompN);
-  lcb.lc.setDt(IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior)));
+  const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
+  lcb.lc.setDt(dt);
+  linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
   if (IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
     // matches its interval's parameters against them)
@@ -3037,6 +3106,7 @@ static inline double *linCmtBrowState(linB_t &lcb, rx_solve *rx,
   lcb.lc.sensTheta(theta, thetaSens, linCmtSensIsAD(RXS(rx, sensType)), RXS(rx, linCmtScale));
   linCmtBsetupSs(lcb.lc, ind);
   double *r = getLinRate;
+  if (IND(ind, linSS) != linCmtNormal) linCmtBssPrior(linCmtBindGet(ind), ind, op, idx);
   linCmtBcacheRate(ind, op, idx, r);
   lcb.lc.setPtr(a, r, IND(ind, linCmtSave));
   return r;
@@ -3349,10 +3419,12 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 // advance takes the interval from its own previous invocation and the prior
 // amounts from the record it last advanced to, as the first-order carry
 // (which1 = -5) does; a record index not after the last one advanced is a
-// new pass (each record advances once per pass).  Reads
-// are NA for subjects whose doses take paths this does not follow (steady
-// state, modeled lag/rate/duration (the origin redistribution),
-// replace/multiply).
+// new pass (each record advances once per pass).  A steady-state record
+// replays the kernel calls that solved it (linCmtBetaSsStep), added to the
+// carried state when it is an added steady state (ss = 2).  Reads are NA for
+// subjects whose doses take paths this does not follow: a steady state solved
+// without a closed form, a modeled lag, rate or duration, and a modeled F on
+// an infusion or on a multiply.
 
 // The eta-space carry's buffers (allocated on first use).
 static inline void linCmtBetaAlloc(linCmtBind &wsp) {
@@ -3424,11 +3496,6 @@ static inline bool linCmtBetaRestart(linCmtBind &wsp, rx_solving_options_ind *in
   return true;
 }
 
-// The interval's parameters and local parameter model.  The solve advanced
-// the interval with this row's parameters, or under locf with the previous
-// row's (solveTh records which).  th comes in as this row's and may be
-// replaced; *Guse and *GGuse point at the model to use (Gcur/GGcur, this
-// row's own, or the previous row's).
 static inline bool linCmtSameBitsN(const double *a, const double *b, int n) {
   for (int i = 0; i < n; i++) {
     if (!linCmtSameBits(a[i], b[i])) return false;
@@ -3438,41 +3505,36 @@ static inline bool linCmtSameBitsN(const double *a, const double *b, int n) {
 
 // The parameters the solve advanced row idx's interval with, or NULL when
 // there is no carry to attribute (none, invalid, a zero interval, unknown).
+// prior: an added steady state's record of them, or NULL.
 static inline const double *linCmtBetaSolveTh(linCmtBind &wsp, int idx, double dt,
-                                              int nE) {
-  if (nE <= 0 || !wsp.etaValid || dt == 0.0 || idx < 0 ||
-      idx >= (int)wsp.solveThHave.size() || !wsp.solveThHave[idx]) {
-    return NULL;
+                                              int nE, const linCmtBind::ssRec_s *prior) {
+  if (nE <= 0 || !wsp.etaValid || dt == 0.0 || idx < 0) return NULL;
+  if (prior != NULL) {
+    if (!prior->havePrior) wsp.etaValid = 0;
+    return prior->havePrior ? prior->priorTh : NULL;
   }
+  if (idx >= (int)wsp.solveThHave.size() || !wsp.solveThHave[idx]) return NULL;
   return &wsp.solveTh[(size_t)idx*7];
 }
 
-static inline void linCmtBetaInterval(linCmtBind &wsp, int idx, double dt, int nE,
-                                      Eigen::Matrix<double, -1, 1> &th,
-                                      const std::vector<double> &Gcur,
-                                      const std::vector<double> &GGcur,
-                                      const double **Guse, const double **GGuse) {
-  double Pcur[7];
-  for (int i = 0; i < 7; i++) Pcur[i] = i < th.size() ? th(i) : 0.0;
-  *Guse = Gcur.data();
-  *GGuse = GGcur.data();
-  const double *sth = linCmtBetaSolveTh(wsp, idx, dt, nE);
-  if (sth != NULL) {
-    int n = (int)th.size();
-    bool cur = linCmtSameBitsN(sth, Pcur, n);
-    bool prev = wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
-    if (!cur && prev) {
-      // the solve advanced this interval with the previous row's parameters
-      // (locf): use that row's local parameter model
-      for (int i = 0; i < th.size(); i++) th(i) = wsp.etaPprev[i];
-      *Guse = wsp.etaGprev.data();
-      *GGuse = wsp.etaGGprev.data();
-    } else if (!cur) {
-      wsp.etaValid = 0; // parameters the carry cannot attribute
-    }
+// A row's parameters and local parameter model.
+struct lcEtaModel {
+  Eigen::Matrix<double, -1, 1> th;
+  const double *G, *GG;
+};
+
+// The local model of a kernel call that used the parameters sth (NULL: this
+// row's): this row's, or under locf the previous row's; invalid for others.
+static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur) {
+  const int n = (int)cur.th.size();
+  if (sth == NULL || linCmtSameBitsN(sth, cur.th.data(), n)) return cur;
+  if (wsp.etaHavePrev == 0 || !linCmtSameBitsN(sth, wsp.etaPprev, n)) {
+    wsp.etaValid = 0; // parameters the carry cannot attribute
+    return cur;
   }
-  memcpy(wsp.etaPprev, Pcur, sizeof(Pcur));
-  wsp.etaHavePrev = 1;
+  lcEtaModel prev = {cur.th, wsp.etaGprev.data(), wsp.etaGGprev.data()};
+  for (int i = 0; i < n; i++) prev.th(i) = wsp.etaPprev[i];
+  return prev;
 }
 
 // One eta derivative of a dosed compartment through its dose record: a
@@ -3500,7 +3562,9 @@ static inline bool linCmtBetaEventCarries(linCmtBind &wsp, rx_solving_options *o
   const int E = wsp.etaE;
   bool anyF = false;
   for (int a = 0; a < nE && !anyF; a++) anyF = wsp.etaF1[c*E + a] != 0.0;
-  bool bolus = whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR;
+  // a steady-state bolus record's dose goes in after its steady state
+  bool bolus = whI == EVIDF_NORMAL &&
+    (wh0 == EVID0_REGULAR || wh0 == EVID0_SS || wh0 == EVID0_SS2);
   if (!bolus && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
     if (anyF) wsp.etaValid = 0; // a modeled F on an infusion
     return false;
@@ -3529,6 +3593,107 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
       linCmtBetaJump(wsp.etaS2[(c*E + a)*E + b], wsp.etaF2[(c*E + a)*E + b], whI, amt);
     }
   }
+}
+
+// The interval step of the carry: from record `from` over dt (S1n, S2n).
+static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &wsp,
+                                      rx_solving_options_ind *ind, rx_solving_options *op,
+                                      int idx, int from, double dt, int nE,
+                                      const linCmtBind::ssRec_s *prior, const lcEtaModel &cur,
+                                      std::vector<double> &S1n, std::vector<double> &S2n) {
+  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur);
+  if (!wsp.etaValid) return;
+  const double *A = getAdvan(from);
+  const double *r = prior != NULL ? prior->priorRate : linCmtBcarryRate(ind, op, idx);
+  lc.setRate(const_cast<double*>(r));
+  lc.setDt(dt);
+  lc.linCmtEtaStep(md.th, A, nE, wsp.etaE, md.G, md.GG,
+                   wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data());
+}
+
+// Whether the row's F on linear compartment c has an eta derivative.
+static inline bool linCmtBetaAnyF(const linCmtBind &wsp, int c, int nE) {
+  const int E = wsp.etaE;
+  for (int a = 0; a < nE; a++) {
+    if (wsp.etaF1[c*E + a] != 0.0) return true;
+    for (int b = 0; b < nE; b++) {
+      if (wsp.etaF2[(c*E + a)*E + b] != 0.0) return true;
+    }
+  }
+  return false;
+}
+
+// The eta gradient R1 and Hessian R2 of a steady-state record's amount
+// relative to the solved one (F*amt); empty without a modeled F.  A modeled F
+// on an infusion changes its rate or duration: not followed (invalid).
+static inline void linCmtBetaSsRatio(linCmtBind &wsp, rx_solving_options_ind *ind,
+                                     rx_solving_options *op, int idx, int m, int nE,
+                                     std::vector<double> &R1, std::vector<double> &R2) {
+  const int E = wsp.etaE;
+  int wh, cmt, wh100, whI, wh0;
+  getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+  const int c = cmt - OPT(op, linOffset);
+  if (c < 0 || c >= m || !linCmtBetaAnyF(wsp, c, nE)) return;
+  const stan::math::linCmtStan::etaSsStage &st = wsp.ssRec[idx].seq[0];
+  const double amt = getDose(ind, IND(ind, ix)[idx]);
+  const double f = amt != 0.0 ? st.var/amt : 0.0;
+  if (st.type != linCmtSsBolus || f == 0.0 || !R_FINITE(f)) {
+    wsp.etaValid = 0;
+    return;
+  }
+  R1.assign(wsp.etaF1.begin() + c*E, wsp.etaF1.begin() + (c + 1)*E);
+  R2.assign(wsp.etaF2.begin() + c*E*E, wsp.etaF2.begin() + (c + 1)*E*E);
+  for (double &x : R1) x /= f;
+  for (double &x : R2) x /= f;
+}
+
+// Add the eta derivatives of steady-state record idx to S1n, S2n: its
+// recorded solve replayed with p(eta).
+static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
+                                    rx_solving_options_ind *ind, rx_solving_options *op,
+                                    int idx, int m, int nE, const lcEtaModel &cur,
+                                    std::vector<double> &S1n, std::vector<double> &S2n) {
+  const std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
+  std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
+  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur);
+  for (const stan::math::linCmtStan::etaSsStage &s : seq) {
+    if (!linCmtSameBitsN(s.th, md.th.data(), (int)md.th.size())) wsp.etaValid = 0;
+  }
+  linCmtBetaSsRatio(wsp, ind, op, idx, m, nE, R1, R2);
+  if (!wsp.etaValid) return;
+  lc.linCmtEtaSsStep(md.th, nE, wsp.etaE, md.G, md.GG, seq,
+                     R1.empty() ? NULL : R1.data(), R2.empty() ? NULL : R2.data(),
+                     S1s.data(), S2s.data());
+  for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
+  for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];
+}
+
+// One step of the carry to record idx: its interval, unless a steady state
+// other than an added one (ss = 2) discards it, then its steady state.
+static inline void linCmtBetaStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
+                                  rx_solving_options_ind *ind, rx_solving_options *op,
+                                  int idx, int from, double dt, int m, int nE,
+                                  const lcEtaModel &cur) {
+  const bool ss = idx >= 0 && idx < (int)wsp.ssRec.size() && wsp.ssRec[idx].state != 0;
+  bool added = false;
+  if (ss) {
+    if (wsp.ssRec[idx].state == 2) {
+      wsp.etaValid = 0; // iterated
+      return;
+    }
+    int wh, cmt, wh100, whI, wh0;
+    getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
+    added = wh0 == EVID0_SS2;
+  }
+  const int E = wsp.etaE;
+  std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
+  if (!ss || added) {
+    linCmtBetaInterval(lc, wsp, ind, op, idx, from, dt, nE, ss ? &wsp.ssRec[idx] : NULL,
+                       cur, S1n, S2n);
+  }
+  if (ss) linCmtBetaSsStep(lc, wsp, ind, op, idx, m, nE, cur, S1n, S2n);
+  wsp.etaS1.swap(S1n);
+  wsp.etaS2.swap(S2n);
 }
 
 // The -32 advance: one step of the carry from the previous record.
@@ -3560,25 +3725,18 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   GGcur.swap(wsp.etaGG);
   std::fill(wsp.etaC1.begin(), wsp.etaC1.end(), 0.0);
   std::fill(wsp.etaC2.begin(), wsp.etaC2.end(), 0.0);
-  const double *Guse = NULL, *GGuse = NULL;
-  linCmtBetaInterval(wsp, idx, dt, nE, th, Gcur, GGcur, &Guse, &GGuse);
+  const lcEtaModel cur = {th, Gcur.data(), GGcur.data()};
+  if (nE > 0 && wsp.etaValid) linCmtBetaStep(lc, wsp, ind, op, idx, from, dt, ncmt + oral0, nE, cur);
+  if (nE > 0 && wsp.etaValid) linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE);
   if (nE > 0 && wsp.etaValid) {
-    const double *A = getAdvan(from);
-    const double *r = linCmtBcarryRate(ind, op, idx);
-    lc.setRate(const_cast<double*>(r));
-    lc.setDt(dt);
-    std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
-    double val = 0.0;
-    lc.linCmtEtaStep(th, A, nE, E, Guse, GGuse,
-                     wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(),
-                     wsp.etaC1.data(), wsp.etaC2.data(), &val);
-    wsp.etaS1.swap(S1n);
-    wsp.etaS2.swap(S2n);
+    lc.linCmtEtaConc(th, (getAdvan(idx))[oral0], nE, E, cur.G, cur.GG,
+                     wsp.etaS1.data(), wsp.etaS2.data(), wsp.etaC1.data(), wsp.etaC2.data());
   }
-  // after the step has used the previous row's model (Guse may point at it)
+  // after the step has used the previous row's model
+  for (int i = 0; i < 7; i++) wsp.etaPprev[i] = i < th.size() ? th(i) : 0.0;
+  wsp.etaHavePrev = 1;
   wsp.etaGprev.swap(Gcur);
   wsp.etaGGprev.swap(GGcur);
-  if (nE > 0 && wsp.etaValid) linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE);
   // the next row sets its own inputs (the old previous row's buffers reused)
   wsp.etaG.swap(Gcur);
   wsp.etaGG.swap(GGcur);

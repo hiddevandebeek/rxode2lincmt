@@ -23,6 +23,16 @@
 
 ## New features
 
+- The eta-space carry (`which1 = -30 .. -38`) follows steady-state records
+  (a bolus, an infusion with an interval, a constant infusion; `ss = 1`, 2
+  and 3), to second order: it replays the closed form and advances that
+  solved the record with the row's parameters as functions of eta, including
+  a modeled bioavailability on a steady-state bolus.  A steady-state bolus
+  used to be stepped over from the previous record, which gave wrong
+  derivatives, and a steady-state infusion and `ss = 2` read `NA`.  A steady
+  state solved without the closed form and a modeled bioavailability on a
+  steady-state infusion still read `NA` (#19, #42).
+
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
   d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
   propagator carried with the per-origin decomposition.  The kernel's
@@ -56,6 +66,13 @@
   model that does not set it keeps the stride of 16, as before (#29).
 
 ## Bug fixes
+
+- The eta-space carry divides a row's concentration derivatives by that
+  row's volume.  With a volume that changes between records it used the
+  previous record's on the row of the change.
+
+- `getWh()` reads an `ss = 3` record as `ss = 1`, as rxode2 does; it was not
+  recognised as a steady state.
 
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject

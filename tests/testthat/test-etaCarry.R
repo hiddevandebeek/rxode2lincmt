@@ -115,3 +115,17 @@ test_that("an input a record leaves unset is zero, not the previous record's", {
   .lay <- .ecRows(ifelse(.cs$ev$time < 6, list(.early), list(.late)))
   .ecExpectFd(.cs, 1L, 1L, .lay, 2L)
 })
+
+test_that("the eta carry divides by the row's own volume when the volume changes", {
+  # under locf the step into a row uses the previous row's parameters, but the
+  # row's concentration is over its own volume
+  for (ncmt in 1:3) {
+    for (oral0 in 0:1) {
+      ev <- .hsEv(oral0)
+      th <- .hsTheta(.hsPar(ncmt, oral0), nrow(ev))
+      th[ev$time >= 6, 1] <- th[ev$time >= 6, 1] * 1.3
+      th[ev$time >= 6, 2] <- th[ev$time >= 6, 2] * 0.7
+      .ecExpectFd(list(ev = ev, theta = th), ncmt, oral0, .ecLayoutA(), 3L)
+    }
+  }
+})

@@ -4670,6 +4670,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
   // this row's local parameter model becomes the previous one for the next
   // interval
+  Eigen::Matrix<double, -1, 1> thRow = th; // this row's own (th may change)
   std::vector<double> Gcur, GGcur;
   Gcur.swap(wsp.etaG);
   GGcur.swap(wsp.etaGG);
@@ -4683,17 +4684,20 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
     lc.setRate(const_cast<double*>(r));
     lc.setDt(dt);
     std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
-    double val = 0.0;
+    double Ac = 0.0;
     lc.linCmtEtaStep(th, A, nE, E, Guse, GGuse,
-                     wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(),
-                     wsp.etaC1.data(), wsp.etaC2.data(), &val);
+                     wsp.etaS1.data(), wsp.etaS2.data(), S1n.data(), S2n.data(), &Ac);
     wsp.etaS1.swap(S1n);
     wsp.etaS2.swap(S2n);
+    // before the row's dose: the value the row's output is read at
+    lc.linCmtEtaConc(thRow, Ac, nE, E, Gcur.data(), GGcur.data(),
+                     wsp.etaS1.data(), wsp.etaS2.data(), wsp.etaC1.data(),
+                     wsp.etaC2.data());
   }
+  if (nE > 0 && wsp.etaValid) linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE);
   // after the step has used the previous row's model (Guse may point at it)
   wsp.etaGprev.swap(Gcur);
   wsp.etaGGprev.swap(GGcur);
-  if (nE > 0 && wsp.etaValid) linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE);
   // the next row sets its own inputs (the old previous row's buffers reused)
   wsp.etaG.swap(Gcur);
   wsp.etaGG.swap(GGcur);

@@ -3038,8 +3038,7 @@ namespace stan {
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
-                         double *S1out, double *S2out,
-                         double *C1, double *C2, double *val) const {
+                         double *S1out, double *S2out, double *Ac) const {
         typedef stan::math::fvar<double> fv;
         typedef stan::math::fvar<fv> fvv;
         int m = ncmt_ + oral0_;
@@ -3068,16 +3067,45 @@ namespace stan {
             if (ncmt_ == 1) linCmtStan1<fvv>(g, yp, ka, ret);
             else if (ncmt_ == 2) linCmtStan2<fvv>(g, yp, ka, ret);
             else linCmtStan3<fvv>(g, yp, ka, ret);
-            fvv cp = ret(oral0_) / getVcT<fvv>(th);
+            if (a == 0 && b == 0) *Ac = ret(oral0_).val_.val_;
             for (int i = 0; i < m; i++) {
               if (a == b) S1out[i*eMax + a] = ret(i).val_.d_;
               S2out[(i*eMax + a)*eMax + b] = ret(i).d_.d_;
               S2out[(i*eMax + b)*eMax + a] = ret(i).d_.d_;
             }
+          }
+        }
+      }
+
+      // d/deta and d2/deta2 of the output concentration Ac/Vc of a row, from
+      // the carried amounts after its step (Ac the central amount the step gave),
+      // before the row's own dose.  p0, G, GG are the row's
+      // own parameters and local model: under locf the step ran with the
+      // previous row's, but the row's concentration divides by its own volume.
+      void linCmtEtaConc(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
+                         double Ac, int nE, int eMax,
+                         const double *G, const double *GG,
+                         const double *S1, const double *S2,
+                         double *C1, double *C2) const {
+        typedef stan::math::fvar<double> fv;
+        typedef stan::math::fvar<fv> fvv;
+        int n = ncmt_*2 + oral0_;
+        int c = oral0_;
+        Eigen::Matrix<fvv, Eigen::Dynamic, 1> th(n);
+        for (int a = 0; a < nE; a++) {
+          for (int b = a; b < nE; b++) {
+            for (int k = 0; k < n; k++) {
+              th(k) = fvv(fv(p0(k), G[k*eMax + a]),
+                          fv(G[k*eMax + b],
+                             0.5*(GG[(k*eMax + a)*eMax + b] + GG[(k*eMax + b)*eMax + a])));
+            }
+            fvv y = fvv(fv(Ac, S1[c*eMax + a]),
+                        fv(S1[c*eMax + b],
+                           0.5*(S2[(c*eMax + a)*eMax + b] + S2[(c*eMax + b)*eMax + a])));
+            fvv cp = y / getVcT<fvv>(th);
             if (a == b) C1[a] = cp.val_.d_;
             C2[a*eMax + b] = cp.d_.d_;
             C2[b*eMax + a] = cp.d_.d_;
-            if (a == 0 && b == 0) *val = cp.val_.val_;
           }
         }
       }

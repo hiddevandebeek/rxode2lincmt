@@ -408,6 +408,8 @@ typedef struct linCmtBind_s {
   double originPOut[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   int originPSet = 0;
 } linCmtBind;
+// rxode2's generated models read it at offset 0
+static_assert(offsetof(linCmtBind, hessBlk) == 0, "hessBlk must stay the first member of linCmtBind");
 
 // Allocated on first touch inside the solve; released with the subject in
 // rxFreeInd().  One individual is only ever solved by one thread at a time,

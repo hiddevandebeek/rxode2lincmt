@@ -33,7 +33,7 @@
   stats::setNames(lapply(.nm, function(.x) unlist(lapply(lays, `[[`, .x))), .nm)
 }
 
-.ecRun <- function(ev, theta, ncmt, oral0, passes) {
+.ecRun <- function(ev, theta, ncmt, oral0, passes, locf = FALSE) {
   .linCmtEtaCarrySim(
     as.double(ev$time),
     as.integer(ev$cmt),
@@ -43,7 +43,8 @@
     as.integer(ncmt),
     as.integer(oral0),
     1L,
-    passes
+    passes,
+    locf
   )
 }
 
@@ -90,9 +91,13 @@
 # central finite differences of the advanced concentration (linCmtA()'s
 # `val`) in the first nE directions: list(C1 = records x nE, C2 = records x
 # nE x nE)
-.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3) {
+.ecFd <- function(ev, theta, ncmt, oral0, layout, nE, h1 = 1e-5, h2 = 1e-3, locf = FALSE) {
   .val <- function(eta) {
     .x <- .ecAt(ev, theta, layout, eta, ncmt, oral0)
+    if (locf) {
+      # .hsRun() solves an interval with the record's own parameters only
+      return(.ecRun(.x$ev, .x$theta, ncmt, oral0, list(), locf)$val)
+    }
     .hsRun(.x$ev, .x$theta, ncmt, oral0)$val
   }
   .u <- function(a, h) {
@@ -129,12 +134,24 @@
   list(C1 = pass$C1[, seq_len(nE), drop = FALSE], C2 = .c2)
 }
 
+# the layout of CL = tvCL cov exp(eta_1), V = tvV cov exp(eta_2) (cov within
+# theta): the derivatives change with the record's parameters
+.ecLayoutExp <- function(theta) {
+  .ecRows(lapply(seq_len(nrow(theta)), function(.i) {
+    .p <- theta[.i, 1:2]
+    .ecLayout(
+      data.frame(r = 0:1, a = 0:1, g = .p),
+      data.frame(r = 0:1, a = 0:1, b = 0:1, g = .p)
+    )
+  }))
+}
+
 # the carry against finite differences on every advanced record
-.ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list()) {
-  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)))
+.ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list(), locf = FALSE) {
+  .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)), locf)
   .p <- .r$passes[[length(before) + 1L]]
   .c <- .ecCarry(.p, nE)
-  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE)
+  .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE, locf = locf)
   .w <- !is.na(.r$val)
   testthat::expect_true(sum(.w) > 5L)
   testthat::expect_equal(.c$C1[.w, ], .fd$C1[.w, ], tolerance = 1e-6)

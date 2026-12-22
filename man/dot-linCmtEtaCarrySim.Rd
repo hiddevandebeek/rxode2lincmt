@@ -13,7 +13,8 @@
   ncmt,
   oral0,
   trans,
-  passes
+  passes,
+  locf = FALSE
 )
 }
 \arguments{
@@ -41,6 +42,10 @@ p5, ka at 2*ncmt)), \code{GG} (7 * 16 * 16, element \code{(k*16 + a)*16 + b} is
 d2p_k/deta_a deta_b; only \code{a <= b} is read) and optionally \code{F} (4 * 16)
 and \code{FF} (4 * 16 * 16), the same for each compartment's bioavailability.
 Each may instead hold one such block per record, record-major.}
+
+\item{locf}{solve each record's interval with the previous record's
+parameters, as rxode2 does with \code{covsInterpolation = "locf"} (needs
+\code{trans} 1); \code{val} stays over the record's own volume}
 }
 \value{
 list with \code{val} (solve pass value per record) and \code{passes}, per

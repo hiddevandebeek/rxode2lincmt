@@ -169,6 +169,10 @@
 .ecExpectFd <- function(cs, ncmt, oral0, layout, nE, before = list(), locf = FALSE) {
   .r <- .ecRun(cs$ev, cs$theta, ncmt, oral0, c(before, list(layout)), cs$ss, locf)
   .p <- .r$passes[[length(before) + 1L]]
+  if (length(before) == 0L) {
+    # driven by the solve's own calc_lhs pass, the carry is the output pass's
+    testthat::expect_equal(.r$inSolve, .p, tolerance = 1e-12)
+  }
   .c <- .ecCarry(.p, nE)
   .fd <- .ecFd(cs$ev, cs$theta, ncmt, oral0, layout, nE, ss = cs$ss, locf = locf)
   .w <- !is.na(.r$val)

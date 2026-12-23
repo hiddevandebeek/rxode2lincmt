@@ -414,7 +414,7 @@ namespace lck {
       pTerms(r, y, u, F, Z, PP);
       backAll(r, u);
     }
-    void add1(double amt, int cmt, X& x) const {
+    void add1(const Num& amt, int cmt, X& x) const {
       if (in.oral && cmt == 0) x.d += amt;
       else for (int j = 0; j < n; ++j) x.w[j] += s.L[j][cmt - in.oral] * amt;
     }

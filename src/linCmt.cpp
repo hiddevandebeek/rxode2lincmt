@@ -3075,13 +3075,18 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
 // linCmt.cpp, par_solve.cpp and rxData.cpp share one definition.
 typedef stan::math::fvar<double> linCmtFv;
 
-// Live rate for a carry sentinel: the cached per-idx slot on a re-query
-// (the output pass, where ind->InfusionRate has moved on), otherwise
-// ind->InfusionRate -- also the fallback when the slot was never cached,
-// i.e. a standalone re-query after the subject finished solving.
+// Rate of the interval ending at idx for a carry sentinel: the cached per-idx
+// slot on a re-query (the output pass, where ind->InfusionRate has moved on)
+// and in the solve's own calc_lhs pass (_rxFlag 11), which runs after the
+// row's event but before solvedIdx reaches idx; otherwise ind->InfusionRate
+// -- also the fallback when the slot was never cached, i.e. a standalone
+// re-query after the subject finished solving.
 static inline const double *linCmtBcarryRate(rx_solving_options_ind *ind,
                                              rx_solving_options *op, int idx) {
-  const double *rate = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) ?
+  bool cached = !IND(ind, doSS) &&
+    (IND(ind, solvedIdx) >= idx ||
+     (IND(ind, _rxFlag) == 11 && linCmtBindGet(ind).rateIdx == idx));
+  const double *rate = cached ?
     linCmtBRateSlot(ind, idx, OPT(op, numLin), 0) : getLinRate;
   if (rate == NULL) rate = getLinRate;
   return rate;
@@ -4310,6 +4315,8 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
                                           double p1, double v1, double p2, double p3,
                                           double p4, double p5, double ka) {
   rx_solving_options *op = RXS(rx, op);
+  // the subject's first record starts a solve: the last one's rates are stale
+  if (idx == 0) wsp.rateIdx = -1;
   if (which1 != -1 || which2 != -1) {
     if (wsp.liteIdx == idx) {
       linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);

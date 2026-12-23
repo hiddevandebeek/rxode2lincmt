@@ -51,6 +51,8 @@
   changed within the subject: the rate cache for the stop row was overwritten
   by the calc_lhs pass, which runs after the stop, so the interval ending at
   the stop was advanced with rate 0.  Boluses and values were not affected.
+  The carry driven by the solve's own calc_lhs pass (what rxode2's lhs store
+  keeps) uses the interval's rate too.
   The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
   right too when the next record starts or stops an infusion.
 

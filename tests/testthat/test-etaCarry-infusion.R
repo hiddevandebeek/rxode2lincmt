@@ -67,3 +67,22 @@ test_that("the dose-time read has the rate at each of two records at one time", 
   .fd <- (.hsRunCalls(1e-3, cbind(-1L, -1L)) - .hsRunCalls(-1e-3, cbind(-1L, -1L))) / 2e-3
   expect_equal(.hsRunCalls(0, cbind(-3L, -3L)), .fd, tolerance = 1e-6)
 })
+
+test_that("the lag read is right at two records at one time before an infusion's start or stop", {
+  .p <- .hsPar(1L, 0L)
+  .ev <- function(L) {
+    data.frame(
+      time = c(0, 0.5, 0.5, 1 + L, 3, 3, 5 + L, 6, 8, 8),
+      cmt = c(-1L, -1L, -1L, 0L, -1L, -1L, 0L, -1L, -1L, -1L),
+      amt = 0,
+      rate = c(0, 0, 0, 25, 0, 0, -25, 0, 0, 0)
+    )
+  }
+  .obs <- .ev(0)$cmt < 0
+  .run <- function(L, w) {
+    .hsRun(.ev(L), .p, 1L, 0L, useB = TRUE, calls = w, lagMask = 1L, originMask = 1L)$calls[.obs, 1]
+  }
+  .val <- cbind(-1L, -1L)
+  .fd <- (.run(1e-3, .val) - .run(-1e-3, .val)) / 2e-3
+  expect_equal(.run(0, cbind(-9L, 7L)), .fd, tolerance = 1e-6)
+})

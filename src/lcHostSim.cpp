@@ -5,6 +5,7 @@
 // offsets and host functions are restored after.
 #define R_NO_REMAP
 #include <Rcpp.h>
+#include <functional>
 #include <vector>
 #include <cstring>
 #include "lcHost.h"
@@ -107,6 +108,8 @@ struct lcSim {
   bool hostIni = true;
   // rxode2's calc_lhs pass at each row of the solve, after the row's event
   bool lhsInSolve = false;
+  // what that pass runs at row i; empty for the value call alone
+  std::function<void(int)> lhsRow;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -303,7 +306,11 @@ struct lcSim {
     if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;
-      call(i, -1, useB ? -1 : 0);
+      if (lhsRow) {
+        lhsRow(i);
+      } else {
+        call(i, -1, useB ? -1 : 0);
+      }
       ind._rxFlag = 1;
     }
     ind.doSS = 0;
@@ -569,7 +576,8 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //'   Each may instead hold one such block per record, record-major.
 //' @return list with `val` (solve pass value per record) and `passes`, per
 //'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
-//'   column `a*16 + b` is d2C/deta_a deta_b)
+//'   column `a*16 + b` is d2C/deta_a deta_b); `inSolve` is the same list for
+//'   the first layout, driven by the solve's own calc_lhs pass
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtEtaCarrySim)]]
@@ -607,6 +615,12 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
     C2s.push_back(NumericMatrix(n, E*E));
     out[p] = List::create(_["C1"] = C1s[p], _["C2"] = C2s[p]);
   }
+  // the solve's own calc_lhs pass drives the first layout (its reads are what
+  // rxode2's lhs store keeps)
+  NumericMatrix C1in(n, E), C2in(n, E*E);
+  if (!layouts.empty()) {
+    sim.lhsRow = [&](int i) { lcSimEtaRow(sim, i, layouts[0], C1in, C2in); };
+  }
   sim.bind();
   sim.solvePass(val);
   sim.ind._rxFlag = 11;
@@ -617,5 +631,6 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
     }
   }
   sim.unbind();
-  return List::create(_["val"] = val, _["passes"] = out);
+  return List::create(_["val"] = val, _["passes"] = out,
+                      _["inSolve"] = List::create(_["C1"] = C1in, _["C2"] = C2in));
 }

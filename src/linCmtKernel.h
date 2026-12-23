@@ -70,10 +70,12 @@ namespace lck {
   template <class T> struct InvDiv { enum { v = 0 }; };
   template <int NM> struct InvDiv<stan::math::jet<NM, 2> > { enum { v = 1 }; };
 
+  // Micro::off and Rec::off of a steady state found while central is off: everything but the depot is empty there
+  constexpr int OFF_SS = 4;
   template <class T> struct Micro {
     int ncmt, oral;
     T ka, k10, k12, k21, k13, k31;
-    int off = 0;               // turned-off compartments (bit 0 depot, bit 1 central): their amounts are held
+    int off = 0;               // OFF_SS, or turned-off compartments (bit 0 depot, bit 1 central): their amounts are held
     T h12 = T(0.0), h13 = T(0.0);  // central off: k12, k13 of the held amount (the ones above are then 0)
   };
 
@@ -982,7 +984,7 @@ namespace lck {
   }
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
-    if (dp.mc.off) { propOff(dp, y0, rd, rc, t, y); return; }
+    if (dp.mc.off & 3) { propOff(dp, y0, rd, rc, t, y); return; }
     if (shortStep(dp, t)) {
       propShort(dp, y0, rd, rc, t, y);
       return;
@@ -1013,7 +1015,7 @@ namespace lck {
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
                                     double t, T *y, PropCache<T>& pc) {
-    if (dp.mc.off) propOff(dp, y0, rd, rc, t, y);
+    if (dp.mc.off & 3) propOff(dp, y0, rd, rc, t, y);
     else if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
     else applyProp(pc.get(dp, needOf(rd, rc), t), dp, y0, rd, rc, y);
   }

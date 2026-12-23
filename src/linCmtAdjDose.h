@@ -66,7 +66,7 @@ namespace lck {
     for (size_t k = 0; k < R.size(); ++k) {
       const Rec& r = R[k];
       DoseSeg& s = q.seg[k];
-      s.dt = r.dt; s.b = (int)k; s.off = r.off; s.ss = r.ss != 0 ? (int)k : -1; s.e0 = (int)q.ev.size();
+      s.dt = r.dt; s.b = (int)k; s.off = r.off & 3; s.ss = r.ss != 0 ? (int)k : -1; s.e0 = (int)q.ev.size();
       q.rb[2 * k] = r.rd; q.rb[2 * k + 1] = r.rc;
       const bool drops = hasDrop(r);
       if (drops || (r.ss == 0 && r.amt != 0.0)) put(r, r.cmt, r.ss == 0 ? r.amt : 0.0, drops);

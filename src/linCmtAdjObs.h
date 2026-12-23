@@ -15,6 +15,7 @@
 #include "linCmtAdjApi.h"
 #include "linCmtDd.h"
 #include <algorithm>
+#include <deque>
 
 namespace lck {
   // Divided differences of nu -> exp(nu dt) at up to 5 of the nodes 0 .. 2 (modes), DEP (-ka), ONE (0: a rate).

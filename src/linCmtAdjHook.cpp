@@ -438,9 +438,13 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
 
 // ---- the weighted sums to the third order (linCmtThird.h) ----------------------------------------------------------
 namespace {
-  bool thirdArgsOk(const linCmtThirdArgs *a) {
-    const bool in = a->trans == 1 && (a->order == 2 || a->order == 3) && a->nObs > 0 && a->nW > 0 && a->obsRow && a->w && a->out;
-    return in && modelOk(a) && lanesOk(a);
+  bool thirdCallOk(const linCmtThirdArgs *a) {
+    const bool order = a->order == 2 || a->order == 3;
+    return a->trans == 1 && order && a->nObs > 0 && a->nW > 0 && a->obsRow && a->w && a->out && modelOk(a);
+  }
+  bool thirdArgsOk(const linCmtThirdArgs *a) { return thirdCallOk(a) && lanesOk(a); }
+  bool thirdDoseArgsOk(const linCmtThirdArgs *a, int *mk) {
+    return thirdCallOk(a) && a->lane && doseLanesOk(a, mk) && a->nLane <= lck::Ser3::MAXN;
   }
   // q: the events and steps; its lanes, the slots (those of in) first
   int thirdRun(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, linCmtThirdArgs *a) {
@@ -493,8 +497,7 @@ extern "C" int linCmtThirdRows(const void *rows, int nt, linCmtThirdArgs *a) {
 extern "C" int linCmtThirdDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtThirdArgs *a) {
   a->why = 1;
   int mk = 0;
-  const bool in0 = a->trans == 1 && (a->order == 2 || a->order == 3) && a->nObs > 0 && a->nW > 0 && a->obsRow && a->w && a->out && a->lane && a->th;
-  if (nt < 1 || !in0 || !modelOk(a) || !doseLanesOk(a, &mk) || a->nLane > lck::Ser3::MAXN) return 0;
+  if (nt < 1 || !thirdDoseArgsOk(a, &mk)) return 0;
   lck::DoseSeq q;
   lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
   DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};

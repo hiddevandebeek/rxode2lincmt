@@ -21,7 +21,10 @@
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
 - `linCmtThird()` returns weighted sums of the concentration with their derivatives in the slots to the third order,
   from the same tape and the same dosing records as `linCmtAdjObs()`.  Both give an observation right behind a dosing
-  record a row of its own.
+  record a row of its own.  An estimated `f()`, `alag()`, `rate()` or `dur()` is a lane there too, in `linCmtThird()` to
+  the third order (`laneVal`, layout version 2), and `order = 2` gives the sums without their third derivatives.
+- `linCmtAdjTape(ind, 2)` starts a tape for a model that reads no `linCmt()` derivative: its rows are solved for their
+  amounts only.
 - The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
   off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and
   sensitivities are exact.  It needs an rxode2 that gives `ind->on` to rxode2lincmt.

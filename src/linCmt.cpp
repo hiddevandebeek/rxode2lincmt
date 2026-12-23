@@ -4033,6 +4033,10 @@ extern "C" void linCmtAdjValueOnly(int on) {
   linCmtTapeValue = on;
 }
 
+static inline bool linCmtTapeAmounts(const linCmtBind &wsp) {
+  return wsp.tapeOn == 2 || (wsp.tapeOn && linCmtTapeValue);
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -4069,7 +4073,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
-  if (adRow && (wsp.tapeOn == 2 || (wsp.tapeOn && linCmtTapeValue))) {  // nothing reads the row's derivatives: the sweep gives them
+  if (adRow && linCmtTapeAmounts(wsp)) {  // nothing reads the row's derivatives: the sweep gives them
     lcb.lc.valuePass(thetaSens, lcb.fx);
     return;
   }

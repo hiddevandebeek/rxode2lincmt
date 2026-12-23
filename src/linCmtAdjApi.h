@@ -37,8 +37,9 @@ typedef struct {
 #define LINCMT_ADJ_OBS_VERSION 2  // 2: laneVal, the dose lanes
 #define LINCMT_ADJ_OBS_LAYOUT (LINCMT_ADJ_OBS_VERSION * 1000 + (int)sizeof(linCmtAdjObsArgs))
 /* Weighted sums of the concentration of one subject, S_l = sum_o w[l][o] C(o), and their derivatives in the lanes'
- * slots (and dose parameters) to the third order ("linCmtThird"), over the same tape: out[l] holds the value, the first derivatives [i], the
- * second [i >= j] and the third [i >= j >= k], 1 + N + N(N+1)/2 + N(N+1)(N+2)/6 numbers, N = nLane. */
+ * slots (and dose parameters) to the third order ("linCmtThird"), over the same tape: out[l] holds the value, the first
+ * derivatives [i], the second [i >= j] and the third [i >= j >= k], 1 + N + N(N+1)/2 + N(N+1)(N+2)/6 numbers,
+ * N = nLane. */
 typedef struct {
   int ncmt, oral, trans;   /* trans 1 only */
   const double *th;

@@ -45,7 +45,6 @@
 
 namespace stan {
   namespace math {
-
     using std::exp;
     using stan::math::exp;
     using std::sqrt;
@@ -100,6 +99,7 @@ namespace stan {
 
     struct linCmtStan {
       int ncmt_, oral0_, trans_, id_;
+      int off_ = 0;  // turned-off compartments of the row being solved (lck::Micro::off)
       double *rate_; // This comes from the ode system
       double *A_;    // This comes from the ode system
       double *Asave_; // This comes from the ode system
@@ -831,6 +831,11 @@ namespace stan {
         mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
         mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
         mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
+        mc.off = off_;
+        if (off_ & 2) {
+          mc.h12 = mc.k12; mc.h13 = mc.k13;
+          mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0);
+        }
         return mc;
       }
 
@@ -1330,7 +1335,7 @@ namespace stan {
 
       void ctxKeyBegin() {
         ctxKey_.clear();
-        ctxKey_.push_back(ncmt_*1000 + oral0_*100 + trans_);
+        ctxKey_.push_back(off_*10000 + ncmt_*1000 + oral0_*100 + trans_);
         ctxKey_.push_back(numDiff_);
       }
 
@@ -2034,6 +2039,9 @@ namespace stan {
       //' any dosing regimen (bolus, infusion or steady state).  It holds only
       //' while every dose feeding the system carries that same L.
       //'
+      //' Templated on the scalar: a jet (see linCmtJet.h) carries d(dA/dt)/d(theta) when the
+      //' amounts and the micro constants are jets.
+      //'
       //' @param A Current amounts.
       //' @param g Micro-constant matrix from `macros2micros()`.
       //' @param ka Absorption rate (ignored when not oral).
@@ -2041,10 +2049,11 @@ namespace stan {
       //' @param out Filled with dA/dt; resized by the caller.
       //'
       //' @return nothing, updates `out` instead
-      void dAdt(const Eigen::Matrix<double, Eigen::Dynamic, 1>& A,
-                const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                double ka, const double *rate,
-                Eigen::Matrix<double, Eigen::Dynamic, 1>& out) const {
+      template <typename T>
+      void dAdt(const Eigen::Matrix<T, Eigen::Dynamic, 1>& A,
+                const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                const T& ka, const double *rate,
+                Eigen::Matrix<T, Eigen::Dynamic, 1>& out) const {
         const int c = oral0_;  // central compartment index
         out.setZero();
         if (oral0_) {
@@ -2082,15 +2091,16 @@ namespace stan {
       //' @param out Filled with the advanced vector.
       //'
       //' @return nothing, updates `out` instead
-      void advanceWithRate(const Eigen::Matrix<double, Eigen::Dynamic, 1>& in,
-                           const Eigen::Matrix<double, Eigen::Dynamic, 2>& g,
-                           double ka, const double *rate,
-                           Eigen::Matrix<double, Eigen::Dynamic, 1>& out) {
+      template <typename T>
+      void advanceWithRate(const Eigen::Matrix<T, Eigen::Dynamic, 1>& in,
+                           const Eigen::Matrix<T, Eigen::Dynamic, 2>& g,
+                           T ka, const double *rate,
+                           Eigen::Matrix<T, Eigen::Dynamic, 1>& out) {
         double *saveRate = rate_;
         rate_ = const_cast<double*>(rate);
         out.resize(ncmt_ + oral0_);
         out.setZero();
-        linCmtStep<double>(g, in, ka, out);
+        linCmtStep<T>(g, in, ka, out);
         rate_ = saveRate;
       }
 

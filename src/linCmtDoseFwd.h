@@ -34,6 +34,7 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
   const int stride = 16 * lck::DOSE_DIRS, n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
   const int raw = idx < 0 ? -1 : IND(ind, ix)[idx];
   if (slot >= stride || raw < 0 || raw >= n) return;
+  if (d.atRec) { d.wr[(size_t)raw * stride + slot] = v; return; }
   if (idx < d.wLast) { d.wN = 0; d.wHave.clear(); }  // a new pass
   d.wLast = idx;
   if (d.wHave.size() < (size_t)n) { d.wHave.resize(n, 0); d.w.resize((size_t)n * stride, 0.0); }
@@ -43,17 +44,40 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
   d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
 }
 
-// The f() of a dosing record and, with directions, its weights.  false: the model gave none, or the row they were taken
-// on does not read the record's own covariates (a lag, doses at one time), so they would be wrong: the reads are NA
-static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
+// The weights of dosing record raw (sorted position at) with its own covariates, which rxode2 reads alag(), rate() and
+// dur() with: the model's lines are run there once per solve.  NULL: rxode2 cannot
+static const double *linCmtFwdAtRecord(LinCmtDoseFwd &d, int at, int raw) {
+  const size_t stride = 16 * lck::DOSE_DIRS, n = d.wHave.size();
+  if (_lcDoseLhs == NULL) return NULL;
+  if (d.wrHave.size() < n) { d.wrHave.resize(n, 0); d.wr.resize(n * stride, 0.0); }
+  if (!d.wrHave[raw]) {
+    std::fill(d.wr.begin() + raw * stride, d.wr.begin() + (raw + 1) * stride, 0.0);
+    d.atRec = true;
+    d.wrHave[raw] = _lcDoseLhs(d.ind, at) != 0;
+    d.atRec = false;
+  }
+  return d.wrHave[raw] ? &d.wr[raw * stride] : NULL;
+}
+
+// The f() of a dosing record and, with directions, its weights.  false: rxode2 gave none, the reads are NA
+static bool linCmtFwdRec(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (r.type == lck::DoseRec::STOP || r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET ||
       r.type == lck::DoseRec::ON) return true;
   s.b.applied(r, linCmtFwdF(d.ind, r.at));
   if (d.dirs == 0) return true;
   const int raw = IND(d.ind, ix)[r.at];
   if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
-  if (_lcDoseCovMoves == NULL || _lcDoseCovMoves(d.ind, r.at)) return false;
-  s.b.weights(r.cmt, &d.w[(size_t)(raw * 16 + r.cmt * 4) * lck::DOSE_DIRS]);
+  const double *rec = linCmtFwdAtRecord(d, r.at, raw);
+  if (rec == NULL) return false;
+  // f() is read where the dose arrives (the output row's weights); alag(), rate() and dur(), and the f() that gives an
+  // infusion its length or rate, at the record
+  double p[4 * lck::DOSE_DIRS];
+  std::copy(rec + r.cmt * 4 * lck::DOSE_DIRS, rec + (r.cmt + 1) * 4 * lck::DOSE_DIRS, p);
+  if (r.type != lck::DoseRec::FIXED_RATE && r.type != lck::DoseRec::MODEL_RATE && r.type != lck::DoseRec::MODEL_DUR) {
+    const double *row = &d.w[(size_t)(raw * 16 + r.cmt * 4 + lck::DOSE_F) * lck::DOSE_DIRS];
+    std::copy(row, row + lck::DOSE_DIRS, p + lck::DOSE_F * lck::DOSE_DIRS);
+  }
+  s.b.weights(r.cmt, p);
   return true;
 }
 
@@ -85,6 +109,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   d.ind = ind; d.oral = oral; d.dirs = 0; d.moded = false;
   // keep weights only when the model gave this record's before its linCmt() call
   if (d.wLast != IND(ind, idx)) { d.wN = 0; d.wHave.clear(); d.wLast = -1; }
+  d.wrHave.clear();
   const int mask = OPT(op, linCmtOriginMask) >> 8;
   for (int l = 0; l < 4 * m; ++l) {
     if ((mask & (1 << l)) == 0) continue;

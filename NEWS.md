@@ -2,10 +2,10 @@
 
 ## New features
 
-* A per-dose derivative of `f()`, `alag()`, `rate()` or `dur()` is `NA` when the row where the dose acts
-  reads other covariates than the dose record (for instance a covariate that changes inside the lag
-  window); it was a wrong number.  Likewise while a modeled `rate()` or `dur()` infusion runs over a data record
-  whose covariates change its value or derivative (rxode2 re-reads them there).
+* A per-dose derivative is taken with the covariates rxode2 reads the parameter with (the dose record's for
+  `alag()`, `rate()` and `dur()`), also when they differ from those of the row where a lagged dose acts.  It is `NA`
+  while a modeled `rate()` or `dur()` infusion runs over a data record whose covariates change its value or
+  derivative (rxode2 re-reads them there).
 
 - The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
   off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and
@@ -20,8 +20,6 @@
 - The derivative of a dose parameter may differ between the doses of a subject (a covariate or an occasion on `alag()`,
   an additive term): each record gives `d(parameter)/d(direction)` with `linCmtB(which1 = -37)` and a negative
   `which2`, and `which1 = -16` reads by direction (`"doseDirs"` in `.linCmtCapabilities()`).
-  It is taken on the row where the dose acts: a covariate in it must not change between a lagged dose's data time
-  and the time it is given.
 
 ## Performance
 

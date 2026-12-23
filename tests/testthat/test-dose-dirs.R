@@ -64,7 +64,7 @@
 
 .dirsOde <- function(cmd) paste(c("d/dt(central)=-cl/v*central", "cp=central/v", cmd), collapse = "\n")
 
-test_that("alag() that differs between the doses: exact, NA with a covariate step inside the lag window", {
+test_that("alag() that differs between the doses: exact, also with a covariate step inside the lag window", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   lag <- "exp(e1*(occ==1) + e2*(occ==2) + bl*WT)"
@@ -73,10 +73,10 @@ test_that("alag() that differs between the doses: exact, NA with a covariate ste
   odeMod <- rxode2::rxode2(.dirsOde(cmd))
   p <- c(cl = 0.4, v = 3, e1 = -0.7, e2 = -0.4, bl = 0.25)
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 6, c(0.3, 0.8)))
-  skip_if(all(is.na(er)), "needs an rxode2 with rxode2LinCmtDoseRec() and rxode2LinCmtDoseCovMoves()")
+  skip_if(all(is.na(er)), "needs an rxode2 with rxode2LinCmtDoseRec() and rxode2LinCmtDoseLhs()")
   expect_true(all(er < 1e-5))
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 0.1, c(0.3, 0.8)))
-  expect_true(all(is.na(er)))
+  expect_true(all(er < 1e-5))
 })
 
 test_that("modeled dur(): NA once a data record of the running infusion has another derivative", {
@@ -89,7 +89,7 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
   p <- c(cl = 0.4, v = 3, tdur = 0.7, ad = 0)
   # WT changes between the infusions (they last 2 h)
   er <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 6, c(0.3, 0.8)))
-  skip_if(all(is.na(er)), "needs an rxode2 with rxode2LinCmtDoseRec() and rxode2LinCmtDoseCovMoves()")
+  skip_if(all(is.na(er)), "needs an rxode2 with rxode2LinCmtDoseRec() and rxode2LinCmtDoseLhs()")
   expect_true(all(er < 1e-5))
   # and during the first one: with ad = 0 the two dur() are equal, d dur / d ad is not
   z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))

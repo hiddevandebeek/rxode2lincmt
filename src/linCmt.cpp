@@ -396,6 +396,10 @@ struct LinCmtDoseFwd {
   std::vector<double> w;
   std::vector<unsigned char> wHave;
   int wN = 0, wLast = -1;
+  // ... and as each dosing record's own covariates give them (linCmtFwdAtRecord()); atRec: that is being run
+  std::vector<double> wr;
+  std::vector<unsigned char> wrHave;
+  bool atRec = false;
   // dirs > 0: the lanes are that many directions; moded: that is settled
   int dirs = 0, oral = 0;
   bool moded = false;
@@ -4123,6 +4127,8 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   if (which1 == -20 || which1 == -21) {
     return linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
   }
+  // the model's lines run again for a dosing record: only the weights it gives are taken
+  if (wsp.fwd.atRec && !(which1 == -37 && which2 < 0)) return 0.0;
   int _tid = lcIndThread(ind, (int)__linCmtB.size());
   linB_t &lcb = __linCmtB[_tid];
   lcb.lc.off_ = linCmtOffMask(ind, RXS(rx, op), oral0);

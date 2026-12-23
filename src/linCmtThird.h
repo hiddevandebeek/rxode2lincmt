@@ -236,11 +236,25 @@ namespace lck {
       if (k.ss == 3) { plateau(k); return; }
       if (k.ss == 1) {
         dose(k.cmt, k.amt);
-      } else {
-        advance(row(k.tinf, k.rd, k.rc));
-        if (k.tau > k.tinf) advance(row(k.tau - k.tinf, 0.0, 0.0));
+        fixedPoint(k.tau);
+        return;
       }
+      // tinf = nr tau + rest, as ssInfusion(): the nr that always overlap are an infinite infusion, the rest repeats
+      const double nr = k.tau > 0.0 && k.tinf > k.tau ? std::floor(k.tinf / k.tau) : 0.0, rest = k.tinf - nr * k.tau;
+      advance(row(rest, k.rd, k.rc));
+      if (k.tau > rest) advance(row(k.tau - rest, 0.0, 0.0));
       fixedPoint(k.tau);
+      if (nr > 0.0) addPlateau(k, nr);
+    }
+    void addPlateau(const Rec& k, double nr) {
+      double z0[48], d0[4];
+      std::copy(&z[0][0][0], &z[0][0][0] + 48, z0); std::copy(d, d + 4, d0);
+      Rec all = k;
+      all.rd *= nr; all.rc *= nr;
+      clear();
+      plateau(all);
+      for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
+      for (int b = 0; b < 4; ++b) d[b] += d0[b];
     }
     // a carried steady state (rxode2 ss = 2) is added to the amounts
     void steadyAt(const Rec& k) {

@@ -125,6 +125,14 @@ namespace lck {
       }
       return f;
     }
+    // what of a stop's time depends on the solved length of the infusion of type
+    void stopTimes(Inf& f, int type, double F) const {
+      const double len = clock - f.t0;
+      if (type == DoseRec::FIXED_RATE) f.t1[DOSE_F] = len / F;
+      if (type != DoseRec::MODEL_RATE) return;          // length f amt / rate, f() possibly fixed, without a lane
+      f.t1[DOSE_RATE] = -len / f.r;
+      f.t2[DOSE_RATE][DOSE_RATE] = 2.0 * len / (f.r * f.r);
+    }
     void lanes(DoseEv& e, const double *t1, const double (*t2)[4], const double *d1, const double *m1) const {
       for (int i = 0; i < 4; ++i) {
         if (at[e.cmt][i] < 0) continue;
@@ -167,7 +175,7 @@ namespace lck {
         if (r.on < 0 || !inf[r.on].on) break;
         f = inf[r.on];
         inf[r.on].on = false;
-        if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / F;
+        stopTimes(f, kind[r.on], F);
         addRate(f, -1.0);
         lanes(e, f.t1, f.t2, none, none);
         break;
@@ -177,7 +185,7 @@ namespace lck {
         lanes(e, lag, nullptr, none, none);
       }
       inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
-      fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
+      kind.push_back(r.type);
       e.b1 = cur;
       for (double x : e.drop) e.drops = e.drops || x != 0.0;
       q.ev.push_back(e);
@@ -190,7 +198,7 @@ namespace lck {
       clock += dt;
     }
   private:
-    std::vector<char> fixedRate;
+    std::vector<int> kind;                              // per record: its type
   };
 }  // namespace lck
 #endif

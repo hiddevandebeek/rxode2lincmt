@@ -168,6 +168,12 @@ namespace lck {
       if (used == v.size()) v.emplace_back();
       return v[used++];
     }
+    void trim() {  // a long profile's elements are not kept for the life of the thread
+      if (v.size() <= 256) return;
+      v.resize(256);
+      v.shrink_to_fit();
+      used = 0;
+    }
   };
   template <class Num> struct ObsScratch {                                   // one per thread
     ObsPool<ObsTab<Num> > tab;
@@ -461,7 +467,7 @@ namespace lck {
     }
     void close(double tau, X& x, bool lane) {
       const Tab& t = *row(tau, 0.0, 0.0).t;
-      if (in.oral) x.d /= -Real<Num>::expm1(-s.ka * tau);
+      if (in.oral) x.d = over(x.d, -Real<Num>::expm1(-s.ka * tau), lane);  // ka = 0: as a mode of rate 0
       for (int i = 0; i < n; ++i)
         x.w[i] = over(x.w[i] + (in.oral ? c[i] * t.f2[i][D] * x.d : 0.0), -Real<Num>::expm1(s.mu[i] * tau), lane);
     }
@@ -471,11 +477,30 @@ namespace lck {
         u.w[i] = over(u.w[i], -Real<Num>::expm1(s.mu[i] * tau));
         if (in.oral) u.d += c[i] * t.f2[i][D] * u.w[i];
       }
-      if (in.oral) u.d /= -Real<Num>::expm1(-s.ka * tau);
+      if (in.oral) u.d = over(u.d, -Real<Num>::expm1(-s.ka * tau));
+    }
+    // an infusion longer than its interval (tinf = n tau + r), as the kernel's ssInfusion() takes it: the n that always
+    // overlap are an infinite infusion at n times the rate (all), the rest one of length r.  The sweep is linear
+    static bool overlaps(const Rec& k, Rec& all, Rec& rest) {
+      if (!(k.ss == 2 && k.tau > 0.0 && k.tinf > k.tau)) return false;
+      const double nr = std::floor(k.tinf / k.tau);
+      all = rest = k;
+      all.ss = 3; all.rd *= nr; all.rc *= nr;
+      rest.tinf -= nr * k.tau;
+      return true;
     }
     // the steady state y of record k; at[]: the state at the start of the cycle's rows
     void ssForward(const Rec& k, St& y, St *at) {
       if (k.ss == 3) { ssInfinite(k, y); return; }
+      Rec all, rest;
+      if (overlaps(k, all, rest)) {
+        St yc;
+        ssForward(rest, y, at);
+        ssInfinite(all, yc);
+        axpy(1.0, yc.x, y.x);
+        for (int e = 0; e < m; ++e) axpy(1.0, yc.T[e], y.T[e]);
+        return;
+      }
       const Row *r[2];
       const int nr = cycle(k, r);
       y = St();
@@ -489,6 +514,15 @@ namespace lck {
     }
     void ssReverse(const Rec& k, const St *at, const St& y, Cs& u) {
       if (k.ss == 3) { ssInfiniteAdj(k, y, u); return; }
+      Rec all, rest;
+      if (overlaps(k, all, rest)) {  // both parts from the same costates at the record
+        St yc;
+        ssInfinite(all, yc);
+        Cs v = u;
+        ssInfiniteAdj(all, yc, v);
+        ssReverse(rest, at, y, u);
+        return;
+      }
       const Row *r[2];
       const int nr = cycle(k, r);
       closeAdj(k.tau, u.h);
@@ -505,10 +539,10 @@ namespace lck {
     void ssInfinite(const Rec& k, St& y) const {
       const Num ka = s.ka;
       y = St();
-      if (in.oral) y.x.d = k.rd / ka;
+      if (in.oral) y.x.d = over(Num(k.rd), ka, false);  // ka = 0 and nothing into the depot: empty
       for (int j = 0; j < n; ++j) y.x.w[j] = over(-s.L[j][0] * (k.rd + k.rc), s.mu[j], false);
       for (int e = 0; e < m; ++e) {
-        if (e == dl) { y.T[e].d = -y.x.d / ka; continue; }  // the flow out of the depot stays rd
+        if (e == dl) { y.T[e].d = over(-y.x.d, ka); continue; }  // the flow out of the depot stays rd
         for (int i = 0; i < n; ++i) {
           Num v = 0.0;
           for (int j = 0; j < n; ++j) v += B[e][i][j] * y.x.w[j];
@@ -521,7 +555,7 @@ namespace lck {
         for (int i = 0; i < n; ++i) v.w[i] = over(v.w[i], -s.mu[i]);
         if (!in.oral) return;
         for (int i = 0; i < n; ++i) v.d += c[i] * v.w[i];
-        v.d /= s.ka;
+        v.d = over(v.d, s.ka);
       };
       auto ka1 = [&](const X& v, const X& x) {
         Num q = -v.d;
@@ -696,8 +730,13 @@ namespace lck {
       bool have = false;
       for (int z = 0; z < m - mk; ++z) {
         const double *bz = DoseSeq::r1(b, z);
-        if (!DoseSeq::any(bz)) continue;
         const int e = mk + z;
+        // b_zy, also where b_z is 0 (f() = 0)
+        for (int y = 0; y < m - mk; ++y) {
+          const double *bzy = q.r2(b, z, y);
+          if (DoseSeq::any(bzy)) pair(e, mk + y, forced(row(dt, bzy[0], bzy[1]), bzy), u, false);
+        }
+        if (!DoseSeq::any(bz)) continue;
         const Row& r = row(dt, bz[0], bz[1]);
         if (!have) slotSum(u, al);
         have = true;
@@ -709,8 +748,6 @@ namespace lck {
         }
         if (dl >= 0) { HTd[e] += kaRate(r, u.h); Pk += kaRate(r, u.a[e]); v += kaRate(r, u.a[dl]); }
         pd[e] += v;
-        for (int y = 0; y < m - mk; ++y)
-          if (DoseSeq::any(q.r2(b, z, y))) pair(e, mk + y, forced(r, q.r2(b, z, y)), u, false);
       }
     }
     void slotSum(const Cs& u, Num (*al)[3]) const {
@@ -779,6 +816,7 @@ namespace lck {
         }
       }
       collect(H, p);
+      tab.trim(); rows.trim();
     }
     void seedObs(size_t o, const double *wH, const double *wA, Cs& u) const {
       for (int j = 0; j < n; ++j) {

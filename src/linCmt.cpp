@@ -4057,7 +4057,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
-  if (adRow && wsp.tapeOn && linCmtTapeValue) {  // nothing reads the row's derivatives: the sweep gives them
+  if (adRow && (wsp.tapeOn == 2 || (wsp.tapeOn && linCmtTapeValue))) {  // nothing reads the row's derivatives: the sweep gives them
     lcb.lc.valuePass(thetaSens, lcb.fx);
     return;
   }
@@ -4806,7 +4806,8 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   }
 }
 
-// The subject's adjoint tape: on = 1 starts a fresh one, 0 frees it.  linCmtAdjTapeRows gives the rows.
+// The subject's adjoint tape: on = 1 starts a fresh one, 2 one of a model that reads no linCmt() derivative (its rows
+// are solved for their amounts only), 0 frees it.  linCmtAdjTapeRows gives the rows.
 extern "C" void linCmtAdjTape(rx_solving_options_ind *ind, int on) {
   linCmtBind &wsp = linCmtBindGet(ind);
   wsp.tape.clear();

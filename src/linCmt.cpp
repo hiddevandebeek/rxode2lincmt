@@ -4901,11 +4901,11 @@ struct LinCmtObsTape {
   }
 };
 // a last steady-state dose no solve started from: an observation behind it reads its row
-static void linCmtTapeLastSs(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int m,
+static void linCmtTapeLastSs(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int m, int oral0,
                              const int *obsRow, int nObs) {
   if (!wsp.tapeSs.on || wsp.tapeIter) return;
   const int *o = std::upper_bound(obsRow, obsRow + nObs, wsp.tapeSs.idx);
-  if (o != obsRow + nObs) linCmtTapeSsRow(wsp, ind, op, m);
+  if (o != obsRow + nObs) linCmtTapeSsRow(wsp, ind, op, m, oral0);
 }
 // its rows; NULL with why set: refused
 static const lck::TapeRow *linCmtTapeObs(rx_solving_options_ind *ind, int m, int central, const int *obsRow, int nObs,
@@ -4913,7 +4913,7 @@ static const lck::TapeRow *linCmtTapeObs(rx_solving_options_ind *ind, int m, int
   static thread_local std::vector<lck::TapeRow> full;
   linCmtBind &wsp = linCmtBindGet(ind);
   rx_solving_options *op = RXS(getRxSolve_(), op);
-  linCmtTapeLastSs(wsp, ind, op, m, obsRow, nObs);
+  linCmtTapeLastSs(wsp, ind, op, m, central, obsRow, nObs);
   *why = 4;
   if (wsp.tapeBad || wsp.tapeIter) return NULL;
   LinCmtObsTape t{ind, op, wsp.tape, full, m, central, OPT(op, linOffset), false, false, 0};

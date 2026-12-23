@@ -153,7 +153,7 @@ test_that("observation rows outside the subject's records are refused", {
 test_that("an overlapping steady-state infusion equals its long history, to the third order", {
   # tau = 12, tinf = 30: three infusions run for the first 6 h of an interval, two for the other 6
   tail <- list(.rrec(3, rc = 30), .rrec(5, rc = 20), .rrec(6, rc = 10))
-  history <- c(rep(list(.rrec(6, rc = 30), .rrec(6, rc = 20)), 60), tail)
+  history <- c(rep(list(.rrec(6, rc = 30), .rrec(6, rc = 20)), 160), tail)
   steady <- c(list(.rrec(0, rc = 10, ss = 2, tau = 12, tinf = 30)), tail)
   for (ncmt in 1:2) {
     th <- .rth(ncmt, 0)

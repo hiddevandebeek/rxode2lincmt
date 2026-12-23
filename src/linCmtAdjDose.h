@@ -23,7 +23,7 @@ namespace lck {
   // duration) before f(), or the rate of a fixed infusion before f(); rate: the rate of a modeled infusion; on: the
   // start of the infusion a STOP ends (-1: none is running)
   struct DoseRec {
-    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP, ON };
+    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP, ON, ZERO_DUR };
     int at, type, cmt;
     double amt, rate;
     int on;
@@ -278,6 +278,12 @@ namespace lck {
       case DoseRec::REPLACE: e.drop[r.cmt] = 1.0;       // and the amount of a bolus
         // fall through
       case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = one * r.amt; lanes(e, wc, lag, nullptr, d1, m1); break;
+      // an infusion of length D -> 0 is, to first order, a bolus D / 2 later
+      case DoseRec::ZERO_DUR: {
+        const double half[4] = {0.0, 1.0, 0.0, relative ? 0.0 : 0.5};
+        e.d = F * r.amt; d1[DOSE_F] = one * r.amt; lanes(e, wc, half, nullptr, d1, m1);
+        break;
+      }
       case DoseRec::MULT:
         e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = one * r.amt;
         lanes(e, wc, lag, nullptr, d1, m1);
@@ -303,6 +309,11 @@ namespace lck {
       s.dt = dt; s.b = cur; s.off = held; s.e0 = q.seg.empty() ? 0 : q.seg.back().e1; s.e1 = (int)q.ev.size();
       q.seg.push_back(s);
       clock += dt;
+    }
+    // the last step done again, over another dt (a model that mixes linCmt() with ODEs)
+    void restep(double dt) {
+      clock += dt - q.seg.back().dt;
+      q.seg.back().dt = dt;
     }
   private:
     std::vector<char> fixedRate;

@@ -130,6 +130,9 @@ struct lcSim {
   lcIndIntP_t savedRow;
   lcIndSolveThread_t savedThread;
   lcIndDblP_t savedIni;
+  lcDoseRec_t savedDoseRec;
+  lcIndIi_t savedIi;
+  lcDoseCov_t savedCovMoves;
 
   // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
   double call(int i, int which1, int which2, double p2In = NA_REAL) {
@@ -206,6 +209,7 @@ struct lcSim {
     rx.linCmtSuspect = 1e-6;
     rx.linCmtForwardMax = forwardMax;
     op.neq = neq;
+    op.is_locf = locf;
     op.inits = opInits.data();
     std::copy(ini0.begin(), ini0.end(), ind.linCmtIni);
     op.numLin = m;
@@ -244,6 +248,9 @@ struct lcSim {
     savedRow = _lcIndLinCmtCarryRow;
     savedThread = _lcIndSolveThread;
     savedIni = _lcIndLinCmtIni;
+    savedDoseRec = _lcDoseRec;
+    savedIi = _lcIndIi;
+    savedCovMoves = _lcDoseCovMoves;
     bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
@@ -259,6 +266,10 @@ struct lcSim {
     _lcIndLinCmtIni = hostIni ? &lcSimLinCmtIni : NULL;
     // rxode2's thread-slot accessor would read past the stand-in subject
     _lcIndSolveThread = NULL;
+    // and so would the accessors of the dosing records
+    _lcDoseRec = NULL;
+    _lcIndIi = NULL;
+    _lcDoseCovMoves = NULL;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
   }
@@ -284,6 +295,9 @@ struct lcSim {
     _lcIndLinCmtCarryRow = savedRow;
     _lcIndSolveThread = savedThread;
     _lcIndLinCmtIni = savedIni;
+    _lcDoseRec = savedDoseRec;
+    _lcIndIi = savedIi;
+    _lcDoseCovMoves = savedCovMoves;
     lcSimRxCur = NULL;
   }
 
@@ -538,6 +552,17 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
   }
 }
 
+// steps: the record, the solve's record index and the linCmt state an extra advance names
+static void lcSimCheckSteps(const NumericMatrix &steps, int n, int m) {
+  for (int k = 0; k < steps.nrow(); k++) {
+    const double cmt = steps(k, 9);
+    const bool rec = steps(k, 0) >= 0 && steps(k, 0) < n && steps(k, 1) >= 0 && steps(k, 1) < n;
+    if (!rec || !(cmt >= -1 && cmt < m) || (steps(k, 8) != 0.0 && !(cmt >= 0))) {
+      Rcpp::stop("linCmtHostSim: step %d out of range", k + 1);
+    }
+  }
+}
+
 // thetaBefore (NULL: theta itself), of theta's shape
 static NumericMatrix lcSimBefore(const Nullable<NumericMatrix> &thetaBefore, const NumericMatrix &theta) {
   NumericMatrix before = thetaBefore.isNull() ? theta : NumericMatrix(thetaBefore.get());
@@ -628,6 +653,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
       (opInits.size() != 0 && opInits.size() != m) || steps.ncol() != 11) {
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
+  lcSimCheckSteps(steps, n, m);
   const NumericMatrix before = lcSimBefore(thetaBefore, theta);
   lcSim sim;
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;

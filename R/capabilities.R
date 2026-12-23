@@ -15,5 +15,5 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  if (.Call(`_rxode2lincmt_hasDoseRec`)) c("doseSens", "doseDirs") else character(0)
+  c("doseSens", "doseDirs")[seq_len(.Call(`_rxode2lincmt_hasDoseRec`))]
 }

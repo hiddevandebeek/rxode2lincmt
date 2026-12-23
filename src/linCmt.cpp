@@ -44,7 +44,8 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 // The linCmt() compartments rxode2 has turned off (lck::Micro::off); 0 in a steady state solve and with an rxode2
 // whose table does not give ind->on.
 static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options *op, int oral0) {
-  if (!LC_HAS(ind, on) || IND(ind, linSS) != 0 || IND(ind, on) == NULL) return 0;
+  // oral0 is the model's: a call with another one is refused further down
+  if (oral0 < 0 || oral0 > 1 || !LC_HAS(ind, on) || IND(ind, linSS) != 0 || IND(ind, on) == NULL) return 0;
   const int *on = IND(ind, on) + OPT(op, linOffset);
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
 }
@@ -315,29 +316,35 @@ struct LinCmtDoseList {
   std::vector<lck::DoseRec> rec;
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
 
-  // the start of the infusion that raw record `raw` stops, -1 without
-  int startOf(int raw, bool model) {
+  // the start of the infusion that the stop at sorted position `at` ends, by the solve's own pairing (infusions of
+  // one rate can overlap, and a shorter one stops first); -1 without
+  int startOf(int at) {
+    double f;
+    const int on = _lcDoseRec == NULL ? -1 : _lcDoseRec(ind, at, &f);
     for (size_t i = 0; i < open.size(); ++i) {
-      const int on = open[i].second, start = open[i].first;
-      const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
-      if (model ? on != raw - 1 : !same) continue;
+      if (open[i].second != on) continue;
+      const int start = open[i].first;
       open.erase(open.begin() + i);
       return start;
     }
     return -1;
   }
-  void infusion(int raw, int whI, lck::DoseRec& r) {
+  void infusion(int at, int raw, int whI, lck::DoseRec& r) {
     const bool rateOn = whI == EVIDF_MODEL_RATE_ON, durOn = whI == EVIDF_MODEL_DUR_ON;
     const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
     if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
       r.type = lck::DoseRec::STOP;
-      r.on = startOf(raw, modelOff);
+      r.on = startOf(at);
       return;
     }
     r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
     if (rateOn || durOn) {  // rxode2 keeps the rate in the record of the stop, which follows
       r.type = rateOn ? lck::DoseRec::MODEL_RATE : lck::DoseRec::MODEL_DUR;
       r.rate = -getDose(ind, raw + 1);
+      if (durOn && (!R_FINITE(r.rate) || r.rate == 0.0)) {  // rxode2 gives such a dose as a bolus
+        r.type = lck::DoseRec::ZERO_DUR;
+        return;
+      }
     }
     open.push_back(std::make_pair((int)rec.size(), raw));
   }
@@ -357,7 +364,7 @@ struct LinCmtDoseList {
     else if (wh0 != EVID0_REGULAR) return false;
     else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
     else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
-    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    else if (whI != EVIDF_NORMAL) infusion(at, raw, whI, r);
     rec.push_back(r);
     return true;
   }
@@ -380,12 +387,16 @@ struct LinCmtDoseFwd {
   int m = 0, n = 0;                       // amounts, lanes
   int lane[16];
   int at = -1, solved = -1;               // the record the state stands at, the last solved one
+  int done = -1;                          // the last record whose own events have acted
   bool bad = false;                       // a record the list does not follow, or amounts that differ from the solve's
   // steady state: the starts and stops still to come (at: DoseBuild::now()), and the records of the table they replace
   struct Due { double at, len; lck::DoseRec r; };
   std::vector<Due> due;
   std::vector<int> skip;
   int search = -1;                        // the record of the last steady-state search
+  int ssAt = -1, trans = 1;               // the record of the last steady-state solve, its parameters and rates
+  Eigen::Matrix<double, Eigen::Dynamic, 1> ssTh;
+  double ssRate[2] = {0.0, 0.0};          // (depot, central)
   double from = NAN, time = 0.0;          // the start of the last solved interval; the time of the state
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
@@ -1841,8 +1852,8 @@ static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double 
 }
 
 // The records that changed the amounts since record `from`, in order: f(c, keep)
-// for a replace (keep 0, after its own row) or multiply of compartment c, among
-// records from .. last, and f(-1, 0) for a reset (before its row), up to idx.
+// for a replace (keep 0, after its own row), turn off (keep 0) or multiply of
+// compartment c, among records from .. last, and f(-1, 0) for a reset (before its row), up to idx.
 // Returns false for a multiply with a modeled input on the compartment, whose
 // factor F*amt is not known here.
 template <class F>
@@ -1855,9 +1866,10 @@ static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_opti
     int wh, cmt, wh100, whI, wh0;
     getWh(getEvid(ind, k), &wh, &cmt, &wh100, &whI, &wh0);
     int c = cmt - OPT(op, linOffset);
-    if ((whI != EVIDF_REPLACE && whI != EVIDF_MULT) || c < 0 || c >= m) continue;
-    if (whI == EVIDF_MULT && (OPT(op, linCmtOriginMask) & (1 << c))) return false;
-    f(c, (whI == EVIDF_MULT) ? getDose(ind, k) : 0.0);
+    const bool off = wh0 == EVID0_OFF;
+    if ((!off && whI != EVIDF_REPLACE && whI != EVIDF_MULT) || c < 0 || c >= m) continue;
+    if (!off && whI == EVIDF_MULT && (OPT(op, linCmtOriginMask) & (1 << c))) return false;
+    f(c, (!off && whI == EVIDF_MULT) ? getDose(ind, k) : 0.0);
   }
   return true;
 }
@@ -4071,6 +4083,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    double *a, const double *r, int ncmt, int oral0, int trans,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens) {
+  const bool probe = IND(ind, _rxFlag) != 11 && linCmtBssProbe(wsp, ind, idx);
   if ((!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11) {
     lcBump(linCmtValRestN);
     linCmtBssEnd(wsp);
@@ -4083,8 +4096,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcBump(linCmtValCompN);
   const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
   lcb.lc.setDt(dt);
-  // rxode2's rate probe records nothing; a repeated read of this step is recorded already
-  const bool probe = linCmtBssProbe(wsp, ind, idx);
+  // a repeated read of this step is recorded already
   if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
   if (!probe) linCmtBsolveThSet(wsp, ind, idx, theta);
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
@@ -4194,6 +4206,8 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     linCmtBrowState(lcb, rx, ind, op, id, idx, thetaL, thetaSensL,
                     IND(ind, linCmtAlast));
   }
+  // rxode2's rate probe also reads a restored row (the subject's first record): undo its advance first
+  if (IND(ind, _rxFlag) != 11) linCmtBssProbe(wsp, ind, idx);
   linCmtBssEnd(wsp);
   lcb.lc.restoreFxTo(getAdvan(idx), lcb.fx);
   linCmtBhessRestore(lcb, rx, ind, op, wsp, idx, ncmt, oral0, thetaL);
@@ -4607,11 +4621,16 @@ struct lcEtaModel {
   const double *G, *GG;
 };
 
+// rxode2 solves an interval with the covariates of the record before it (covsInterpolation = "locf")
+static inline bool linCmtLocf(rx_solving_options *op) { return LC_HAS(op, is_locf) && OPT(op, is_locf) == 1; }
+
 // The local model of a kernel call that used the parameters sth (NULL: this
 // row's): this row's, or under locf the previous row's; invalid for others.
-static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur) {
+static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur, bool locf) {
   const int n = (int)cur.th.size();
-  if (sth == NULL || linCmtSameBitsN(sth, cur.th.data(), n)) return cur;
+  // equal values can have other derivatives (cl = tv + eta * WT at eta = 0)
+  locf = locf && sth != NULL && wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
+  if (sth == NULL || (!locf && linCmtSameBitsN(sth, cur.th.data(), n))) return cur;
   if (wsp.etaHavePrev == 0 || !linCmtSameBitsN(sth, wsp.etaPprev, n)) {
     wsp.etaValid = 0; // parameters the carry cannot attribute
     return cur;
@@ -4685,7 +4704,7 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
                                       int idx, int from, double dt, int nE,
                                       const linCmtBind::ssRec_s *prior, const lcEtaModel &cur,
                                       double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
-  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur);
+  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtLocf(op));
   if (!wsp.etaValid) return;
   const double *A = getAdvan(from);
   const double *r = prior != NULL ? prior->priorRate : linCmtBcarryRate(ind, op, idx);
@@ -4739,7 +4758,7 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
   std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
-  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur);
+  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, linCmtLocf(op));
   for (const stan::math::linCmtStan::etaSsStage &s : seq) {
     if (!linCmtSameBitsN(s.th, md.th.data(), (int)md.th.size())) wsp.etaValid = 0;
   }

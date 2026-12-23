@@ -102,6 +102,18 @@
 
 ## Bug fixes
 
+* `linCmtB()` sensitivities of the dose parameters (`which1 = -16`) are now exact beside overlapping infusions of
+  one rate, on a dose's own row, when a model that mixes `linCmt()` with ODEs evaluates an interval again, for a
+  steady state at a modeled constant rate, for a modeled duration of zero, when the parameters change after a
+  steady-state record, and at the time of the only dose.  A record that cannot be followed no longer turns the
+  rows before it into `NA`.
+* Turning a compartment off drops its second derivatives; central off beside a peripheral compartment without
+  exchange (`q = 0`) no longer gives `NaN`.
+* The rate probe of a steady state added (`ss = 2`) on a subject's first record no longer changes the second-order
+  reads, and under `covsInterpolation = "locf"` the eta-space carry takes the previous record's derivatives also
+  when the parameter values are equal (with an `rxode2` built against this version).
+* `.linCmtHostSim()` refuses extra steps that name no compartment of the model.
+
 - The lag reads (`linCmtB()` `which1 = -3`, `-12`, `-13`, `-14`) now serve a
   regimen that doses a lagged and an unlagged compartment, and one with
   nonzero initial amounts beside lagged doses, from the lagged doses' own

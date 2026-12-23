@@ -126,7 +126,8 @@ SEXP _rxode2lincmt_hasLinCmtIni(void) {
 
 // Whether rxode2 tells the f() and the interval of a dosing record (.linCmtCapabilities())
 SEXP _rxode2lincmt_hasDoseRec(void) {
-  return Rf_ScalarLogical(_lcDoseRec != NULL && _lcIndIi != NULL);
+  const int rec = _lcDoseRec != NULL && _lcIndIi != NULL;
+  return Rf_ScalarInteger(rec ? 1 + (_lcDoseCovMoves != NULL) : 0);  // 2: with weighted directions too
 }
 
 // Test hook: the offsets currently held and which host functions are bound

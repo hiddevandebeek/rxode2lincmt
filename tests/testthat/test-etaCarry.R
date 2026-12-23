@@ -400,3 +400,12 @@ test_that("a value read again in one solver step is recorded once, whatever is c
     }
   }
 })
+
+test_that("under locf the eta carry takes the previous record's derivatives, also at equal parameter values", {
+  .ev <- data.frame(time = c(0, 1:8), cmt = c(0L, rep(-1L, 8)), amt = c(100, rep(0, 8)), rate = 0)
+  # cl = theta + eta * WT at eta = 0: the same value on every record, another derivative
+  .wt <- c(0, 1, 3, 0.5, 2, 0, 1.5, 4, 1)
+  .lays <- lapply(.wt, function(w) .ecLayout(g1 = data.frame(r = 0L, a = 0L, g = w * 0.1)))
+  .cs <- list(ev = .ev, theta = .hsTheta(.hsPar(1L, 0L), nrow(.ev)), ss = NULL)
+  .ecExpectFd(.cs, 1L, 0L, .ecRows(.lays), 1L, locf = TRUE)
+})

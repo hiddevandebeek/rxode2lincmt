@@ -260,6 +260,26 @@ static void linCmtFwdGap(LinCmtDoseFwd &d, double t, const LinCmtAmtOps &o) {
   d.time = t;
 }
 
+// the doses of a steady state that are still to come, and the stops of those running at its record
+static void linCmtFwdSchedule(LinCmtDoseFwd &d, const LinCmtSsDose &p, double tol) {
+  LinCmtDoseFwd::Seq &s = *d.s;
+  const double now = s.b.now();
+  lck::DoseRec stop = p.r;
+  stop.type = lck::DoseRec::STOP;
+  double t = p.lag;                       // of the dose k intervals back
+  for (int k = 0; t > -p.len - tol && (t >= -tol || p.len > 0.0); ++k, t -= p.ii) {
+    if (t >= -tol) {
+      // a lagged bolus of this record is its own record in the table
+      if (p.len > 0.0 || k > 0 || !p.lagged) d.due.push_back(LinCmtDoseFwd::Due{now + std::max(t, 0.0), p.len, p.r});
+    } else {
+      stop.on = (int)s.list.rec.size();
+      s.list.rec.push_back(p.r);
+      s.b.running(p.r, -t);
+      d.due.push_back(LinCmtDoseFwd::Due{now + p.len + t, 0.0, stop});
+    }
+  }
+}
+
 // a steady-state record: ss = 2 adds the regimen to what is there, every other kind replaces it
 static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, const LinCmtAmtOps &o) {
   LinCmtDoseFwd::Seq &s = *d.s;
@@ -285,21 +305,7 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const LinCmtSsDose &p, bool adds, cons
   d.ss = true;
   if (lag < d.n) d.T[lag] -= o.flow(d.x, s.b.rateNow());
   if (p.constant) return;
-  const double now = s.b.now();
-  lck::DoseRec stop = p.r;
-  stop.type = lck::DoseRec::STOP;
-  double t = p.lag;                       // of the dose k intervals back
-  for (int k = 0; t > -p.len - tol && (t >= -tol || p.len > 0.0); ++k, t -= p.ii) {
-    if (t >= -tol) {
-      // a lagged bolus of this record is its own record in the table
-      if (p.len > 0.0 || k > 0 || !p.lagged) d.due.push_back(LinCmtDoseFwd::Due{now + std::max(t, 0.0), p.len, p.r});
-    } else {
-      stop.on = (int)s.list.rec.size();
-      s.list.rec.push_back(p.r);
-      s.b.running(p.r, -t);
-      d.due.push_back(LinCmtDoseFwd::Due{now + p.len + t, 0.0, stop});
-    }
-  }
+  linCmtFwdSchedule(d, p, tol);
   linCmtFwdDue(d, o);
 }
 
@@ -453,7 +459,6 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
                             rx_solving_options *op, int idx, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
                             int ncmt, int oral, int trans, int which2) {
   const int m = ncmt + oral, code = lck::LANE_DOSE + which2 / RX_LINCMT_ORIGIN_W2, out = which2 % RX_LINCMT_ORIGIN_W2;
-  if (which2 < 0 || (out >= m && out != RX_LINCMT_ORIGIN_CONC)) return NA_REAL;
   // before the first solved record of a new solve
   if (!d.s || (IND(ind, linCmtOriginIdx) < 0 && IND(ind, solvedIdx) < d.solved)) linCmtFwdStart(d, ind, op, m, oral);
   const int l = (int)(std::find(d.lane, d.lane + d.n, code) - d.lane);
@@ -463,6 +468,7 @@ static double linCmtFwdRead(LinCmtDoseFwd &d, stan::math::linCmtStan &lc, rx_sol
     if (!linCmtFwdTie(d, ind, op, idx, LinCmtAmtOps{lc, g, oral ? th(2 * ncmt) : 0.0, oral})) return NA_REAL;
   }
   const double *t = &d.hist[((size_t)idx * d.n + l) * m];
-  return out == RX_LINCMT_ORIGIN_CONC ? t[oral] / lc.getVc(th) : t[out];
+  if (out == RX_LINCMT_ORIGIN_CONC) return t[oral] / lc.getVc(th);
+  return out >= 0 && out < m ? t[out] : NA_REAL;
 }
 #endif

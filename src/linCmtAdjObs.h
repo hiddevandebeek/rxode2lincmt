@@ -454,8 +454,8 @@ namespace lck {
       r[1] = &row(k.tau - k.tinf, 0.0, 0.0);
       return 2;
     }
-    // a / b for the mode of a rate b.  A rate of 0 is a compartment without exchange: it is empty at steady state, and so
-    // are its derivatives and costates (lane), as in the forward solve.  Amounts that feed it have no steady state
+    // a / b for the mode of a rate b.  A rate of 0 is a compartment without exchange: it is empty at steady state, and
+    // so are its derivatives and costates (lane), as in the forward solve.  Amounts that feed it have no steady state
     static Num over(const Num& a, const Num& b, bool lane = true) {
       return val(b) == 0.0 && (lane ? std::isfinite(val(a)) : val(a) == 0.0) ? Num(0.0) : a / b;
     }

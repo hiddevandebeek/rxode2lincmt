@@ -15,6 +15,8 @@
 - The derivative of a dose parameter may differ between the doses of a subject (a covariate or an occasion on `alag()`,
   an additive term): each record gives `d(parameter)/d(direction)` with `linCmtB(which1 = -37)` and a negative
   `which2`, and `which1 = -16` reads by direction (`"doseDirs"` in `.linCmtCapabilities()`).
+  It is taken on the row where the dose acts: a covariate in it must not change between a lagged dose's data time
+  and the time it is given.
 
 ## Performance
 

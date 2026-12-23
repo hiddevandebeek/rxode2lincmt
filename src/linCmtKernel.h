@@ -14,6 +14,7 @@
 // Derivatives are the same code evaluated on a dual type.  Rates that (nearly) coincide with each other
 // are not smooth functions of theta one by one; there the derivatives are carried by the coefficients
 // of the characteristic polynomial (closeRates(), propClose()).
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -162,14 +163,15 @@ namespace lck {
     if (r[1] > r[2]) std::swap(r[1], r[2]);
   }
 
-  // Two rates this close (relative to the larger one, to the fastest rate of all, or next to 0) are
+  // Two rates this close (relative to the larger one or to the fastest rate of all, so in any time unit) are
   // not differentiated one by one: their derivatives grow like 1 / gap, 1 / gap^3, ... and only
   // cancel in the solution.  They stay constants, and Disp::def carries what the constants miss in
   // the coefficients of their polynomial, which is smooth for every theta.  This costs 5 to 9 times the
   // instructions, so the first derivatives, which lose less, are served from a nearer distance only.
   template <class T> constexpr double closeBand() { return Ord<T>::v > 1 ? 0.2 : 0.01; }
   inline bool closeRates(double hi, double lo, double fastest, double band) {
-    return !(hi - lo > band * hi) || hi - lo < 1e-4 * fastest || hi - lo < 1e-4;
+    const double gap = hi - lo;
+    return !(gap > band * std::fmax(std::fabs(hi), std::fabs(lo))) || gap < 1e-4 * fastest;
   }
 
   // Everything that depends on theta only (not on the record), built once per subject and theta.
@@ -185,7 +187,7 @@ namespace lck {
     T n2[3][3];       // N_2 (3 cmt)
     T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types only)
     int close;        // 0, or 1 + the index c of the basis polynomial with x N_c = N_(c+1) + x_c N_c + def
-    bool turn;        // a complex pair (2 cmt with a negative k): x_0 = x_1 is its real part
+    bool turn;        // a complex pair (a negative micro constant): x_0 = x_1 is its real part
     T w2;             // and w2 the square of its imaginary part
     T def[3];         // the polynomial of the close nodes less that of A, in the basis N_0, N_1, N_2
   };
@@ -244,7 +246,7 @@ namespace lck {
   // 2 cmt: with u = k10 + k12 - k21 and v = sqrt(u^2 + 4 k12 k21) the rates are (k10 + k12 + k21 +- v) / 2,
   // l_fast - k21 = (u + v) / 2 and k21 - l_slow = l_fast - k10 - k12 = (v - u) / 2; the smaller of the two
   // from their product k12 k21
-  template <class T> void disp2(Disp<T>& d) {
+  template <class T> void disp2(Disp<T>& d, bool fix) {
     using std::sqrt;
     const Micro<T>& m = d.mc;
     const T ko = add(m.k10, m.k12), u = sub(ko, m.k21), s = add(ko, m.k21), p = mul(m.k12, m.k21);
@@ -258,7 +260,7 @@ namespace lck {
       d.n1[1] = 0.5 * u;
       return;
     }
-    if (Ord<T>::v > 0 && !(dv > std::fmax(0.25 * band * band * sv * sv, 1e-8))) {
+    if (Ord<T>::v > 0 && (fix || !(dv > 0.25 * band * band * sv * sv))) {
       close2(d, ko, dv);
       return;
     }
@@ -369,10 +371,75 @@ namespace lck {
     closeDef(d, q, 2, true);
   }
 
+  // The rates of a 3 cmt model with a negative micro constant, which no longer interlace k21 and k31: one real
+  // root by bisection and Newton, the others from the quadratic it leaves.  false: they are complex, r[0] is
+  // the real one
+  RXLC_COLD inline bool signedRates3(const Cubic& c, double *r) {
+    double hi = std::fmax(std::fabs(c.a2.h), std::sqrt(std::fabs(c.a1.h)));
+    hi = 2.0 * std::fmax(hi, std::cbrt(std::fabs(c.a0.h)));
+    double lo = -hi, x = 0.0;
+    for (int it = 0; it < 200 && hi > lo; ++it) {
+      const double p = cubicAt(c, x);
+      if (p == 0.0) break;
+      if (p > 0.0) hi = x; else lo = x;
+      double xn = x - p / ((3.0 * x - 2.0 * c.a2.h) * x + c.a1.h);
+      if (std::fabs(xn - x) <= 1e-17 * std::fabs(x)) break;
+      if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
+      if (xn == x) break;
+      x = xn;
+    }
+    const DD s = ddSum(c.a2, ddOf(-x));
+    const double q = ddSum(c.a1, ddNeg(ddMul(ddOf(x), s))).h, h = 0.5 * s.h, disc = h * h - q;
+    r[0] = x;
+    if (disc < 0.0) return false;
+    r[1] = h + std::copysign(std::sqrt(disc), h);
+    r[2] = r[1] != 0.0 ? q / r[1] : 0.0;
+    std::sort(r, r + 3);
+    return true;
+  }
+
+  // disp3() for a negative micro constant: true when it is done (complex rates), else r has the rates.
+  // Complex: x_0 = x_1 = m, x_2 the real rate, N_1 = A - m and N_2 = (A - m)^2 + w2
+  template <class T> RXLC_COLD bool turn3(Disp<T>& d, double *r) {
+    const Micro<T>& m = d.mc;
+    if (signedRates3(cubicOf(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31)), r)) return false;
+    T e[3];
+    charPoly(m, e);
+    d.turn = true;
+    d.x[2] = gapRoot(e, -r[0], 0.0);
+    const T q = add(e[0], d.x[2]), re = -0.5 * q, pa = mul(m.k12, m.k21), pb = mul(m.k13, m.k31);
+    d.x[0] = d.x[1] = re;
+    d.w2 = sub(add(e[1], mul(d.x[2], q)), mul(re, re));
+    d.n1[0] = -add(add(m.k10, add(m.k12, m.k13)), re);
+    d.n1[1] = -add(m.k21, re);
+    d.n1[2] = -add(m.k31, re);
+    const T s1 = add(d.n1[0], d.n1[1]), s2 = add(d.n1[0], d.n1[2]);
+    d.n2[0][0] = add(add(mul(d.n1[0], d.n1[0]), d.w2), add(pa, pb));
+    d.n2[1][1] = add(add(mul(d.n1[1], d.n1[1]), d.w2), pa);
+    d.n2[2][2] = add(add(mul(d.n1[2], d.n1[2]), d.w2), pb);
+    d.n2[0][1] = mul(m.k21, s1); d.n2[1][0] = mul(m.k12, s1);
+    d.n2[0][2] = mul(m.k31, s2); d.n2[2][0] = mul(m.k13, s2);
+    d.n2[1][2] = mul(m.k12, m.k31); d.n2[2][1] = mul(m.k13, m.k21);
+    return true;
+  }
+  template <class T> inline bool anyNegative(const Micro<T>& m) {
+    return val(m.k10) < 0.0 || val(m.k12) < 0.0 || val(m.k21) < 0.0 || val(m.k13) < 0.0 || val(m.k31) < 0.0;
+  }
+
+  template <class T> inline void closeAny(Disp<T>& d, Pow3<T>& p, const T *const *q, const double *r, double top,
+                                         bool fix) {
+    const double band = closeBand<T>();
+    const bool lo = fix || closeRates(r[1], r[0], top, band), hi = fix || closeRates(r[2], r[1], top, band);
+    if (!lo && !hi) return;
+    const T k[5] = {*q[0], *q[1], *q[2], *q[3], *q[4]};
+    if (lo) closeLow(d, p, k, r, hi);
+    else closeHigh(d, p, k, r);
+  }
+
   // 3 cmt.  a, b: the peripheral compartments with the smaller and the larger k_j1 =: ka, kb.  The rates
   // interlace them, ls <= ka <= lm <= kb <= lf, and the gaps gs = ka - ls, nu = lm - ka, gm = kb - lm,
   // gf = lf - kb are found as roots themselves (of the characteristic polynomial about ka or kb).
-  template <class T> void disp3(Disp<T>& d) {
+  template <class T> void disp3(Disp<T>& d, bool fix) {
     const Micro<T>& m = d.mc;
     const bool sw = val(m.k21) > val(m.k31);
     const T &ka = sw ? m.k31 : m.k21, &kb = sw ? m.k21 : m.k31;
@@ -380,14 +447,16 @@ namespace lck {
     const int a = sw ? 2 : 1, b = 3 - a;
     const T ko = add(m.k10, add(m.k12, m.k13)), D = sub(kb, ka), pa = mul(k1a, ka), pb = mul(k1b, kb);
     double r[3];
-    rates3(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31), r);
+    if (!anyNegative(m)) rates3(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31), r);
+    else if (turn3(d, r)) return;
+    const double top = std::fmax(std::fabs(r[0]), std::fabs(r[2]));
     const T oa = sub(ka, ko), ob = sub(kb, ko), ps = add(pa, pb);
     const T ca[3] = {sub(oa, D), -add(mul(D, oa), ps), mul(pa, D)};  // about ka: p(ka + g)
     const T cb[3] = {add(ob, D), sub(mul(D, ob), ps), -mul(pb, D)};  // about kb: p(kb + g)
     const double av = val(ka), bv = val(kb);
-    T gs = -gapRoot(ca, r[0] - av, r[2]), gf = gapRoot(cb, r[2] - bv, r[2]), nu, gm;
-    if (r[1] - av < bv - r[1]) { nu = gapRoot(ca, r[1] - av, r[2]); gm = sub(D, nu); }
-    else { gm = -gapRoot(cb, r[1] - bv, r[2]); nu = sub(D, gm); }
+    T gs = -gapRoot(ca, r[0] - av, top), gf = gapRoot(cb, r[2] - bv, top), nu, gm;
+    if (r[1] - av < bv - r[1]) { nu = gapRoot(ca, r[1] - av, top); gm = sub(D, nu); }
+    else { gm = -gapRoot(cb, r[1] - bv, top); nu = sub(D, gm); }
     d.x[0] = -pin(add(kb, gf), r[2]);
     d.x[1] = -pin(add(ka, nu), r[1]);
     d.x[2] = -pin(sub(ka, gs), r[0]);
@@ -399,16 +468,11 @@ namespace lck {
     p.B = add(gs, gm);
     p.cc = mul(gs, p.Ea);
     p.aa = add(pa, mul(p.Aa, nu));
-    p.bb = pin(sub(pb, mul(gf, gm)), val(p.Ea) > 0.0 ? val(pb) * (val(gs) / val(p.Ea)) : 0.0);
+    p.bb = pin(sub(pb, mul(gf, gm)), val(p.Ea) != 0.0 ? val(pb) * (val(gs) / val(p.Ea)) : 0.0);
     d.close = 0;
     if (Ord<T>::v > 0) {
-      const double band = closeBand<T>();
-      const bool lo = closeRates(r[1], r[0], r[2], band), hi = closeRates(r[2], r[1], r[2], band);
-      if (lo || hi) {
-        const T k[5] = {ko, ka, kb, pa, pb};
-        if (lo) closeLow(d, p, k, r, hi);
-        else closeHigh(d, p, k, r);
-      }
+      const T *k[5] = {&ko, &ka, &kb, &pa, &pb};
+      closeAny(d, p, k, r, top, fix);
     }
     d.n1[0] = p.B; d.n1[a] = p.Aa; d.n1[b] = p.Ab;
     d.n2[0][0] = p.cc; d.n2[a][a] = p.aa; d.n2[b][b] = p.bb;
@@ -417,13 +481,14 @@ namespace lck {
     d.n2[a][b] = mul(k1a, kb); d.n2[b][a] = mul(k1b, ka);
   }
 
-  template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc) {
+  // fix: treat all rates as close (shortStep())
+  template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc, bool fix = false) {
     d.mc = mc;
     d.close = 0;
     d.turn = false;
     if (mc.ncmt == 1) d.x[0] = -mc.k10;
-    else if (mc.ncmt == 2) disp2(d);
-    else disp3(d);
+    else if (mc.ncmt == 2) disp2(d, fix);
+    else disp3(d, fix);
     d.xa = mc.oral ? T(-mc.ka) : T(0.0);
     if constexpr (InvDiv<T>::v) {
       using stan::math::inv;
@@ -626,7 +691,9 @@ namespace lck {
     // the difference over the nodes with the ends lo and hi, from that without lo (up) and without hi (dn)
     T step(const T& up, const T& dn, int lo, int hi, int i, int len, int na, int nz) const {
       const double sp = at(hi) - at(lo);
-      if (!(sp * t >= near)) return series(i, len, na, nz, lo);
+      // two nodes: the series is cheap, and a second derivative loses 1 / span^3
+      const double lim = Ord<T>::v > 1 && len + na + nz == 2 ? 0.25 : near;
+      if (!(sp * t >= lim)) return series(i, len, na, nz, lo);
       if constexpr (InvDiv<T>::v) {
         const int p = lo < 0 ? nx + oral : lo, q = hi < 0 ? nx + oral : hi;
         return p < q ? divInv(dn - up, ix[5 * p + q], -sp) : divInv(up - dn, ix[5 * q + p], sp);
@@ -681,6 +748,10 @@ namespace lck {
     for (int a = 0; a < na; ++a) s += tab[a].e[0][j + 1] * da[a];
     return s;
   }
+  // past the nodes of a close fast pair nothing is left of N_0 and N_1: exactly 0, not their rounding
+  template <class T> inline void pairDone(const Disp<T>& d, int j, T *w) {
+    if (d.close < d.mc.ncmt && j == d.close * (Ord<T>::v + 1)) w[0] = w[1] = 0.0;
+  }
   template <class T> RXLC_COLD void propClose(Prop<T>& p, const Disp<T>& d, int need, double t) {
     using std::exp;
     const int n = d.mc.ncmt, na = d.mc.oral ? Ord<T>::v + 1 : 0;
@@ -698,6 +769,7 @@ namespace lck {
       p.e[k] = p.g[k] = p.u[k] = p.h[k] = 0.0;
     }
     for (int j = 0; j < nx; ++j) {
+      pairDone(d, j, w);
       const T g = kaTaylor(c.G, da, na, j), h = kaTaylor(c.H, da, need & RATE_D ? na : 0, j);
       for (int k = 0; k < n; ++k) {
         p.e[k] += c.E.e[0][j + 1] * w[k];
@@ -711,11 +783,13 @@ namespace lck {
     if (need & RATE_D) p.eu = expm1T(T(d.xa * t)) / d.xa;
   }
 
+  template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t);
+
   // A complex pair m +- i w (m = x_0, w^2 = w2): exp(A t) = C + S (A - m) with C = exp(m t) cos(w t) and
   // S = exp(m t) sin(w t) / w, entire functions of w2
   template <class T> void turnCS(const Disp<T>& d, double t, T& C, T& S) {
     using std::exp;
-    const double h = val(d.w2), w = std::sqrt(h), z = h * t * t;
+    const double h = val(d.w2), w = std::sqrt(std::fmax(h, 0.0)), z = h * t * t;
     double c0 = std::cos(w * t), s0, s1, s2;  // cos, and sin / w with its derivatives in w2
     if (z < 9.0) {
       s0 = s1 = s2 = 0.0;
@@ -745,12 +819,29 @@ namespace lck {
     const T one = 1.0, k = d.x[0] - d.xa;
     turnCS(d, t, p.e[0], p.e[1]);
     if (need) turnNode(d, p.e[0], p.e[1], one, d.x[0], p.u);
-    if (!d.mc.oral) return;
-    p.ed = exp(d.xa * t);
-    turnNode(d, p.e[0], p.e[1], p.ed, k, p.g);
-    if (!(need & RATE_D)) return;
-    p.eu = expm1T(T(d.xa * t)) / d.xa;
-    turnNode(d, p.g[0], p.g[1], p.eu, d.x[0], p.h);
+    if (d.mc.oral) {
+      p.ed = exp(d.xa * t);
+      turnNode(d, p.e[0], p.e[1], p.ed, k, p.g);
+    }
+    if (need & RATE_D) {
+      p.eu = expm1T(T(d.xa * t)) / d.xa;
+      turnNode(d, p.g[0], p.g[1], p.eu, d.x[0], p.h);
+    }
+    if (d.mc.ncmt < 3) return;
+    // the real rate x_2: f(x_2) less the pair's polynomial there, over that of N_2; f(x_2) of all four are
+    // the coefficients of a 1 cmt model with this rate
+    Micro<T> m1 = d.mc;
+    m1.ncmt = 1;
+    m1.k10 = -d.x[2];
+    Disp<T> d1;
+    Prop<T> q;
+    makeDisp(d1, m1);
+    makeProp(q, d1, need, t);
+    const T b = d.x[2] - d.x[0], den = b * b + d.w2;
+    p.e[2] = (q.e[0] - p.e[0] - p.e[1] * b) / den;
+    if (d.mc.oral) p.g[2] = (q.g[0] - p.g[0] - p.g[1] * b) / den;
+    if (need) p.u[2] = (q.u[0] - p.u[0] - p.u[1] * b) / den;
+    if (need & RATE_D) p.h[2] = (q.h[0] - p.h[0] - p.h[1] * b) / den;
   }
 
   // nodes in any order (-ka above the fastest rate, a rate below 0)
@@ -848,7 +939,25 @@ namespace lck {
     applyPow(d, v, y + c);
   }
 
+  // A step in which not even the fastest rate gets anywhere: second derivatives of single rates (1 / gap) are
+  // large against 1 / t and cancel in y, while nothing is lost with all rates constant.  A product of a rate
+  // and a time, so the same steps in any time unit.
+  template <class T> inline bool shortStep(const Disp<T>& d, double t) {
+    return Ord<T>::v > 1 && d.mc.ncmt > 1 && -val(d.x[0]) * t < 1e-3 && t > 0.0 && !d.turn;
+  }
+  template <class T> RXLC_COLD void propShort(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
+    Disp<T> d;
+    Prop<T> p;
+    makeDisp(d, dp.mc, true);
+    makeProp(p, d, needOf(rd, rc), t);
+    applyProp(p, d, y0, rd, rc, y);
+  }
+
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
+    if (shortStep(dp, t)) {
+      propShort(dp, y0, rd, rc, t, y);
+      return;
+    }
     Prop<T> p;
     makeProp(p, dp, needOf(rd, rc), t);
     applyProp(p, dp, y0, rd, rc, y);
@@ -875,7 +984,8 @@ namespace lck {
 
   template <class T> void propagate(const Disp<T>& dp, const T *y0, double rd, double rc,
                                     double t, T *y, PropCache<T>& pc) {
-    applyProp(pc.get(dp, needOf(rd, rc), t), dp, y0, rd, rc, y);
+    if (shortStep(dp, t)) propShort(dp, y0, rd, rc, t, y);
+    else applyProp(pc.get(dp, needOf(rd, rc), t), dp, y0, rd, rc, y);
   }
 
   inline const Disp<double>& valOf(const Disp<double>& d, Disp<double>&) { return d; }

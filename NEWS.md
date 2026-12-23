@@ -16,9 +16,10 @@
   model is several times cheaper than before and the value pass about 1.4
   times.  The solution is a sum of positive terms: an amount keeps its relative
   accuracy (about 1e-15) however late the time and however far apart the
-  rates, and never turns negative.  Gradients and Hessians stay accurate where
+  rates, and never turns negative (non-negative constants).  Gradients and Hessians stay accurate where
   rates coincide, nearly coincide or are 0 (no distribution, `q = 0`; equal
-  `alpha` and `beta`), checked against 90-digit references.  The pointer list
+  `alpha` and `beta`) and in any time unit, and negative micro constants are
+  served as well, checked against 90-digit references.  The pointer list
   carries `RXLC_LAYOUT_VERSION` (1), read by `rxode2lincmtLayoutVersion()`; a
   consumer checks it where it needs that layout, never at load.  Values are no
   longer bitwise identical to rxode2 5.1.7.

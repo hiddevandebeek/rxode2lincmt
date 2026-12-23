@@ -113,6 +113,12 @@
   +0.233 for a repeated bolus), so estimate `q` on the log scale or with a
   lower bound above 0.  Where an amount has no steady state (`cl = q = 0`, or a
   compartment that only takes up) every amount is `NaN`.
+- Second-order `linCmt()` sensitivities follow reset, replace and multiply
+  records.  After a reset they were inherited from before it (a silently wrong
+  FOCEi gradient); after a replace or multiply they were `NA`.
+- The sensitivities behind a random effect on `alag()` or `f()` follow these
+  records too: they were kept across a reset (silently wrong EBEs).  Those on
+  `f()` now answer after a replace or multiply record.
 
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject

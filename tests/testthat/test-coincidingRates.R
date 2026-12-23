@@ -4,7 +4,9 @@
 # by fixtures/coinciding_rates_ref.py): 1 to 3 rates in every pair and all three,
 # with and without a depot, bolus, infusion and steady state.  Also negative micro constants
 # (real and complex rates), one model in hours, days, seconds and years, and
-# the late phase after a close fast pair.
+# the late phase after a close fast pair.  150 random models with
+# micro constants of both signs (fixed seed): positive, negative, zero and
+# complex rates.
 
 .crCases <- function() {
   .l <- readLines(test_path("fixtures", "coinciding_rates_ref.txt"))
@@ -124,8 +126,10 @@ test_that("coinciding, zero and widely separated rates match the high-precision 
   expect_gt(length(.cs), 150L)
   .e <- vapply(.cs, .crErr, numeric(3))
   .id <- vapply(.cs, `[[`, "", "id")
+  # with a negative constant the amounts are no longer sums of positive terms: they cancel
+  .neg <- vapply(.cs, function(x) any(x$theta < 0), NA)
   for (.k in 1:3) {
-    .bad <- .e[.k, ] > c(1e-13, 1e-11, 1e-9)[.k]
+    .bad <- .e[.k, ] > c(1e-13, 1e-11, 1e-9)[.k] * ifelse(.neg, 10, 1)
     expect_identical(.id[.bad], character(0), info = rownames(.e)[.k])
   }
 })

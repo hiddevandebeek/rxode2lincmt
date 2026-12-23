@@ -6,6 +6,7 @@
 // M_ij += u_i (w_j G_ij + sum_s c_js sigma_s H^s_ij) with G = dt exp[x_i, x_j] and H^s = dt^2 exp[x_i, x_j, x_s]
 // (divided differences of exp, smooth at coinciding rates), and maps ONCE: Abar = V^-T M V^T.
 #include "linCmtCo.h"
+#include <algorithm>
 #include "linCmtRec.h"
 #include <deque>
 #include <limits>
@@ -96,6 +97,33 @@ namespace lck {
   };
   template <class C> struct EigBars { C ka, k10, k12, k21, k13, k31; };
 
+  // The rates of a 3 cmt model with a negative micro constant, which no longer interlace k21 and k31: one real
+  // root by bisection and Newton, the others from the quadratic it leaves.  false: they are complex, r[0] is
+  // the real one
+  RXLC_COLD inline bool signedRates3(const Cubic& c, double *r) {
+    double hi = std::fmax(std::fabs(c.a2.h), std::sqrt(std::fabs(c.a1.h)));
+    hi = 2.0 * std::fmax(hi, std::cbrt(std::fabs(c.a0.h)));
+    double lo = -hi, x = 0.0;
+    for (int it = 0; it < 200 && hi > lo; ++it) {
+      const double p = cubicAt(c, x);
+      if (p == 0.0) break;
+      if (p > 0.0) hi = x; else lo = x;
+      double xn = x - p / ((3.0 * x - 2.0 * c.a2.h) * x + c.a1.h);
+      if (std::fabs(xn - x) <= 1e-17 * std::fabs(x)) break;
+      if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
+      if (xn == x) break;
+      x = xn;
+    }
+    const DD s = ddSum(c.a2, ddOf(-x));
+    const double q = ddSum(c.a1, ddNeg(ddMul(ddOf(x), s))).h, h = 0.5 * s.h, disc = h * h - q;
+    r[0] = x;
+    if (disc < 0.0) return false;
+    r[1] = h + std::copysign(std::sqrt(disc), h);
+    r[2] = r[1] != 0.0 ? q / r[1] : 0.0;
+    std::sort(r, r + 3);
+    return true;
+  }
+
   // elimination-phase rates (positive) of the mammillary part: ncmt values.
   // 3 cmt: the value roots, then two Newton steps on T that pin the value so
   // the derivatives come out exact to 2nd order.
@@ -111,6 +139,11 @@ namespace lck {
       T dk = m.k10 - m.k21;
       T disc = dk * dk + m.k12 * (m.k12 + 2.0 * (m.k10 + m.k21));
       T d = sqrt(disc);
+      if (val(s) < 0.0) {  // negative constants: the larger rate by size first
+        lam[0] = 0.5 * (s - d);
+        lam[1] = m.k10 * m.k21 / lam[0];
+        return 2;
+      }
       lam[1] = 0.5 * (s + d);
       // no elimination and no distribution (cl = q = 0): both rates are 0, not 0/0
       lam[0] = val(lam[1]) > 0.0 ? m.k10 * m.k21 / lam[1] : T(0.0);

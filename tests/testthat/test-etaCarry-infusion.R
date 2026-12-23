@@ -53,17 +53,17 @@ test_that("a bolus subject's carry does not change with the calc_lhs pass", {
 
 test_that("the dose-time read has the rate at each of two records at one time", {
   .p <- .hsPar(1L, 0L)
-  .ev <- function(L) {
+  .hsEvRate <- function(L) {
     .e <- rbind(
       data.frame(time = c(0, 2, 2, 3, 3, 8, 8), cmt = -1L, amt = 0, rate = 0),
       data.frame(time = c(1, 5) + L, cmt = 0L, amt = 0, rate = c(25, -25))
     )
     .e[order(.e$time), ]
   }
-  .obs <- .ev(0)$cmt < 0
-  .run <- function(L, w) {
-    .hsRun(.ev(L), .p, 1L, 0L, useB = TRUE, calls = w, lagMask = 1L, originMask = 1L)$calls[.obs, 1]
+  .obs <- .hsEvRate(0)$cmt < 0
+  .hsRunCalls <- function(L, w) {
+    .hsRun(.hsEvRate(L), .p, 1L, 0L, useB = TRUE, calls = w, lagMask = 1L, originMask = 1L)$calls[.obs, 1]
   }
-  .fd <- (.run(1e-3, cbind(-1L, -1L)) - .run(-1e-3, cbind(-1L, -1L))) / 2e-3
-  expect_equal(.run(0, cbind(-3L, -3L)), .fd, tolerance = 1e-6)
+  .fd <- (.hsRunCalls(1e-3, cbind(-1L, -1L)) - .hsRunCalls(-1e-3, cbind(-1L, -1L))) / 2e-3
+  expect_equal(.hsRunCalls(0, cbind(-3L, -3L)), .fd, tolerance = 1e-6)
 })

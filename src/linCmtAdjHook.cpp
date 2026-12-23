@@ -29,9 +29,13 @@ namespace {
     lck::AdjIn in;
     std::vector<lck::Rec> rec;
   };
+  // the parameterisations macros2micros() knows; any other leaves the rates unset
+  bool transOk(int nc, int trans) {
+    return trans == 1 || trans == 2 || trans == 10 || trans == 11 || (nc == 2 && trans >= 3 && trans <= 5);
+  }
   // model shape, lane and set counts, slots and the record matrix
-  bool hookShapeOk(int nc, int o, int nl, SEXP th, SEXP rec) {
-    const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1);
+  bool hookShapeOk(int nc, int o, int trans, int nl, SEXP th, SEXP rec) {
+    const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1) && transOk(nc, trans);
     const bool counts = nl >= 1 && nl <= lck::ADJ_MAXQ;
     const int nr = Rf_isMatrix(rec) ? Rf_ncols(rec) : 0;
     const bool cols = nr == 8 || nr == 9 || nr == 13 || nr == 17;
@@ -43,9 +47,9 @@ namespace {
     return true;
   }
   // the R inputs, checked before anything is allocated ((Rf_error) would skip the destructors)
-  void hookCheck(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, SEXP rec) {
+  void hookCheck(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP rec) {
     const int nc = INTEGER(ncmt)[0], o = INTEGER(oral)[0], nl = Rf_length(lane);
-    if (!hookShapeOk(nc, o, nl, th, rec)) (Rf_error)("lcAdjObs: bad model, lanes, sets or records");
+    if (!hookShapeOk(nc, o, INTEGER(trans)[0], nl, th, rec)) (Rf_error)("lcAdjObs: bad model, lanes, sets or records");
     if (!hookLanesOk(lane, 2 * nc + o)) (Rf_error)("lcAdjObs: lane out of range");
   }
   // filled in place: in.rec points into h
@@ -84,8 +88,11 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
                                  double *rep) {
   const lck::TapeRow *tr = (const lck::TapeRow*)tape;
   const int m = ncmt + oral;
-  (void)nth;
   for (int k = 0; k < nt; ++k) {
+    if (tr[k].idx < 0 || tr[k].idx >= nth) {  // no theta row for this record
+      std::fill(rep + (size_t)k * m, rep + (size_t)(k + 1) * m, NAN);
+      continue;
+    }
     lck::Disp<double> dp;
     lck::makeDisp(dp, lck::adjMicroD(ncmt, oral, trans, th + 7 * (size_t)tr[k].idx));
     double y[lck::MS], z[lck::MS];
@@ -154,7 +161,7 @@ namespace {
     return true;
   }
   bool modelOk(const linCmtAdjObsArgs *a) {
-    return a->ncmt >= 1 && a->ncmt <= 3 && (a->oral == 0 || a->oral == 1) && a->th;
+    return a->ncmt >= 1 && a->ncmt <= 3 && (a->oral == 0 || a->oral == 1) && transOk(a->ncmt, a->trans) && a->th;
   }
   bool lanesOk(const linCmtAdjObsArgs *a) {
     if (a->nLane < 1 || a->nLane > lck::ADJ_MAXQ || !a->lane) return false;
@@ -178,6 +185,11 @@ namespace {
     }
     return off <= 1e-8 * top;
   }
+  bool allFinite(const double *v, size_t n) {
+    for (size_t i = 0; i < n; ++i)
+      if (!std::isfinite(v[i])) return false;
+    return true;
+  }
   // both runs over the events q; row: the step of every observation (-1: none); keep (NULL: 1): what the events between
   // that step and the observation leave of the central amount, so also of its derivatives; end (NULL: no check): the
   // solve's central amount after every step; got (NULL: not wanted): the one of the run
@@ -193,6 +205,7 @@ namespace {
     k.run(row, w.g.data(), y.empty() ? nullptr : y.data());
     if (got) std::copy(y.begin(), y.end(), got);
     if (end && !sameAmounts(y, end)) return 6;
+    if (!allFinite(w.g.data(), nw)) return 4;
     for (size_t i = 0; i < nw && keep; ++i) w.g[i] *= keep[i / q.m];
     if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return 5;
     for (size_t o = 0; o < row.size() && keep; ++o) {
@@ -200,13 +213,16 @@ namespace {
       for (int e = 0; e < q.m; ++e) w.wA[o * q.m + e] *= keep[o];
     }
     k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
-    return 0;
+    // never a NaN with success
+    return allFinite(a->H, (size_t)q.m * q.m) && allFinite(a->p, q.m) ? 0 : 4;
   }
   // the same sweep in both cases: in double-double where the eigenbasis is close to singular
   template <int n> int obsRunN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
                                const double *keep, const double *end, linCmtAdjObsArgs *a, double *got) {
     lck::EigSys<double> eig;
     lck::makeEig(lck::adjMicroD(in.ncmt, in.oral, in.trans, in.th), eig);
+    // complex rates (a negative micro constant) have no real eigenbasis
+    if (!allFinite(eig.mu, n) && !lck::closeEig(eig)) return 4;
     if (n > 1 && lck::closeEig(eig)) return obsRunF<n, lck::D2>(in, eig, q, row, keep, end, a, got);
     return obsRunF<n, double>(in, eig, q, row, keep, end, a, got);
   }
@@ -270,7 +286,7 @@ namespace {
   bool obsDoseArgsOk(const linCmtAdjObsArgs *a) {
     const bool in = a->nLane > 0 && a->nObs > 0 && a->obsRow && a->lane && a->th, out = a->seed && a->H && a->p;
     int mk = 0;
-    return in && out && a->ncmt >= 1 && a->ncmt <= 3 && (a->oral == 0 || a->oral == 1) && doseLanesOk(a, &mk);
+    return in && out && modelOk(a) && doseLanesOk(a, &mk);
   }
   // The rows of the tape with the dosing records ev (at: the record's sorted position; a reset acts before the row of
   // its position, everything else after it).  An observation behind an event with no row between them gets a step of
@@ -309,6 +325,7 @@ extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev
   DoseMerge m{a, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};
   for (int k = 0; k < nt; ++k) {
     if (!m.obs(tr[k].idx)) return 0;
+    if (m.o == a->nObs) break;  // nothing behind the last observation is read, as in the list of dosing records
     if (tr[k].rec.ss != 0) { a->why = 4; return 0; }
     m.events(tr[k].idx);
     b.step(tr[k].rec.dt);
@@ -323,6 +340,14 @@ extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev
 
 namespace {
   struct ObsHook { const double *wH, *wA; std::vector<double> g; int nObs, nLane; };
+  // a refused sweep has no derivatives: all NA, the reason code as the attribute "why"
+  void obsHookWhy(SEXP r, int why, ObsHook& h, std::vector<double>& H, std::vector<double>& p) {
+    if (why == 0) return;
+    h.g.assign((size_t)h.nObs * h.nLane, NA_REAL);
+    std::fill(H.begin(), H.end(), NA_REAL);
+    std::fill(p.begin(), p.end(), NA_REAL);
+    Rf_setAttrib(r, Rf_install("why"), Rf_ScalarInteger(why));
+  }
   int obsHookSeed(void *ctx, const double *g, double *wH, double *wA) {
     ObsHook& h = *(ObsHook*)ctx;
     const size_t n = (size_t)h.nObs * h.nLane;
@@ -337,7 +362,7 @@ namespace {
 extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP rec, SEXP wH,
                                        SEXP wA) {
   const int nL = Rf_length(lane), n = Rf_nrows(rec);
-  hookCheck(ncmt, oral, th, lane, rec);
+  hookCheck(ncmt, oral, trans, th, lane, rec);
   if (Rf_length(wH) != n || Rf_length(wA) != n * nL) (Rf_error)("lcAdjObs: weights of the wrong length");
   HookIn h;
   hookIn(h, ncmt, oral, trans, th, lane, rec);
@@ -349,7 +374,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
   lck::DoseSeq q;
   lck::doseSeqOf(h.rec, nL, q);
-  obsRun(h.in, q, row, nullptr, nullptr, &a, nullptr);
+  const int why = obsRun(h.in, q, row, nullptr, nullptr, &a, nullptr);
   lck::Disp<lck::AdjJet2> dp;
   lck::makeDisp(dp, lck::adjSlotMicro(h.in));
   lck::Amts<lck::AdjJet2> yp, yk;
@@ -365,6 +390,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
       }
     }
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 6));
+  obsHookWhy(r, why, o, H, p);
   SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
   SET_VECTOR_ELT(r, 3, vec(g2, n, nL)); SET_VECTOR_ELT(r, 4, vec(H2, nL, nL)); SET_VECTOR_ELT(r, 5, vec(p2, 1, nL));
   UNPROTECT(1);
@@ -379,11 +405,17 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
   const int nL = Rf_length(lane), n = Rf_length(dt), nE = Rf_nrows(ev);
   if (Rf_length(val) != nL || Rf_length(wH) != n || Rf_length(wA) != n * nL || Rf_ncols(ev) != 6)
     (Rf_error)("lcAdjObsDose: arguments of the wrong length");
+  for (int e = 0; e < nE; ++e) {
+    const double *m = REAL(ev);
+    const bool type = m[nE + e] >= 0 && m[nE + e] <= lck::DoseRec::STOP;
+    const bool cmt = m[2 * nE + e] >= 0 && m[2 * nE + e] < INTEGER(ncmt)[0] + INTEGER(oral)[0];
+    if (!(type && cmt && m[5 * nE + e] >= -1 && m[5 * nE + e] < e)) (Rf_error)("lcAdjObsDose: bad event");
+  }
   linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = INTEGER(trans)[0];
   a.th = REAL(th); a.nLane = nL; a.lane = INTEGER(lane); a.laneVal = REAL(val); a.nObs = n;
   int mk = 0;
-  if (Rf_length(th) != 2 * a.ncmt + a.oral || !doseLanesOk(&a, &mk)) (Rf_error)("lcAdjObsDose: bad model or lanes");
+  if (!modelOk(&a) || Rf_length(th) != 2 * a.ncmt + a.oral || !doseLanesOk(&a, &mk)) (Rf_error)("lcAdjObsDose: bad model or lanes");
   SEXP r = PROTECT(Rf_allocVector(VECSXP, 4));
   {
     ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
@@ -401,7 +433,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
     }
     lck::AdjIn in;
     obsIn(&a, q, nullptr, in);
-    obsRun(in, q, row, nullptr, nullptr, &a, y.data());
+    obsHookWhy(r, obsRun(in, q, row, nullptr, nullptr, &a, y.data()), o, H, p);
     SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
     SET_VECTOR_ELT(r, 3, vec(y, 1, n));
   }

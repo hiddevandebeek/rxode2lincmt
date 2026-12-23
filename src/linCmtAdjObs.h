@@ -774,18 +774,30 @@ namespace lck {
       }
     }
     Num central(const X& x) const { return amount(in.oral, x); }
+    void emptyCentral(X& x) const {
+      for (int i = 0; i < n; ++i) x.w[i] = 0.0;
+    }
     // the steady state of record k; one that is added (ss = 2, carry) keeps what the record starts from
     std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
     void steady(const Rec& k, St& y) {
       const St z = k.carry ? y : St();
       St a[2] = {St(), St()};
       ssForward(k, y, a);
+      if (k.off == OFF_SS) {
+        emptyCentral(y.x);
+        for (int e = 0; e < m; ++e) emptyCentral(y.T[e]);
+      }
       ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
       axpy(1.0, z.x, y.x);
       for (int e = 0; e < m; ++e) axpy(1.0, z.T[e], y.T[e]);
     }
     void steadyAdj(const Rec& k, size_t i, Cs& u) {
       const Cs before = k.carry ? u : Cs();
+      if (k.off == OFF_SS) {  // nothing but the depot comes from the steady state
+        emptyCentral(u.h);
+        emptyCentral(u.mu);
+        for (int e = 0; e < m; ++e) emptyCentral(u.a[e]);
+      }
       ssReverse(k, &cyc[2 * i], ss[i], u);
       u = before;
     }

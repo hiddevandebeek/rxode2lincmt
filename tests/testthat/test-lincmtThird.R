@@ -160,3 +160,60 @@ test_that("a subset of the slots gives the same entries, and coinciding rates ar
   expect_equal(.ltSym3(b, 2), .ltSym3(a, 7)[c(2, 5), c(2, 5), c(2, 5)], tolerance = 1e-11)
   expect_error(.lcThird(3L, 0L, c(4, 40, 1e-9, 1e-8, 1e-9, 1e-8), 0:5, rec, w), "refused (6)", fixed = TRUE)
 })
+
+# column 18: the turned-off compartments (bit 0 depot, bit 1 central; 4 a steady state found while central is off)
+.ltOff <- function(sc, ncmt, oral) {
+  rec <- cbind(.ltRec("inf", oral), matrix(0, 11, 10))
+  if (sc == "offSteps") {
+    rec[4:6, 18] <- 2
+    rec[4, 9 + oral + 1] <- 1
+    if (oral) {
+      rec[8:9, 18] <- 1
+      rec[8, 10] <- 1
+    }
+  } else {
+    # steady states into the depot (iv: an infusion into central) with central off, the last one carried
+    for (k in c(1, 9)) {
+      rec[k, c(2, 3, 4, 5, 6, 7, 8, 18)] <- if (k == 1) {
+        c(0, 0, 1, 12, 0, 500, 0, 4)
+      } else {
+        c(if (oral) 30 else 0, if (oral) 0 else 30, 2, 12, 2, 0, 0, 4)
+      }
+    }
+    rec[2:4, 18] <- 2
+    rec[9, 9] <- 1
+    rec[10:11, 18] <- 2
+  }
+  rec
+}
+
+test_that("compartments off: third order agrees with the second-order sweep and its differences", {
+  for (nm in names(.ltTheta)) {
+    m <- .ltTheta[[nm]]
+    n <- length(m$th)
+    for (sc in c("offSteps", "offSs")) {
+      rec <- .ltOff(sc, m$ncmt, m$oral)
+      w <- sin(seq_len(nrow(rec)))
+      third <- function(th) .lcThird(m$ncmt, m$oral, th, seq_len(n) - 1L, rec, w)
+      r <- third(m$th)
+      o <- .lcAdjObs(m$ncmt, m$oral, 1L, m$th, seq_len(n) - 1L, rec, w, numeric(nrow(rec) * n))
+      v <- m$th[2]
+      e <- as.numeric(seq_len(n) == 2)
+      g <- r[1 + seq_len(n)]
+      info <- paste(nm, sc)
+      expect_equal(g * v + r[1] * e, drop(w %*% matrix(o$g, nrow(rec), n)), tolerance = 1e-9, info = info)
+      expect_equal(.ltSym2(r, n) * v + outer(g, e) + outer(e, g), matrix(o$H, n, n), tolerance = 1e-8, info = info)
+      u <- m$th
+      t3 <- .ltSym3(r, n) * outer(outer(u, u), u)
+      for (k in seq_len(n)) {
+        d <- function(h) {
+          p <- replace(u, k, u[k] * (1 + h))
+          q <- replace(u, k, u[k] * (1 - h))
+          (.ltSym2(third(p), n) - .ltSym2(third(q), n)) / (2 * h)
+        }
+        ref <- (4 * d(1e-3) - d(2e-3)) / 3 * outer(u, u)
+        expect_lt(max(abs(t3[,, k] - ref)) / max(abs(t3)), 1e-7, label = paste(info, k))
+      }
+    }
+  }
+})

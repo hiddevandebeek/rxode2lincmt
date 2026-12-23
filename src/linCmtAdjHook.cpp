@@ -39,7 +39,7 @@ namespace {
     const bool model = nc >= 1 && nc <= 3 && (o == 0 || o == 1) && transOk(nc, trans);
     const bool counts = nl >= 1 && nl <= lck::ADJ_MAXQ;
     const int nr = Rf_isMatrix(rec) ? Rf_ncols(rec) : 0;
-    const bool cols = nr == 8 || nr == 9 || nr == 13 || nr == 17;
+    const bool cols = nr == 8 || nr == 9 || nr == 13 || nr == 17 || nr == 18;
     return model && counts && cols && Rf_length(th) == 2 * nc + o;
   }
   bool hookLanesOk(SEXP lane, int nSlot) {
@@ -71,6 +71,7 @@ namespace {
         h.rec[k].drop[i] = m[(size_t)(9 + i) * nr + k];
         if (nc > 13) h.rec[k].more[i] = m[(size_t)(13 + i) * nr + k];
       }
+    for (int k = 0; k < nr && nc > 17; ++k) h.rec[k].off = (int)m[(size_t)17 * nr + k];
     h.in.rec = &h.rec;
   }
 

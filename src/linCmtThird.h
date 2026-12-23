@@ -271,11 +271,16 @@ namespace lck {
       for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
       for (int b = 0; b < 4; ++b) d[b] += d0[b];
     }
+    // a steady state found while central is off: nothing but the depot
+    void emptyHeld(const Rec& k) {
+      if (k.off == OFF_SS) std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0);
+    }
     // a carried steady state (rxode2 ss = 2) is added to the amounts
     void steadyAt(const Rec& k) {
       double z0[48], d0[4];
       std::copy(&z[0][0][0], &z[0][0][0] + 48, z0); std::copy(d, d + 4, d0);
       steady(k);
+      emptyHeld(k);
       if (!k.carry) return;
       for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
       for (int b = 0; b < 4; ++b) d[b] += d0[b];
@@ -692,6 +697,7 @@ namespace lck {
       const int c = k.ss == 1 && k.cmt > oral ? k.cmt - oral : 0;
       if (c > 0) k.cmt = oral;
       r.steady(k);
+      r.emptyHeld(k);
       for (int i = 0; i < n; ++i) {
         Ser3 q, s;
         lift(r.z[i], i, q);

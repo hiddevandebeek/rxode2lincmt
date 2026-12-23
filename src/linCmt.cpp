@@ -72,11 +72,12 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 #define getLinRate IND(ind, InfusionRate) + OPT(op, linOffset)
 #define isSameTime(xout, xp) (fabs((xout)-(xp)) <= 2.0*DBL_EPSILON*max2(fabs(xout),fabs(xp)))
 
-// The linCmt() compartments rxode2 has turned off (lck::Micro::off); 0 in a steady state solve and with an rxode2
-// whose table does not give ind->on.
+// The linCmt() compartments rxode2 has turned off (lck::Micro::off); with an rxode2 whose table does not give
+// ind->on, 0.  A steady state solve holds nothing: with central off it is lck::OFF_SS, where only the depot fills.
 static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options *op, int oral0) {
-  if (!LC_HAS(ind, on) || IND(ind, linSS) != 0 || IND(ind, on) == NULL) return 0;
+  if (!LC_HAS(ind, on) || IND(ind, on) == NULL) return 0;
   const int *on = IND(ind, on) + OPT(op, linOffset);
+  if (IND(ind, linSS) != 0) return on[oral0] ? 0 : lck::OFF_SS;
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
 }
 
@@ -3898,14 +3899,15 @@ static inline lck::Rec linCmtTapeSsKind(rx_solving_options_ind *ind, int idx, bo
 // record's zero-length row, written when the next solve starts from the dose's amounts (linCmtTapeSsRow).  rxode2
 // makes up to three more advances after it (the trough, same record); any other iterated solve means the steady state
 // was found by iteration, which the tape does not follow (refused).
-static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *r,
-                                     int oral0) {
+static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                                     const double *r, int oral0) {
   bool lagged = false;
   const lck::Rec k = linCmtTapeSsKind(ind, idx, &lagged);
   lck::TapeSs &p = wsp.tapeSs;
   const bool pos = r[0] > 0.0 || r[oral0 ? 1 : 0] > 0.0;
   if (k.ss != 0) {
     p.on = 1; p.idx = idx; p.trough = 0; p.rec = k;
+    p.rec.off = linCmtOffMask(ind, op, oral0);  // 0 or lck::OFF_SS
     // the rates the closed form used (rxode2 may switch an infinite infusion off after it)
     p.rec.rd = oral0 ? r[0] : 0.0;
     p.rec.rc = oral0 ? r[1] : r[0];
@@ -3923,11 +3925,12 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
 // the solves of a steady-state dose (iterations, the closed form, the advances after it) have no row of their own.
 // Nor has a reset record: nothing of the interval up to it is left, and with cmt(0) rxode2 calls again there for the
 // initial amounts; the next row drops what was there
-static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *r, int oral0) {
+static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                                  const double *r, int oral0) {
   const bool ss = IND(ind, doSS) != 0;
   const bool reset = idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3;
   wsp.tapeSkip = reset || ss || (wsp.tapeSs.on && wsp.tapeSs.idx == idx);
-  if (ss) linCmtTapeSsSolve(wsp, ind, idx, r, oral0);
+  if (ss) linCmtTapeSsSolve(wsp, ind, op, idx, r, oral0);
   return wsp.tapeSkip != 0;
 }
 
@@ -3957,14 +3960,6 @@ static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to,
   return true;
 }
 
-// A steady-state dose into the depot while central is off: rxode2's closed form fills the held central compartment
-// as if it were on (the iterated and the ODE steady state leave it empty).  Refused until the forward solve has it
-static inline bool linCmtTapeSsHeld(const lck::Rec &k, rx_solving_options_ind *ind, rx_solving_options *op,
-                                    int oral0) {
-  if (!oral0 || !(linCmtOffMask(ind, op, oral0) & 2)) return false;
-  return k.ss == 1 ? k.cmt == 0 : k.rd != 0.0;
-}
-
 // The row of a closed-form steady-state record, written once the next solve starts: no interval (dt = 0), its end the
 // amounts the solve had right behind the record, so an observation at the dose's time reads it.  It replaces the
 // record's own row (the advance to the dose) for ss = 1 and follows it for a carried steady state.  Records at its time
@@ -3976,7 +3971,6 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
   w.idx = wsp.tapeSs.idx;
   wsp.tapeSs.on = 0;
   const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx, carry = wsp.tapeSs.rec.carry != 0;
-  if (linCmtTapeSsHeld(wsp.tapeSs.rec, ind, op, oral0)) wsp.tapeBad = 1;
   if (carry && !own) {  // the amounts the record found: the previous record's, the initial ones at the first record
     const double *a = w.idx > 0 ? getAdvan(w.idx - 1) : NULL;
     for (int i = 0; i < n; ++i) w.before[i] = w.after[i] = a != NULL ? a[i] : linCmtOriginIni0(ind, op, i);
@@ -3999,7 +3993,7 @@ static inline void linCmtTapePush(linCmtBind &wsp, rx_solving_options_ind *ind, 
   const bool oral = oral0 != 0;
   wsp.tapeOff = OPT(op, linOffset); wsp.tapeN = n;
   if (wsp.tapeSs.on && wsp.tapeSs.idx != idx) linCmtTapeSsRow(wsp, ind, op, n, oral0);
-  if (linCmtTapeSkip(wsp, ind, idx, r, oral0)) return;
+  if (linCmtTapeSkip(wsp, ind, op, idx, r, oral0)) return;
   if (wsp.tapeIter) { wsp.tapeBad = 1; wsp.tapeIter = 0; }
   lck::TapeRow w;
   w.idx = idx;

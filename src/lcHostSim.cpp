@@ -167,7 +167,8 @@ struct lcSim {
       if (doseCmt[i] >= 0) {
         int inf = doseRate[i] != 0.0;
         // an ss record carries rxode2's EVID0_SS flag, as the regimen scan reads it
-        evid[i] = lcSimEvid(doseCmt[i], inf) + (ss[i] != 0 ? EVID0_SS - EVID0_REGULAR : 0);
+        const int flag = ss[i] > 10 ? EVID0_SS2 : ss[i] != 0 ? EVID0_SS : EVID0_REGULAR;
+        evid[i] = lcSimEvid(doseCmt[i], inf) + flag - EVID0_REGULAR;
         dose[i] = inf ? doseRate[i] : doseAmt[i];
         idose.push_back(i);
       }
@@ -285,7 +286,7 @@ struct lcSim {
   // a steady-state record: rxode2 switches the record's infusion on first,
   // then solves the steady state; returns whether the infusion was applied
   bool setupSs(int i, double *yp) {
-    ind.linSS = ss[i];
+    ind.linSS = ss[i] % 10;
     ind.doSS = ss[i] != 0;
     if (ss[i] == 0) return false;
     ind.linSStau = ssTau[i];
@@ -350,6 +351,15 @@ struct lcSim {
     ind.linCmtOriginIdx = -1;
   }
 
+  // a type above 10 is rxode2's ss = 2: the steady state is added to what the record finds, returned here (empty for
+  // every other record) with xp moved to the record
+  std::vector<double> superposed(int i, bool ssDone, double &xp, double *yp, NumericVector &val) {
+    if (ssDone || ss[i] <= 10) return std::vector<double>();
+    if (t[i] != xp) advance(i, xp, yp, val);
+    xp = t[i];
+    return std::vector<double>(yp, yp + neq);
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -363,8 +373,10 @@ struct lcSim {
       originReset();
       xp = t[i];
     }
+    const std::vector<double> found = superposed(i, ssDone, xp, yp, val);
     bool ssInf = ssDone || setupSs(i, yp);
     if (!ssDone && (t[i] != xp || ss[i] != 0)) advance(i, xp, yp, val);
+    for (size_t j = 0; j < found.size(); j++) yp[j] += found[j];
     // a closed-form ss record already leaves the peak as the state (rxode2 does not dose again)
     if (!ssInf && ss[i] == 0) applyDose(i, yp, false);
     if (lhsInSolve) {
@@ -481,7 +493,7 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
   for (int i = 0; i < n; i++) {
-    if (doseCmt[i] >= m || ss[i] < 0 || ss[i] > 3) {
+    if (doseCmt[i] >= m || ss[i] < 0 || (ss[i] > 3 && (ss[i] < 11 || ss[i] > 13))) {
       Rcpp::stop("linCmtHostSim: dose or steady state out of range at record %d", i + 1);
     }
   }

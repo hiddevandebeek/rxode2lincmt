@@ -181,3 +181,23 @@ test_that("estimated f(), alag(), rate() and dur() hold for zero, equal and near
     }
   }
 })
+
+test_that("estimated f(), alag(), rate() and dur() hold for negative micro constants with real rates", {
+  .ths <- list(
+    list(2, c(0.3, 20, -0.02, 1.5)),
+    list(2, c(-0.05, 20, 0.4, 1.5)), # a growing mode
+    list(3, c(0.3, 20, -0.02, 1.5, 0.4, 0.2)),
+    list(3, c(0.3, 20, 0.4, 1.5, 0.05, -0.01)), # a growing mode
+    list(3, c(-0.05, 20, 0.4, 1.5, 0.05, 0.2))
+  )
+  for (.t in .ths) {
+    for (.oral in 0:1) {
+      .s <- .dscen(.oral)
+      for (.n in c("central modelRate", "central mult", if (.oral) c("depot modelDur", "depot fixedRate"))) {
+        .k <- if (startsWith(.n, "depot")) 0:3 else 4 * .oral + 0:3
+        .r <- .dcase(.t[[1]], .oral, .s[[.n]], .k, .dval, .th = c(.t[[2]], if (.oral) 1.3), trans = 2)
+        expect_lt(max(.r), 1e-8, label = paste(.t[[1]], .oral, .n, paste(signif(.r, 2), collapse = " ")))
+      }
+    }
+  }
+})

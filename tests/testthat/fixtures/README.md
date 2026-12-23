@@ -37,7 +37,8 @@ constants (real or complex) or lie far apart, and for one model in four time
 units: the central concentration with its gradient and
 Hessian at 90 digits, from the Taylor series of the matrix exponential on
 numbers that carry both derivatives.  Made by `coinciding_rates_ref.py`
-(standard library only).  One case per line:
+(standard library only); the last 150 are random models with constants of both
+signs (fixed seed).  One case per line:
 
 `ncmt,oral,trans,kind;parameters;t;value;grad;hess upper triangle (row-major)`
 

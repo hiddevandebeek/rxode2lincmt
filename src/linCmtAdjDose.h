@@ -243,8 +243,8 @@ namespace lck {
       if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = f * r.amt / r.rate;
     }
     // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list
-    // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they differ
-    // from those of a running infusion, so its derivatives are not the solve's, even where the two rates are equal
+    // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they
+    // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal
     bool rereads(const double *p) const {
       for (const Inf& f : inf) {
         if (!f.on || f.reread < 0) continue;

@@ -350,6 +350,15 @@ struct lcSim {
     ind.linCmtOriginIdx = -1;
   }
 
+  // a type above 10 is rxode2's ss = 2: the steady state is added to what the record finds, returned here (empty for
+  // every other record) with xp moved to the record
+  std::vector<double> superposed(int i, bool ssDone, double &xp, double *yp, NumericVector &val) {
+    if (ssDone || ss[i] <= 10) return std::vector<double>();
+    if (t[i] != xp) advance(i, xp, yp, val);
+    xp = t[i];
+    return std::vector<double>(yp, yp + neq);
+  }
+
   // one record of the solve loop, entered from the previous record's time xp
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
@@ -363,13 +372,7 @@ struct lcSim {
       originReset();
       xp = t[i];
     }
-    // a type above 10 is rxode2's ss = 2: the steady state is added to what the record finds
-    std::vector<double> found;
-    if (!ssDone && ss[i] > 10) {
-      if (t[i] != xp) advance(i, xp, yp, val);
-      xp = t[i];
-      found.assign(yp, yp + neq);
-    }
+    const std::vector<double> found = superposed(i, ssDone, xp, yp, val);
     bool ssInf = ssDone || setupSs(i, yp);
     if (!ssDone && (t[i] != xp || ss[i] != 0)) advance(i, xp, yp, val);
     for (size_t j = 0; j < found.size(); j++) yp[j] += found[j];

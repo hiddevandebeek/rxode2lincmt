@@ -48,3 +48,20 @@
   )
   stats::setNames(.r, c("g", "H", "p", "y"))
 }
+
+# The same for linCmtThird (src/linCmtThird.h), w: [step, sum].  Per sum the value, then the derivatives [i],
+# [i >= j] and (order 3) [i >= j >= k] in the lanes; NULL when refused
+.lcThirdDose <- function(ncmt, oral, th, lane, val, ev, dt, w, order = 3L) {
+  .Call(
+    `_rxode2lincmt_lcThirdDose`,
+    as.integer(ncmt),
+    as.integer(oral),
+    as.double(th),
+    as.integer(lane),
+    as.double(val),
+    matrix(as.double(ev), nrow = NROW(ev)),
+    as.double(dt),
+    matrix(as.double(w), ncol = NCOL(w)),
+    as.integer(order)
+  )
+}

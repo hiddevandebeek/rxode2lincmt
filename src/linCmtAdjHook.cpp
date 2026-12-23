@@ -292,7 +292,7 @@ extern "C" int linCmtAdjObsRows(const void *rows, int nt, linCmtAdjObsArgs *a) {
 // ---- estimated f(), alag(), rate() and dur(): the dosing records apart, with their lanes (linCmtAdjDose.h) ---
 namespace {
   // slots first, then dose lanes, each once
-  bool doseLanesOk(const linCmtAdjObsArgs *a, int *mk) {
+  template <class Args> bool doseLanesOk(const Args *a, int *mk) {
     bool seen[lck::OBS_MAXQ] = {false};
     int k = 0;
     if (a->nLane > lck::OBS_MAXQ || !a->laneVal) return false;
@@ -322,7 +322,8 @@ namespace {
   // its position, everything else after it).  An observation behind an event with no row between them gets a step of
   // length 0.
   struct DoseMerge {
-    const linCmtAdjObsArgs *a;
+    const int *obsRow;
+    const int nObs;
     const lck::DoseRec *ev;
     int nEv, e, o;
     lck::DoseSeq& q;
@@ -340,12 +341,24 @@ namespace {
     }
     // the observations before position idx
     bool obs(int idx) {
-      for (; o < a->nObs && a->obsRow[o] < idx; ++o) {
-        if (o > 0 && a->obsRow[o] < a->obsRow[o - 1]) return false;
-        if (events(a->obsRow[o]) > 0) { b.step(0.0); end.push_back(NAN); }
+      for (; o < nObs && obsRow[o] < idx; ++o) {
+        if (o > 0 && obsRow[o] < obsRow[o - 1]) return false;
+        if (events(obsRow[o]) > 0) { b.step(0.0); end.push_back(NAN); }
         row[o] = (int)q.seg.size() - 1;
       }
       return true;
+    }
+    // the rows of the tape up to the last observation; the reason when refused
+    int tape(const lck::TapeRow *tr, int nt, int central) {
+      for (int k = 0; k < nt; ++k) {
+        if (!obs(tr[k].idx)) return 1;
+        if (o == nObs) return 0;  // nothing behind the last observation is read, as in the list of dosing records
+        if (tr[k].rec.ss != 0) return 4;
+        events(tr[k].idx);
+        b.step(tr[k].rec.dt);
+        end.push_back(tr[k].after[central]);
+      }
+      return obs(INT_MAX) ? 0 : 1;
     }
   };
 }  // namespace
@@ -355,16 +368,9 @@ extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev
   const lck::TapeRow *tr = (const lck::TapeRow*)rows;
   lck::DoseSeq q;
   lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
-  DoseMerge m{a, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};
-  for (int k = 0; k < nt; ++k) {
-    if (!m.obs(tr[k].idx)) return 0;
-    if (m.o == a->nObs) break;  // nothing behind the last observation is read, as in the list of dosing records
-    if (tr[k].rec.ss != 0) { a->why = 4; return 0; }
-    m.events(tr[k].idx);
-    b.step(tr[k].rec.dt);
-    m.end.push_back(tr[k].after[a->oral]);
-  }
-  if (!m.obs(INT_MAX)) return 0;
+  DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};
+  a->why = m.tape(tr, nt, a->oral);
+  if (a->why != 0) return 0;
   lck::AdjIn in;
   obsIn(a, q, nullptr, in);
   a->why = obsRun(in, q, m.row, m.end.data(), a, nullptr);
@@ -433,28 +439,39 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
 // ---- the weighted sums to the third order (linCmtThird.h) ----------------------------------------------------------
 namespace {
   bool thirdArgsOk(const linCmtThirdArgs *a) {
-    const bool in = a->trans == 1 && a->nObs > 0 && a->nW > 0 && a->obsRow && a->w && a->out;
+    const bool in = a->trans == 1 && (a->order == 2 || a->order == 3) && a->nObs > 0 && a->nW > 0 && a->obsRow && a->w && a->out;
     return in && modelOk(a) && lanesOk(a);
   }
-  int thirdRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtThirdArgs *a) {
+  // q: the events and steps; its lanes, the slots (those of in) first
+  int thirdRun(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, linCmtThirdArgs *a) {
     static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
     static thread_local std::vector<double> M;
-    static thread_local lck::DoseSeq q;
     double lam[3], ka;
     if (!lck::thirdRates(in, lam, ka)) return 6;
-    lck::doseSeqOf(*in.rec, in.nLane, q);
     const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
     lck::ThirdRun run(in, lam, ka, kaSlot, rows);
-    const lck::ThirdMap map(in, lam);
-    const size_t nOut = (size_t)a->nW * lck::Ser3Alg(in.nLane).len;
+    const lck::Ser3Alg alg(q.m, a->order);
+    const lck::ThirdMap map(in, lam, alg);
+    const size_t nOut = (size_t)a->nW * alg.len;
     if (lck::thirdMixes(q, in)) {
-      const bool ok = lck::ThirdMix(run, map).run(q, row, a->w, a->nW, a->out) && allFinite(a->out, nOut);
-      return ok ? 0 : 6;
+      lck::ThirdMix mix(run, map, q.m > q.mk ? a->lane : nullptr, q.m > q.mk ? a->laneVal : nullptr);
+      return mix.run(q, row, a->w, a->nW, a->out) && allFinite(a->out, nOut) ? 0 : 6;
     }
     M.assign((size_t)a->nW * in.ncmt * 16, 0.0);
     run.run(q, row, a->w, a->nW, M.data());
     map.apply(M.data(), a->nW, a->out);
     return allFinite(a->out, nOut) ? 0 : 6;
+  }
+  int thirdRun(const lck::AdjIn& in, const std::vector<int>& row, linCmtThirdArgs *a) {
+    static thread_local lck::DoseSeq q;
+    lck::doseSeqOf(*in.rec, in.nLane, q);
+    return thirdRun(in, q, row, a);
+  }
+  // its model; the slots are the first mk lanes
+  void thirdIn(const linCmtThirdArgs *a, int mk, const std::vector<lck::Rec> *rec, lck::AdjIn& in) {
+    in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = mk; in.rec = rec;
+    std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
+    std::copy(a->lane, a->lane + mk, in.lane);
   }
 }  // namespace
 
@@ -468,10 +485,24 @@ extern "C" int linCmtThirdRows(const void *rows, int nt, linCmtThirdArgs *a) {
   if (bad != 0) { a->why = bad; return 0; }
   if (!obsRows(a->obsRow, a->nObs, tr, nt, row)) return 0;
   lck::AdjIn in;
-  in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = a->nLane; in.rec = &rec;
-  std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
-  std::copy(a->lane, a->lane + a->nLane, in.lane);
+  thirdIn(a, a->nLane, &rec, in);
   a->why = thirdRun(in, row, a);
+  return a->why == 0;
+}
+// linCmtThird with dose parameters among the lanes: the dosing records apart, as linCmtAdjObsDose
+extern "C" int linCmtThirdDose(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtThirdArgs *a) {
+  a->why = 1;
+  int mk = 0;
+  const bool in0 = a->trans == 1 && (a->order == 2 || a->order == 3) && a->nObs > 0 && a->nW > 0 && a->obsRow && a->w && a->out && a->lane && a->th;
+  if (nt < 1 || !in0 || !modelOk(a) || !doseLanesOk(a, &mk) || a->nLane > lck::Ser3::MAXN) return 0;
+  lck::DoseSeq q;
+  lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
+  DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};
+  a->why = m.tape((const lck::TapeRow*)rows, nt, a->oral);
+  if (a->why != 0) return 0;
+  lck::AdjIn in;
+  thirdIn(a, mk, nullptr, in);
+  a->why = thirdRun(in, q, m.row, a);
   return a->why == 0;
 }
 
@@ -489,7 +520,7 @@ extern "C" SEXP _rxode2lincmt_lcThird(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, 
     std::vector<int> row(n);
     for (int k = 0; k < n; ++k) row[k] = k;
     linCmtThirdArgs a = linCmtThirdArgs();
-    a.nObs = n; a.nW = Rf_ncols(w); a.w = REAL(w); a.out = REAL(r);
+    a.nObs = n; a.nW = Rf_ncols(w); a.w = REAL(w); a.out = REAL(r); a.order = 3;
     why = thirdRun(h.in, row, &a);
   }
   if (why != 0) (Rf_error)("lcThird: refused (%d)", why);
@@ -508,6 +539,20 @@ namespace {
       if (!(kind && into && on >= -1 && on < e)) return false;
     }
     return true;
+  }
+}  // namespace
+
+namespace {
+  // the events ev (one row each, below) and the steps dt; row [observation]: its step
+  void hookEvents(SEXP ev, SEXP dt, lck::DoseBuild& b, std::vector<int>& row) {
+    const int n = Rf_length(dt), nE = Rf_nrows(ev);
+    const double *m = REAL(ev);
+    for (int k = 0, e = 0; k < n; ++k) {
+      for (; e < nE && m[e] <= k; ++e)
+        b.event(lck::DoseRec{k, (int)m[nE + e], (int)m[2 * nE + e], m[3 * nE + e], m[4 * nE + e], (int)m[5 * nE + e]});
+      b.step(REAL(dt)[k]);
+      row[k] = k;
+    }
   }
 }  // namespace
 
@@ -533,14 +578,8 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
     a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
     lck::DoseSeq q;
     lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, nL);
-    const double *m = REAL(ev);
     std::vector<int> row(n);
-    for (int k = 0, e = 0; k < n; ++k) {
-      for (; e < nE && m[e] <= k; ++e)
-        b.event(lck::DoseRec{k, (int)m[nE + e], (int)m[2 * nE + e], m[3 * nE + e], m[4 * nE + e], (int)m[5 * nE + e]});
-      b.step(REAL(dt)[k]);
-      row[k] = k;
-    }
+    hookEvents(ev, dt, b, row);
     lck::AdjIn in;
     obsIn(&a, q, nullptr, in);
     obsHookWhy(r, obsRun(in, q, row, nullptr, &a, y.data()), o, H, p);
@@ -549,4 +588,30 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
   }
   UNPROTECT(1);
   return r;
+}
+
+// The same for linCmtThird, weights w [step][l]: the matrix [.][l] of the sums and their derivatives, NULL when refused
+extern "C" SEXP _rxode2lincmt_lcThirdDose(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, SEXP val, SEXP ev, SEXP dt,
+                                          SEXP w, SEXP order) {
+  linCmtThirdArgs a = linCmtThirdArgs();
+  a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = 1;
+  a.th = REAL(th); a.nLane = Rf_length(lane); a.lane = INTEGER(lane); a.laneVal = REAL(val); a.nObs = Rf_length(dt);
+  a.nW = Rf_ncols(w); a.w = REAL(w); a.order = Rf_asInteger(order);
+  int mk = 0;
+  const bool shape = modelOk(&a) && Rf_length(th) == 2 * a.ncmt + a.oral && a.nLane <= lck::Ser3::MAXN;
+  if (!shape || Rf_length(val) != a.nLane || !doseLanesOk(&a, &mk) || Rf_nrows(w) != a.nObs || Rf_ncols(ev) != 6 ||
+      !eventsOk(ev, a.ncmt + a.oral)) (Rf_error)("lcThirdDose: bad arguments");
+  SEXP r = PROTECT(Rf_allocMatrix(REALSXP, lck::Ser3Alg(a.nLane, a.order).len, a.nW));
+  a.out = REAL(r);
+  {
+    lck::DoseSeq q;
+    lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, a.nLane);
+    std::vector<int> row(a.nObs);
+    hookEvents(ev, dt, b, row);
+    lck::AdjIn in;
+    thirdIn(&a, mk, nullptr, in);
+    a.why = thirdRun(in, q, row, &a);
+  }
+  UNPROTECT(1);
+  return a.why == 0 ? r : R_NilValue;
 }

@@ -9,7 +9,8 @@
 // The dosing records are the events and steps of the adjoint (DoseSeq, linCmtAdjDose.h).  An event that changes the
 // disposition amounts in another ratio than a central dose does (a dose into a peripheral compartment; a replace,
 // multiply or compartment off of one of several) mixes the modes: z_i then depends on every slot, and ThirdMix runs
-// the subject with the amounts themselves as series in the slots.
+// the subject with the amounts themselves as series in the slots.  An estimated f(), alag(), rate() or dur() is a lane
+// there: its events move in time and in size, and the rates are series too.
 #include "linCmtAdj.h"
 #include "linCmtAdjApi.h"
 #include "linCmtAdjDose.h"
@@ -17,32 +18,44 @@
 #include <cmath>
 
 namespace lck {
-  // value and derivatives to the third order in N slots: 1, N, N(N+1)/2, N(N+1)(N+2)/6 numbers (i >= j >= k)
+  // value and derivatives to the third order in N lanes: 1, N, N(N+1)/2, N(N+1)(N+2)/6 numbers (i >= j >= k)
   struct Ser3 {
-    enum { MAX = 120 };
+    enum { MAXN = 15, MAX = 816 };
+    int len;                               // the numbers in use; a copy moves no others
     double v[MAX];
+    Ser3() : len(0) {}
+    Ser3(const Ser3& x) : len(x.len) { std::copy(x.v, x.v + x.len, v); }
+    Ser3& operator=(const Ser3& x) {
+      len = x.len;
+      if (this != &x) std::copy(x.v, x.v + x.len, v);
+      return *this;
+    }
   };
   struct Ser3Alg {
     int N, n2, n3, len;
-    explicit Ser3Alg(int n) : N(n), n2(1 + n), n3(n2 + n * (n + 1) / 2), len(n3 + n * (n + 1) * (n + 2) / 6) {}
+    bool cubic;                            // to the third order; false: the second
+    explicit Ser3Alg(int n, int order = 3)
+      : N(n), n2(1 + n), n3(n2 + n * (n + 1) / 2), len(order < 3 ? n3 : n3 + n * (n + 1) * (n + 2) / 6),
+        cubic(order >= 3) {}
     static int tri(int i, int j) { return i * (i + 1) / 2 + j; }
-    void constant(Ser3& r, double x) const { std::fill(r.v, r.v + len, 0.0); r.v[0] = x; }
+    void constant(Ser3& r, double x) const { std::fill(r.v, r.v + len, 0.0); r.len = len; r.v[0] = x; }
     void slot(Ser3& r, double x, int lane) const { constant(r, x); if (lane >= 0) r.v[1 + lane] = 1.0; }
     void axpy(Ser3& r, double a, const Ser3& x) const { for (int i = 0; i < len; ++i) r.v[i] += a * x.v[i]; }
     void mul(Ser3& out, const Ser3& a, const Ser3& b) const {
       const double *a1 = a.v + 1, *b1 = b.v + 1, *a2 = a.v + n2, *b2 = b.v + n2, a0 = a.v[0], b0 = b.v[0];
       Ser3 r;
+      r.len = len;
       r.v[0] = a0 * b0;
       for (int i = 1; i < len; ++i) r.v[i] = a0 * b.v[i] + b0 * a.v[i];
       double *h = r.v + n2, *t = r.v + n3;
       for (int i = 0; i < N; ++i) for (int j = 0; j <= i; ++j) {
         const double aij = a2[tri(i, j)], bij = b2[tri(i, j)];
         *h++ += a1[i] * b1[j] + a1[j] * b1[i];
-        for (int k = 0; k <= j; ++k)
+        for (int k = 0; cubic && k <= j; ++k)
           *t++ += a1[k] * bij + b1[k] * aij + a1[i] * b2[tri(j, k)] + b1[i] * a2[tri(j, k)] +
             a1[j] * b2[tri(i, k)] + b1[j] * a2[tri(i, k)];
       }
-      std::copy(r.v, r.v + len, out.v);
+      out = r;
     }
     // 1 / x, from two Newton steps (each doubles the number of right orders)
     void inv(Ser3& out, const Ser3& x) const {
@@ -54,7 +67,7 @@ namespace lck {
         q.v[0] += 2.0;
         mul(r, r, q);
       }
-      std::copy(r.v, r.v + len, out.v);
+      out = r;
     }
   };
 
@@ -73,6 +86,7 @@ namespace lck {
       for (int j = c + 1; j < end; ++j) if (e.drop[j] != e.drop[c]) return true;
     }
     for (const DoseSeg& a : q.seg) if (a.off) return true;
+    if (q.m > q.mk) return true;             // dose parameters
     for (const DoseSeg& a : q.seg) if (a.ss >= 0 && (*in.rec)[a.ss].ss == 1 && (*in.rec)[a.ss].cmt > c) return true;
     return false;
   }
@@ -85,7 +99,7 @@ namespace lck {
     while (o < nObs && at[o] < 0) ++o;     // nothing dosed yet
     for (size_t k = 0; k < q.seg.size() && o < nObs; ++k) {
       const DoseSeg& a = q.seg[k];
-      for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e]);
+      for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e], q);
       if (a.ss >= 0) r.steadyAt(rec[a.ss]);
       const double *b = q.rate(a.b);
       if (a.dt != 0.0) r.step(a.dt, b[0], b[1], a.off);
@@ -200,7 +214,7 @@ namespace lck {
       else for (int i = 0; i < n; ++i) z[i][0][0] += amt;
     }
     // x+ = (1 - drop) x- + d e_cmt, with one share for all disposition amounts
-    void jump(const DoseEv& e) {
+    void jump(const DoseEv& e, const DoseSeq&) {
       if (e.drops) {
         for (int j = 0; j < n * 16; ++j) (&z[0][0][0])[j] *= 1.0 - e.drop[in.oral];
         for (int b = 0; in.oral && b < 4; ++b) d[b] *= 1.0 - e.drop[0];
@@ -285,6 +299,7 @@ namespace lck {
       const double *zz = &z[0][0][0];
       for (int l = 0; l < nW; ++l, M += n * 16) {
         const double u = w[l * step];
+        if (u == 0.0) continue;
         for (int j = 0; j < n * 16; ++j) M[j] += u * zz[j];
       }
     }
@@ -357,9 +372,10 @@ namespace lck {
     }
 
   public:
-    ThirdMap(const AdjIn& i, const double *l0) : in(i), g(i.nLane), n(i.ncmt) {
+    // alg: all lanes, the slots of i first
+    ThirdMap(const AdjIn& i, const double *l0, const Ser3Alg& alg) : in(i), g(alg), n(i.ncmt) {
       std::fill(laneOf, laneOf + 7, -1);
-      for (int e = 0; e < in.nLane; ++e) laneOf[in.lane[e]] = e;
+      for (int e = 0; e < in.nLane; ++e) laneOf[in.lane[e]] = e;   // (the slots are the first lanes)
       for (int k = 0; k < 2 * n + in.oral; ++k) g.slot(s[k], in.th[k], laneOf[k]);
       micro();
       Ser3 c[3];
@@ -399,6 +415,10 @@ namespace lck {
     const Ser3Alg& g;
     const int n, oral, nb;
     Ser3 mono[3][4][4], al[3], y[3], d;    // mono: dlambda_i^a dka^b
+    // with dose parameters: the lanes' values and the running rates into the depot and central
+    const double *val = nullptr;
+    const int *lane = nullptr;
+    Ser3 rate[2];
     std::vector<Step> steps;               // of r.rows
     bool ok = true;
 
@@ -449,12 +469,12 @@ namespace lck {
       compose(ch, k, h);
     }
     // A step with compartments turned off (off: bit 0 depot, bit 1 central), whose rows of the system are zero
-    void held(double dt, double rd, double rc, int off) {
+    void held(double dt, const Ser3& rd, const Ser3& rc, int off) {
       const bool depot = oral && (off & 1), central = (off & 2) != 0;
       Ser3 ka, q, e, h;
       g.slot(ka, r.ka, oral ? m.laneOf[2 * n] : -1);
       Ser3 in;                             // what enters central per time from a held depot and the rate
-      g.constant(in, rc);
+      in = rc;
       if (depot) { g.mul(q, ka, d); g.axpy(in, 1.0, q); }
       if (central) {
         heldCentral(dt);
@@ -466,7 +486,7 @@ namespace lck {
           g.mul(q, h, in); g.axpy(y[i], 1.0, q);
         }
       }
-      if (oral && !depot) { decay(ka, dt, e, h); g.mul(d, d, e); g.axpy(d, rd, h); }
+      if (oral && !depot) { decay(ka, dt, e, h); g.mul(d, d, e); g.mul(q, h, rd); g.axpy(d, 1.0, q); }
     }
     // central held at c: peripheral p' = k1c c - kc1 p, then the amounts back into the modes
     void heldCentral(double dt) {
@@ -482,9 +502,27 @@ namespace lck {
       add(0, 1.0, &c);
       for (int j = 0; j < n - 1; ++j) add(j + 1, 1.0, &p[j]);
     }
+    static bool moves(const Ser3& x) { return std::any_of(x.v, x.v + x.len, [](double u) { return u != 0.0; }); }
+    // the running rates of a step with dose parameters: those of one unit times the rate
+    void stepRate(double dt, int c) {
+      if (!moves(rate[c])) return;
+      const Step& s = stepOf(dt, c == 0 ? 1.0 : 0.0, c == 0 ? 0.0 : 1.0);
+      Ser3 q;
+      for (int i = 0; i < n; ++i) { g.mul(q, s.u[i], rate[c]); g.axpy(y[i], 1.0, q); }
+      if (c == 0) { g.mul(q, s.dd, rate[c]); g.axpy(d, 1.0, q); }
+    }
     void step(double dt, double rd, double rc, int off) {
-      if (off) { held(dt, rd, rc, off); return; }
-      const Step& s = stepOf(dt, rd, rc);
+      if (val != nullptr) { rd = 0.0; rc = 0.0; }
+      if (off) {
+        Ser3 r0, r1;
+        g.constant(r0, rd); g.constant(r1, rc);
+        held(dt, val ? rate[0] : r0, val ? rate[1] : r1, off);
+        return;
+      }
+      advance(stepOf(dt, rd, rc));
+      for (int c = oral ? 0 : 1; val != nullptr && c < 2; ++c) stepRate(dt, c);
+    }
+    void advance(const Step& s) {
       Ser3 q;
       for (int i = 0; i < n; ++i) {
         g.mul(y[i], y[i], s.e[i]);
@@ -534,7 +572,116 @@ namespace lck {
       for (int c = 0; c < n; ++c) if (share[c] != 0.0) { if (c == 0) central(x[0]); else peripheral(c - 1, x[c]); }
       for (int c = 0; c < n; ++c) if (share[c] != 0.0) add(c, -share[c], &x[c]);
     }
-    void jump(const DoseEv& e) {
+    // Every quantity of a dose is a product of powers of f(), rate() and dur(): an amount f a, a rate f a / dur or
+    // rate, a length f a / rate or dur.  The series of v prod_k (1 + delta_k / p_k)^sign_k, given the first
+    // derivatives d1 of the lanes that move it; the lag is added to a time
+    void power(const DoseEv& e, const double *d1, const int *sign, double v, Ser3& x) const {
+      g.constant(x, v);
+      for (int k = 0; k < e.n; ++k) {
+        const int kind = (lane[e.lane[k]] - LANE_DOSE) % 4;
+        if (kind == DOSE_LAG || d1[k] == 0.0) continue;
+        Ser3 q;
+        g.constant(q, 1.0);
+        q.v[1 + e.lane[k]] = 1.0 / val[e.lane[k]];
+        if (sign[kind] < 0) g.inv(q, q);
+        g.mul(x, x, q);
+      }
+    }
+    // the time of the event next to its place in the list
+    void shiftOf(const DoseEv& e, Ser3& t) const {
+      static const int sign[4] = {1, 0, -1, 1};
+      double len = 0.0;
+      for (int k = 0; k < e.n; ++k) {
+        const int kind = (lane[e.lane[k]] - LANE_DOSE) % 4;
+        if (kind != DOSE_LAG && e.t1[k] != 0.0) len = e.t1[k] * val[e.lane[k]] * sign[kind];
+      }
+      power(e, e.t1, sign, len, t);
+      t.v[0] = 0.0;
+      for (int k = 0; k < e.n; ++k)
+        if ((lane[e.lane[k]] - LANE_DOSE) % 4 == DOSE_LAG) t.v[1 + e.lane[k]] += e.t1[k];
+    }
+    // the rates behind the event: q's sets of rates b0 before and b1 after it
+    void rates(const DoseEv& e, const DoseSeq& q) {
+      static const int sign[4] = {1, 0, 1, -1};
+      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
+      if (e.b0 == e.b1) return;
+      for (int c = 0; c < 2; ++c) {
+        // an event without lanes that ends every infusion (a reset, a compartment turned off)
+        if (std::fabs(b1[c]) <= 1e-13 * std::fabs(b0[c])) { g.constant(rate[c], 0.0); continue; }
+        if (b1[c] == b0[c]) continue;
+        double r1[4];
+        for (int k = 0; k < e.n; ++k) {
+          const int z = e.lane[k] - q.mk;
+          r1[k] = DoseSeq::r1(b1, z)[c] - DoseSeq::r1(b0, z)[c];
+        }
+        Ser3 x;
+        power(e, r1, sign, b1[c] - b0[c], x);
+        g.axpy(rate[c], 1.0, x);
+      }
+    }
+    // the amounts at a time t (a series without value) later: x + t f + t^2 / 2 K f + t^3 / 6 K^2 f, f = K x + b
+    void flow(const Ser3& t, double sgn, int off) {
+      Ser3 fy[3], fd, p, q;
+      for (int i = 0; i < n; ++i) fy[i] = y[i];
+      fd = d;
+      g.constant(p, 1.0);
+      for (int k = 1; k < 4; ++k) {
+        slope(fy, fd, k == 1, off);
+        g.mul(p, p, t); scale(p, sgn / k);
+        for (int i = 0; i < n; ++i) { g.mul(q, p, fy[i]); g.axpy(y[i], 1.0, q); }
+        if (oral) { g.mul(q, p, fd); g.axpy(d, 1.0, q); }
+      }
+    }
+    // x = K x (+ b), with zero rows for the compartments turned off
+    void slope(Ser3 *fy, Ser3& fd, bool b, int off) const {
+      Ser3 in, q, ka;
+      g.constant(in, 0.0);
+      if (oral) {
+        g.slot(ka, r.ka, m.laneOf[2 * n]);
+        g.mul(in, ka, fd);
+        fd = in; scale(fd, -1.0);
+        if (b) g.axpy(fd, 1.0, rate[0]);
+        if (off & 1) g.constant(fd, 0.0);
+      }
+      if (b) g.axpy(in, 1.0, rate[1]);
+      for (int i = 0; i < n; ++i) {
+        g.mul(fy[i], fy[i], m.lam[i]); scale(fy[i], -1.0);
+        g.mul(q, al[i], in); g.axpy(fy[i], 1.0, q);
+      }
+      if (!(off & 2)) return;
+      in = fy[0];
+      for (int i = 1; i < n; ++i) g.axpy(in, 1.0, fy[i]);
+      for (int i = 0; i < n; ++i) { g.mul(q, al[i], in); g.axpy(fy[i], -1.0, q); }
+    }
+    // an event with estimated parameters: to its time, the event, and back
+    void jumpDose(const DoseEv& e, const DoseSeq& q) {
+      static const int sign[4] = {1, 0, 0, 0};
+      Ser3 t, x, a;
+      shiftOf(e, t);
+      const bool late = moves(t);
+      if (late) flow(t, 1.0, e.off0);
+      power(e, e.d1, sign, e.d, a);
+      g.constant(x, 0.0);                  // the kept share is linear in f(): sum_k m1 delta_k
+      for (int k = 0; k < e.n; ++k) x.v[1 + e.lane[k]] = e.m1[k];
+      if (moves(x)) {
+        Ser3 was;
+        amount(e.cmt, was);
+        g.mul(x, x, was); g.axpy(a, 1.0, x);
+      }
+      if (e.drops) drop(e);
+      if (oral && e.cmt == 0) g.axpy(d, 1.0, a);
+      else if (moves(a)) add(e.cmt - oral, 1.0, &a);
+      rates(e, q);
+      if (late) flow(t, -1.0, e.off1);
+    }
+    void amount(int cmt, Ser3& x) {
+      if (oral && cmt == 0) x = d;
+      else if (cmt == oral) central(x);
+      else peripheral(cmt - oral - 1, x);
+    }
+    void jump(const DoseEv& e, const DoseSeq& q) {
+      if (val != nullptr && e.n > 0) { jumpDose(e, q); return; }
+      if (val != nullptr) rates(e, q);
       if (e.drops) drop(e);
       if (e.d == 0.0) return;
       if (oral && e.cmt == 0) d.v[0] += e.d;
@@ -558,8 +705,10 @@ namespace lck {
     }
 
   public:
-    ThirdMix(ThirdRun& run, const ThirdMap& map)
-      : r(run), m(map), g(map.g), n(run.n), oral(run.in.oral), nb(run.nb) {
+    // lane, value: the lanes with dose parameters behind the slots, and the values of these (NULL without)
+    ThirdMix(ThirdRun& run, const ThirdMap& map, const int *lanes = nullptr, const double *value = nullptr)
+      : r(run), m(map), g(map.g), n(run.n), oral(run.in.oral), nb(run.nb), val(value), lane(lanes) {
+      for (Ser3& x : rate) g.constant(x, 0.0);
       Ser3 dl, dk;
       g.slot(dk, 0.0, oral ? m.laneOf[2 * n] : -1);
       g.constant(d, 0.0);
@@ -579,8 +728,12 @@ namespace lck {
       const size_t nObs = at.size();
       std::vector<Ser3> sum(nW);
       for (Ser3& s : sum) g.constant(s, 0.0);
-      thirdWalk(*this, q, *r.in.rec, at, [&](size_t o) {
-        for (int l = 0; l < nW; ++l) for (int i = 0; i < n; ++i) g.axpy(sum[l], w[l * nObs + o], y[i]);
+      static const std::vector<Rec> none;  // dose parameters: no steady state
+      thirdWalk(*this, q, r.in.rec ? *r.in.rec : none, at, [&](size_t o) {
+        for (int l = 0; l < nW; ++l) {
+          const double u = w[l * nObs + o];
+          for (int i = 0; u != 0.0 && i < n; ++i) g.axpy(sum[l], u, y[i]);
+        }
       });
       for (int l = 0; l < nW; ++l) {
         g.mul(sum[l], sum[l], m.vi);

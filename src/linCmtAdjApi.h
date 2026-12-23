@@ -37,7 +37,7 @@ typedef struct {
 #define LINCMT_ADJ_OBS_VERSION 2  // 2: laneVal, the dose lanes
 #define LINCMT_ADJ_OBS_LAYOUT (LINCMT_ADJ_OBS_VERSION * 1000 + (int)sizeof(linCmtAdjObsArgs))
 /* Weighted sums of the concentration of one subject, S_l = sum_o w[l][o] C(o), and their derivatives in the lanes'
- * slots to the third order ("linCmtThird"), over the same tape: out[l] holds the value, the first derivatives [i], the
+ * slots (and dose parameters) to the third order ("linCmtThird"), over the same tape: out[l] holds the value, the first derivatives [i], the
  * second [i >= j] and the third [i >= j >= k], 1 + N + N(N+1)/2 + N(N+1)(N+2)/6 numbers, N = nLane. */
 typedef struct {
   int ncmt, oral, trans;   /* trans 1 only */
@@ -50,9 +50,12 @@ typedef struct {
   const double *w;         /* [l][obs] */
   double *out;             /* [l][.] */
   int why;                 /* as in linCmtAdjArgs; 6: two rates of the disposition (nearly) coincide */
+  /* dose parameters as lanes behind the slots, as in linCmtAdjObsArgs; at most 15 lanes with them */
+  const double *laneVal;
+  int order;               /* 3, or 2: out has no third derivatives (sums of single observations are then cheap) */
 } linCmtThirdArgs;
 /* as LINCMT_ADJ_OBS_LAYOUT, for "linCmtThird" (entry "linCmtThirdLayout") */
-#define LINCMT_THIRD_VERSION 1
+#define LINCMT_THIRD_VERSION 2  // 2: laneVal, the dose lanes; order
 #define LINCMT_THIRD_LAYOUT (LINCMT_THIRD_VERSION * 1000 + (int)sizeof(linCmtThirdArgs))
 #ifdef __cplusplus
 }

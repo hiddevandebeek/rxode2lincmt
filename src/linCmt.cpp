@@ -3930,16 +3930,13 @@ struct LinCmtDoseList {
   std::vector<lck::DoseRec> rec;
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
 
-  // the start of the infusion that the record at sorted position at stops, -1 without: the record before it (modeled
-  // rate or duration), the start rxode2 pairs it with, or (an rxode2 that does not tell) the first one of its rate
-  int startOf(int at, bool model) {
-    const int raw = IND(ind, ix)[at];
+  // the infusion that the record at sorted position at stops, as rxode2 pairs them; -1 without
+  int startOf(int at) {
     double f;
-    const int mate = model ? raw - 1 : _lcDoseRec != NULL ? _lcDoseRec(ind, at, &f) : -1;
+    const int on = _lcDoseRec(ind, at, &f);
     for (size_t i = 0; i < open.size(); ++i) {
-      const int on = open[i].second, start = open[i].first;
-      const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
-      if (mate >= 0 ? on != mate : !same) continue;
+      if (open[i].second != on) continue;
+      const int start = open[i].first;
       open.erase(open.begin() + i);
       return start;
     }
@@ -3950,7 +3947,7 @@ struct LinCmtDoseList {
     const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
     if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
       r.type = lck::DoseRec::STOP;
-      r.on = startOf(r.at, modelOff);
+      r.on = startOf(r.at);
       return;
     }
     r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
@@ -3960,7 +3957,8 @@ struct LinCmtDoseList {
     }
     open.push_back(std::make_pair((int)rec.size(), raw));
   }
-  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose)
+  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose), or a record of
+  // which rxode2 does not tell whether it was applied
   bool add(int at, int n, int off) {
     const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
     if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
@@ -3970,12 +3968,16 @@ struct LinCmtDoseList {
     const int c = cmt - off;
     const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
     if (other) return true;
+    double f;
+    const int applied = linCmtTapeApplied(ind, at, &f);
+    if (applied == 0) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
     if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
     else if (wh0 != EVID0_REGULAR) return false;
     else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
     else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
     else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    if (r.type <= lck::DoseRec::MULT && applied < 0) return false;
     rec.push_back(r);
     return true;
   }
@@ -3985,6 +3987,7 @@ extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev
 static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, int nt, linCmtAdjObsArgs *a) {
   const linCmtBind &wsp = linCmtBindGet(ind);
   LinCmtDoseList l{ind, {}, {}};
+  if (_lcDoseRec == NULL) { a->why = 4; return 0; }
   for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
     if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
   return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);

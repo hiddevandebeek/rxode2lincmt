@@ -32,7 +32,9 @@
   inits,
   opInits,
   hostIni,
-  steps
+  steps,
+  thetaBefore = NULL,
+  between = NULL
 )
 }
 \arguments{
@@ -72,7 +74,8 @@ passes (\code{NA} for the record's own); a 0 x 0 matrix for none}
 \item{linH}{finite-difference steps (length 7) for the FD methods}
 
 \item{ss}{per-record steady-state type (0 none, 1 infinite infusion, 2
-repeated infusion, 3 repeated bolus) evaluated at that record}
+repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
+solved state, \code{ss = 2}) evaluated at that record}
 
 \item{ssTau, ssVar}{steady-state interval and infusion duration or bolus
 amount per record}
@@ -105,6 +108,13 @@ passes of a lagged steady state.  One row each: the record, \code{ind->idx},
 \code{ind->doSS}, \code{ind->linSS}, \code{ssTau}, \code{ssVar}, start, end, then the event
 that ends it: rate change, compartment (-1 none), bolus amount.  Record
 and index are 0-based; a 0 x 11 matrix for none}
+
+\item{thetaBefore}{\code{theta} of a whole pass (solve and output) made first on
+the same subject, as a fit's earlier evaluation, or \code{NULL} for none}
+
+\item{between}{\code{which1} of the sentinels (with \code{which2} 0) a model calls in
+each solver step after its value call, each followed by the value call
+again (\code{useB} only), or \code{NULL} for none}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

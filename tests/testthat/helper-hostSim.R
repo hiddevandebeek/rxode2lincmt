@@ -32,8 +32,10 @@
   forwardMax = 2L,
   inits = numeric(0),
   opInits = numeric(0),
+  steps = matrix(0, 0, 11),
   hostIni = TRUE,
-  steps = matrix(0, 0, 11)
+  before = NULL,
+  between = NULL
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -66,8 +68,10 @@
     as.integer(forwardMax),
     as.double(inits),
     as.double(opInits),
+    matrix(as.double(steps), ncol = 11),
     hostIni,
-    matrix(as.double(steps), ncol = 11)
+    if (!is.null(before)) .hsTheta(before, .n),
+    if (!is.null(between)) as.integer(between)
   )
 }
 

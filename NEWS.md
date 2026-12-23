@@ -58,6 +58,16 @@
 
 ## New features
 
+- The eta-space carry (`which1 = -30 .. -38`) follows steady-state records
+  (a bolus, an infusion with an interval, a constant infusion; `ss = 1`, 2
+  and 3), to second order: it replays the closed form and advances that
+  solved the record with the row's parameters as functions of eta, including
+  a modeled bioavailability on a steady-state bolus.  A steady-state bolus
+  used to be stepped over from the previous record, which gave wrong
+  derivatives, and a steady-state infusion and `ss = 2` read `NA`.  A steady
+  state solved without the closed form and a modeled bioavailability on a
+  steady-state infusion still read `NA` (#19, #42).
+
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
   d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a
   propagator carried with the per-origin decomposition.  The kernel's
@@ -126,6 +136,44 @@
 - At a dose into the central compartment the concentration Hessian (`-21`) is
   that of the amounts after the dose, as the value is; at a record tied with one
   of another volume it is that of the record's own volume (#58).
+
+- The eta-space carry divides a row's concentration derivatives by that
+  row's volume.  With a volume that changes between records it used the
+  previous record's on the row of the change.
+
+- The first-order carry's advance (`which1 = -5`) restarts at a steady-state
+  record that replaces the state (`ss = 1`, 3 and a constant infusion), and
+  `which1 = -15` reads the part of the amounts' Jacobian a steady state
+  brought.  With a covariate that changes between records the carried
+  sensitivities kept a part of what was there before the steady state.
+  The subject takes the full advance from that record on: a steady state is
+  solved with its own record's parameters, which the constant-parameter
+  shortcut did not compare.
+
+- The second-order reads (`which1 = -20`, `-21`) serve a subject with an
+  `ss = 2` dose.  They were `NA`, so FOCEi with `fast = TRUE` took that
+  subject's outer gradient from finite differences.  They also start over at
+  every solve when the steady state is the only record that is solved.
+
+- A model that reads `linCmtB()`'s value again in one solver step, after a
+  sentinel (`which1 = -5`, `-15`, ...), has that step recorded once: the eta-space
+  carry and the second-order reads no longer take the repeat for another step.
+
+- The second-order reads are kept for the records before a steady-state
+  infusion with an interval.  rxode2 iterates it between the infusion's start
+  and stop records, which was taken for a new solve and set them to 0.
+
+- `getWh()` reads an `ss = 3` record as `ss = 1`, as rxode2 does; it was not
+  recognised as a steady state.
+
+- The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
+  derivatives from the first record after an infusion's stop when a parameter
+  changed within the subject: the rate cache for the stop row was overwritten
+  by the calc_lhs pass, which runs after the stop, so the interval ending at
+  the stop was advanced with rate 0.  Boluses and values were not affected.
+  The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
+  right too when the next record starts or stops an infusion.
+
 - The closed-form steady states serve a peripheral compartment without exchange
   (`q = 0`, `q2 = 0`): it is empty, as when the doses are repeated from empty
   compartments.  They were `NaN`, so rxode2 repeated the dose up to `maxSS`

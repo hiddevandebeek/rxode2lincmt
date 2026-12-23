@@ -28,6 +28,7 @@ SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcAdjObs(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcThird(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_lcThirdDose(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcAdjObsDose(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 // src/RcppExports.cpp (linCmt.cpp)
@@ -72,6 +73,7 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},
   {"_rxode2lincmt_lcAdjObs", (DL_FUNC) &_rxode2lincmt_lcAdjObs, 8},
   {"_rxode2lincmt_lcThird", (DL_FUNC) &_rxode2lincmt_lcThird, 6},
+  {"_rxode2lincmt_lcThirdDose", (DL_FUNC) &_rxode2lincmt_lcThirdDose, 9},
   {"_rxode2lincmt_lcAdjObsDose", (DL_FUNC) &_rxode2lincmt_lcAdjObsDose, 10},
   {"_rxode2lincmt_calcDerived", (DL_FUNC) &_rxode2lincmt_calcDerived, 6},
   {"_rxode2lincmt_linCmtSeqStats", (DL_FUNC) &_rxode2lincmt_linCmtSeqStats, 1},

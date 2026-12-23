@@ -448,7 +448,7 @@ typedef struct linCmtBind_s {
   // Where rxode2 is in this subject's solve (linCmtBseqNote()): ind->solvedIdx at the last call,
   // then the advance being taken.  One record can take several: the pieces between doses rxode2
   // pushed into its interval, and the passes of a steady state.
-  int seqSolved = -1, seqRec = -1, seqSs = 0;
+  int seqSolved = -1, seqRec = -1, seqSs = 0, seqDoSS = 0;
   bool seqFirstDone = false; // the first record is finished (ind->solvedIdx is 0 before and after)
   // This call repeats the advance the one before started (linCmtBseqStep()), for example
   // the value read again after a sentinel: the histories of the steps (ssRec) have it.
@@ -604,7 +604,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.hessLast = b->hessLast;
       keep.hessFrom = b->hessFrom;
       keep.hessEntry.swap(b->hessEntry);
-      keep.seqSolved = b->seqSolved; keep.seqRec = b->seqRec; keep.seqSs = b->seqSs;
+      keep.seqSolved = b->seqSolved; keep.seqRec = b->seqRec; keep.seqSs = b->seqSs; keep.seqDoSS = b->seqDoSS;
       keep.seqFirstDone = b->seqFirstDone;
       keep.seqPrior = b->seqPrior;
       memcpy(keep.seqA, b->seqA, sizeof(keep.seqA));
@@ -3797,14 +3797,16 @@ static inline bool linCmtBnewSolve(const linCmtBind &wsp, rx_solving_options_ind
 
 // Does this call start a new advance?  One is known by its record, its
 // steady-state stage and its start time; steady-state passes all start on the
-// 0..ii clock, so there by the amounts it starts from too.
+// 0..ii clock, so there by the amounts it starts from too.  An interval's
+// advance and the steady state after it can agree in all of these.
 static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, int rec,
                                   const double *a, int m) {
   bool same = rec == wsp.seqRec && IND(ind, linSS) == wsp.seqSs &&
-    linCmtSameBits(IND(ind, tprior), wsp.seqPrior);
+    (int)IND(ind, doSS) == wsp.seqDoSS && linCmtSameBits(IND(ind, tprior), wsp.seqPrior);
   for (int j = 0; same && IND(ind, doSS) && j < m; ++j) same = linCmtSameBits(a[j], wsp.seqA[j]);
   wsp.seqRec = rec;
   wsp.seqSs = IND(ind, linSS);
+  wsp.seqDoSS = (int)IND(ind, doSS);
   wsp.seqPrior = IND(ind, tprior);
   std::copy(a, a + m, wsp.seqA);
   return !same;

@@ -1006,7 +1006,9 @@ namespace lck {
 
   // (I - Phi(tau))^-1 of the values.  What a unit in compartment j leaves behind elsewhere (o[i][j], i != j)
   // and what of it is gone (loss[j] = k10 int Phi_cj) are positive and sum to 1 - Phi_jj: the elimination on
-  // them adds positive numbers only and keeps every digit for tau rates near 0
+  // them adds positive numbers only and keeps every digit for tau rates near 0.  A pivot of 0 is a
+  // compartment nothing leaves: it holds nothing at steady state (and its derivatives are 0) while nothing
+  // enters it either, and has no steady state (Inf) otherwise
   struct SsInv {
     int n;
     double o[4][4], piv[4];
@@ -1028,17 +1030,19 @@ namespace lck {
         piv[k] = loss[k];
         for (int i = k + 1; i < n; ++i) piv[k] += o[i][k];
         for (int j = k + 1; j < n; ++j) {
-          const double f = o[k][j] / piv[k];
+          const double f = perPivot(o[k][j], k);
           loss[j] += loss[k] * f;
           for (int i = k + 1; i < n; ++i) if (i != j) o[i][j] += o[i][k] * f;
         }
       }
     }
+    double perPivot(double x, int k) const { return piv[k] == 0.0 ? 0.0 : x / piv[k]; }
     template <class T> __attribute__((noinline)) void solve(T *z) const {
-      for (int k = 0; k < n; ++k) for (int i = k + 1; i < n; ++i) z[i] += z[k] * (o[i][k] / piv[k]);
+      for (int k = 0; k < n; ++k) for (int i = k + 1; i < n; ++i) z[i] += z[k] * perPivot(o[i][k], k);
       for (int k = n - 1; k >= 0; --k) {
         for (int j = k + 1; j < n; ++j) z[k] += z[j] * o[k][j];
-        z[k] = z[k] * (1.0 / piv[k]);
+        if (piv[k] == 0.0) z[k] = val(z[k]) == 0.0 ? 0.0 : INFINITY;
+        else z[k] = z[k] * (1.0 / piv[k]);
       }
     }
   };
@@ -1075,13 +1079,20 @@ namespace lck {
     }
   }
 
-  // infinite infusion: y = -A^-1 b, every compartment in closed form
+  // infinite infusion: y = -A^-1 b, every compartment in closed form.  A peripheral compartment without
+  // exchange is empty and stays so (as SsInv): what an exchange would take from the central one is lost
   template <class T> void ssInfinite(const Micro<T>& mc, double rd, double rc, T *y) {
-    int c = mc.oral;
+    const int c = mc.oral;
+    const T *out[2] = {&mc.k12, &mc.k13}, *back[2] = {&mc.k21, &mc.k31};
+    bool none[2];
+    T k = mc.k10;
+    for (int j = 0; j < mc.ncmt - 1; ++j) {
+      none[j] = val(*out[j]) == 0.0 && val(*back[j]) == 0.0;
+      if (none[j]) k = k + *out[j];
+    }
     if (mc.oral) y[0] = rd / mc.ka;
-    y[c] = (rc + rd) / mc.k10;
-    if (mc.ncmt > 1) y[c + 1] = y[c] * mc.k12 / mc.k21;
-    if (mc.ncmt > 2) y[c + 2] = y[c] * mc.k13 / mc.k31;
+    y[c] = (rc + rd) / k;
+    for (int j = 0; j < mc.ncmt - 1; ++j) y[c + 1 + j] = none[j] ? T(0.0) : T(y[c] * *out[j] / *back[j]);
   }
 
   // state at the start of an infusion (rates rd, rc for dur) repeated every tau.

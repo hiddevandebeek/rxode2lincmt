@@ -280,3 +280,99 @@ test_that("2 cmt with cl = q = 0 has the Jacobian of the limit, not NaN", {
   expect_equal(.a$J, .b$J, tolerance = 1e-7)
   expect_equal(.a$Jg, .b$Jg, tolerance = 1e-7)
 })
+
+# A compartment without exchange (q = 0) stays empty: its closed-form steady
+# state is what repeating the dose from empty compartments gives, to second
+# order.  Its own derivative in q and the second one of the central amount in q
+# grow with every dose, so those are left out.
+.ssCycles <- function(par, ncmt, oral0, cs, n = 400L) {
+  .step <- function(s, dt, rate, type = 0L) {
+    linCmtModelHess(
+      dt,
+      par[["cl"]],
+      par[["v"]],
+      par[["q"]],
+      par[["vp"]],
+      par[["q2"]],
+      par[["vp2"]],
+      par[["ka"]],
+      s$Alast,
+      s$H,
+      rate,
+      ncmt,
+      oral0,
+      1L,
+      type,
+      cs$tau,
+      cs$tinf,
+      cs$amt,
+      cs$bolusCmt
+    )
+  }
+  .m <- ncmt + oral0
+  .s <- list(Alast = numeric(.lcNalast(ncmt, oral0, TRUE)), H = numeric(.m * (2L * ncmt + oral0)^2))
+  .closed <- .step(.s, 1, cs$rate, cs$type)
+  .dose <- function(s) {
+    s$Alast[cs$bolusCmt + 1L] <- s$Alast[cs$bolusCmt + 1L] + cs$amt
+    s
+  }
+  .off <- 0 * cs$rate
+  for (.i in seq_len(n)) {
+    .s <- switch(
+      cs$type,
+      .step(.s, 24, cs$rate),
+      .step(.step(.s, cs$tinf, cs$rate), cs$tau - cs$tinf, .off),
+      .step(.dose(.s), cs$tau, .off)
+    )
+  }
+  if (cs$type == 3L) {
+    .s <- .dose(.s)
+  }
+  list(closed = .closed, cycles = .s)
+}
+
+test_that("steady states with q = 0 or q2 = 0 match repeated doses, to second order", {
+  for (.ncmt in 2:3) {
+    for (.zero in c("q", if (.ncmt == 3L) "q2")) {
+      .par <- replace(.ssPar, .zero, 0)
+      for (.oral0 in 0:1) {
+        .m <- .ncmt + .oral0
+        .per <- .oral0 + if (.zero == "q") 2L else 3L
+        .iq <- if (.zero == "q") 3L else 5L
+        for (.cs in .ssCases(.ncmt, .oral0)) {
+          .cs <- .ssArgs(.cs)
+          .r <- .ssCycles(.par, .ncmt, .oral0, .cs)
+          .lab <- sprintf("ncmt %d %s oral %d type %d bolusCmt %d", .ncmt, .zero, .oral0, .cs$type, .cs$bolusCmt)
+          .amt <- lapply(.r, function(.x) .x$Alast[seq_len(.m)])
+          expect_identical(.amt$closed[.per], 0, label = .lab)
+          expect_equal(.amt$closed, .amt$cycles, tolerance = 1e-10, label = .lab)
+          .j <- lapply(.r, function(.x) {
+            .x <- matrix(.x$J, .m)
+            .x[.per, .iq] <- 0
+            .x
+          })
+          expect_equal(.j$closed, .j$cycles, tolerance = 1e-10, label = .lab)
+          .h <- lapply(.r, function(.x) {
+            .x <- array(.x$H, c(2L * .ncmt + .oral0, 2L * .ncmt + .oral0, .m))
+            .x[,, .per] <- 0
+            .x[.iq, .iq, ] <- 0
+            .x
+          })
+          expect_equal(.h$closed, .h$cycles, tolerance = 1e-9, label = .lab)
+        }
+      }
+    }
+  }
+})
+
+test_that("without a way out there is no steady state", {
+  .par <- replace(.ssPar, c("cl", "q", "q2"), 0)
+  for (.ncmt in 1:3) {
+    for (.oral0 in 0:1) {
+      for (.cs in .ssCases(.ncmt, .oral0)) {
+        .val <- do.call(.ssCall, c(list(.par, .ncmt, .oral0), .ssArgs(.cs)))$val
+        expect_false(is.finite(.val))
+      }
+    }
+  }
+})

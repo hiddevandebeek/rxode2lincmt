@@ -314,11 +314,12 @@ namespace {
   // both runs over the events q; row: the step of every observation (-1: none); keep (NULL: 1): what the events between
   // that step and the observation leave of the central amount, so also of its derivatives; end (NULL: no check): the
   // solve's central amount after every step; got (NULL: not wanted): the one of the run
-  template <int n> int obsRunN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
-                               const double *keep, const double *end, linCmtAdjObsArgs *a, double *got) {
-    static thread_local lck::ObsScratch w;
-    static thread_local std::vector<typename lck::ObsSweep<n>::St> start;
-    lck::ObsSweep<n> k(in, w, start, q);
+  template <int n, class Num>
+  int obsRunF(const lck::AdjIn& in, const lck::EigSys<double>& eig, const lck::DoseSeq& q, const std::vector<int>& row,
+              const double *keep, const double *end, linCmtAdjObsArgs *a, double *got) {
+    static thread_local lck::ObsScratch<Num> w;
+    static thread_local std::vector<typename lck::ObsSweep<n, Num>::St> start;
+    lck::ObsSweep<n, Num> k(in, eig, w, start, q);
     const size_t nw = row.size() * q.m;
     w.g.assign(nw, 0.0); w.wA.assign(nw, 0.0); w.wH.assign(row.size(), 0.0);
     std::vector<double> y(end || got ? q.seg.size() : 0);
@@ -333,6 +334,14 @@ namespace {
     }
     k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
     return 0;
+  }
+  // the same sweep in both cases: in double-double where the eigenbasis is close to singular
+  template <int n> int obsRunN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
+                               const double *keep, const double *end, linCmtAdjObsArgs *a, double *got) {
+    lck::EigSys<double> eig;
+    lck::makeEig(lck::adjMicroD(in.ncmt, in.oral, in.trans, in.th), eig);
+    if (n > 1 && lck::closeEig(eig)) return obsRunF<n, lck::D2>(in, eig, q, row, keep, end, a, got);
+    return obsRunF<n, double>(in, eig, q, row, keep, end, a, got);
   }
   int obsRun(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *keep,
              const double *end, linCmtAdjObsArgs *a, double *got) {

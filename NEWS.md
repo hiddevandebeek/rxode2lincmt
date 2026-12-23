@@ -73,6 +73,14 @@
   lower bound above 0.  Where an amount has no steady state (`cl = q = 0`, or a
   compartment that only takes up) every amount is `NaN`.
 
+- The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
+  derivatives from the first record after an infusion's stop when a parameter
+  changed within the subject: the rate cache for the stop row was overwritten
+  by the calc_lhs pass, which runs after the stop, so the interval ending at
+  the stop was advanced with rate 0.  Boluses and values were not affected.
+  The dose-time reads (`which1 = -3`, `-9`) of two records at one time are
+  right too when the next record starts or stops an infusion.
+
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

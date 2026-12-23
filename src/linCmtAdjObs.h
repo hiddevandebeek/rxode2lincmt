@@ -327,7 +327,7 @@ namespace lck {
         r.K1[i] = z ? 2.0 * l * (ka * rd * t.f5(i, D, D, D, U) - g2z) : 0.0;
         for (int j = 0; j < n; ++j) {
           r.Pd[i][j] = dIn * s.L[j][0] * (t.f3(i, j, D) - ks * t.f4(i, j, D, D));
-          r.P1[i][j] = z ? s.L[j][0] * rd * (t.f4(i, j, D, U) - ka * t.f5(i, j, D, D, U)) : 0.0;
+          r.P1[i][j] = z ? dIn * s.L[j][0] * rd * (t.f4(i, j, D, U) - ka * t.f5(i, j, D, D, U)) : 0.0;
         }
       }
       r.D1 = z ? rd * t.f2[D][U] : 0.0;

@@ -74,6 +74,7 @@ lcOpInt_t _lcOpNumLinCarry = NULL;
 lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
 lcDoseRec_t _lcDoseRec = NULL;
+lcDoseCov_t _lcDoseCovMoves = NULL;
 lcIndIi_t _lcIndIi = NULL;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
@@ -103,6 +104,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcIndLinCmtIni = (lcIndDblP_t) lcRxode2Ptr(p, LC_RXODE2_PTR_IND_LIN_CMT_INI);
   _lcDoseRec = (lcDoseRec_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseRec");
   _lcIndIi = (lcIndIi_t) lcRxode2PtrNamed(p, "rxode2IndIi");
+  _lcDoseCovMoves = (lcDoseCov_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseCovMoves");
   return R_NilValue;
 }
 

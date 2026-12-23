@@ -686,6 +686,13 @@ static inline bool linCmtModelDoubleJac(stan::math::linCmtStan &lc, int sensType
 //' `dt` and returns the central concentration, optionally with its
 //' derivatives.  This is the per-row kernel behind rxode2's `linCmt()`.
 //'
+//' At a steady state with exactly `q = 0` the derivative with respect to `q` is
+//' that of an empty peripheral compartment and differs from the limit
+//' `q -> 0`: estimate `q` on the log scale or with a lower bound above 0.
+//' This holds for automatic differentiation (the default); at `q = 0` forward
+//' differences give the limit and central differences `NaN`, because their step
+//' below 0 has no steady state.
+//'
 //' @param dt time step
 //' @param p1,v1,p2,p3,p4,p5 parameters in the `trans` parameterization (see
 //'   [linCmtMicros()])
@@ -3921,18 +3928,13 @@ extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
   return wsp.tape.data();
 }
 
-// The costate sweeps of the subject's tape (linCmtAdjApi.h): 1 ok, 0 with args->why set.
+// The costate sweep of the subject's tape (linCmtAdjApi.h): 1 ok, 0 with args->why set.
 // the subject's tape rows, or NULL with why set
 static const void *linCmtAdjUsable(rx_solving_options_ind *ind, int *n, int *why) {
   const void *rows = linCmtAdjTapeRows(ind, n);
   if (*n > 0) return rows;
   *why = *n == 0 ? 3 : 4;
   return NULL;
-}
-extern "C" int linCmtAdjSweepRows(const void *rows, int nt, linCmtAdjArgs *a);
-extern "C" int linCmtAdjSweep(rx_solving_options_ind *ind, linCmtAdjArgs *a) {
-  const void *rows = linCmtAdjUsable(ind, &a->nTape, &a->why);
-  return rows == NULL ? 0 : linCmtAdjSweepRows(rows, a->nTape, a);
 }
 // The dosing records of the solve as the event list of the adjoint (linCmtAdjDose.h)
 struct LinCmtDoseList {

@@ -8,8 +8,10 @@
   infusion doses, oral, one to three compartments, steady-state records in the kernel.  The entries are registered
   with `R_RegisterCCallable()`; nothing in the forward solve changes.  Values agree with the forward sensitivity
   lanes to 1e-12.  Reset, replace, multiply and compartment-off records, doses
-  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  Refused (`why = 4`):
-  a depot steady-state infusion next to a central rate.
+  into any compartment and (in `linCmtAdjObs()`) several doses on one record are transposed.  A multiply
+  record scales by `f()` times its amount, as rxode2 applies it (from rxode2's `rxode2LinCmtDoseRec()`; without it
+  such a subject is refused).  Refused (`why = 4`): a depot steady-state infusion next to a central rate.  Zero,
+  equal and nearly equal rates (for example `q = 0`) are served in double-double arithmetic by the same sweep.
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).
 - `linCmtThird()` returns weighted sums of the concentration with their derivatives in the slots to the third order,
@@ -23,8 +25,13 @@
   states, time-varying parameters).  It replaces the closed-form families, the
   steady-state routes, the generic matrix-exponential routes and the window,
   tail, phi and delta-memo machinery.  The gradient pass of a two-compartment
-  model is about 3.7 times cheaper than before and the value pass about 1.4
-  times; values agree with an 80-digit reference to 5.6e-16.  The pointer list
+  model is several times cheaper than before and the value pass about 1.4
+  times.  The solution is a sum of positive terms: an amount keeps its relative
+  accuracy (about 1e-15) however late the time and however far apart the
+  rates, and never turns negative (non-negative constants).  Gradients and Hessians stay accurate where
+  rates coincide, nearly coincide or are 0 (no distribution, `q = 0`; equal
+  `alpha` and `beta`) and in any time unit, and negative micro constants are
+  served as well, checked against 90-digit references.  The pointer list
   carries `RXLC_LAYOUT_VERSION` (1), read by `rxode2lincmtLayoutVersion()`; a
   consumer checks it where it needs that layout, never at load.  Values are no
   longer bitwise identical to rxode2 5.1.7.

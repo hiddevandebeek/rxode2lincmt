@@ -8,6 +8,7 @@
 #include "linCmtCo.h"
 #include "linCmtRec.h"
 #include <deque>
+#include <limits>
 
 namespace lck {
 
@@ -94,6 +95,56 @@ namespace lck {
     EigTab() {}  // no value-initialisation: a table is written before it is read (a zero fill costs 4 % of a sweep)
   };
   template <class C> struct EigBars { C ka, k10, k12, k21, k13, k31; };
+
+  // elimination-phase rates (positive) of the mammillary part: ncmt values.
+  // 3 cmt: the value roots, then two Newton steps on T that pin the value so
+  // the derivatives come out exact to 2nd order.
+  // The eigenvectors need the rates one by one: no use where two of them (nearly) coincide.
+  template <class T> int disposition(const Micro<T>& m, T *lam) {
+    if (m.ncmt == 1) {
+      lam[0] = m.k10;
+      return 1;
+    }
+    if (m.ncmt == 2) {
+      using std::sqrt;
+      T s = m.k10 + m.k12 + m.k21;
+      T dk = m.k10 - m.k21;
+      T disc = dk * dk + m.k12 * (m.k12 + 2.0 * (m.k10 + m.k21));
+      T d = sqrt(disc);
+      lam[1] = 0.5 * (s + d);
+      // no elimination and no distribution (cl = q = 0): both rates are 0, not 0/0
+      lam[0] = val(lam[1]) > 0.0 ? m.k10 * m.k21 / lam[1] : T(0.0);
+      return 2;
+    }
+    T a2 = m.k10 + m.k12 + m.k13 + m.k21 + m.k31;
+    T a1 = m.k21 * (m.k10 + m.k13) + m.k31 * (m.k10 + m.k12) + m.k21 * m.k31;
+    T a0 = m.k10 * m.k21 * m.k31;
+    double r[3];
+    const Cubic cb = cubicOf(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31));
+    if (std::fmin(std::fmin(val(m.k10), val(m.k12)), std::fmin(val(m.k13), std::fmin(val(m.k21), val(m.k31)))) >= 0.0)
+      cubicRoots(cb, val(m.k21), val(m.k31), r);
+    else if (!signedRates3(cb, r))  // complex rates have no real eigenbasis: not served
+      r[0] = r[1] = r[2] = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < 3; ++i) {
+      T l = r[i];
+      // Newton steps on T whose value part is dropped.  After the first the root is right
+      // to first order, so p(l) is second order and the second step divides by p'(r) as a
+      // plain double (p'(l) differs from it by first order: third order in the result);
+      // the first step starts from the double r, so it needs no jet products at all.
+      const double pv = (3.0 * r[i] - 2.0 * val(a2)) * r[i] + val(a1);
+      if (Ord<T>::v >= 1) {
+        const double x = r[i];
+        T c = (((x - a2) * x + a1) * x - a0) / pv;
+        l = x - (c - val(c));
+      }
+      if (Ord<T>::v >= 2) {
+        T c = (((l - a2) * l + a1) * l - a0) / pv;
+        l = l - (c - val(c));
+      }
+      lam[i] = l;
+    }
+    return 3;
+  }
 
   // Right and left eigenvector of the three-compartment disposition for the rate lam (K v = lam v, l K = lam l), scale
   // free, as cross products of two rows (columns) of K - lam: the form (1, k12 / a, k13 / b) divides by a = k21 - lam

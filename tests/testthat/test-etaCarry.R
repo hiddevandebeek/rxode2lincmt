@@ -343,14 +343,23 @@ test_that("a steady state that is the only solved record starts over at every pa
         .ss <- .ecSsFull(.cs$ss, .cs$ev)[c(1L, .w), ]
         .p <- .hsPar(.ncmt, .oral0)
         .k <- seq_len(2L * .ncmt) - 1L
-        .calls <- rbind(
-          cbind(.oral0, .k),
-          cbind(-20L, .oral0 * 49L + as.vector(outer(.k, .k, function(k, l) k * 7L + l)))
-        )
+        .j <- cbind(.oral0, .k)
+        .calls <- rbind(.j, cbind(-20L, .oral0 * 49L + as.vector(outer(.k, .k, function(k, l) k * 7L + l))))
         .run <- function(before) {
           .hsRun(.ev, .p, .ncmt, .oral0, TRUE, ndiff = 255L, calls = .calls, ss = .ss, before = before)
         }
-        expect_equal(.run(1.3 * .p), .run(NULL), tolerance = 1e-12)
+        .after <- .run(1.3 * .p)
+        expect_equal(.after, .run(NULL), tolerance = 1e-12)
+        # the reference: central differences of the first-order reads
+        .first <- function(p) .hsRun(.ev, p, .ncmt, .oral0, TRUE, ndiff = 255L, calls = .j, ss = .ss)$calls
+        .fd <- do.call(
+          cbind,
+          lapply(.k, function(l) {
+            .d <- 1e-5 * .p[l + 1L]
+            (.first(replace(.p, l + 1L, .p[l + 1L] + .d)) - .first(replace(.p, l + 1L, .p[l + 1L] - .d))) / (2 * .d)
+          })
+        )
+        expect_equal(.after$calls[, -seq_along(.k)], .fd, tolerance = 1e-6, ignore_attr = TRUE)
       }
     }
   }

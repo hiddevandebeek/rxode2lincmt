@@ -331,6 +331,7 @@ typedef struct linCmtBind_s {
   std::vector<double> hessAdd;
   int hessAddIdx = -1;
   int hessLast = -1; // record of the last second-order step taken
+  bool hessRead = false; // a solved row was read back since that step
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
@@ -459,7 +460,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.hessHave.swap(b->hessHave);
       keep.hessStride = b->hessStride;
       keep.hessCur = b->hessCur;
-      keep.hessLast = b->hessLast;
+      keep.hessLast = b->hessLast; keep.hessRead = b->hessRead;
       keep.hessUnsupported = b->hessUnsupported;
       keep.hessAdd.swap(b->hessAdd);
       keep.hessAddIdx = b->hessAddIdx;
@@ -2682,7 +2683,10 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
 // Jacobian that record idx's steady state brought, 0 on any other record.
 // The interval before the record and its steady state are solved with
 // different parameters when a covariate changes at the record, so a carry
-// chain-rules the two parts separately.
+// chain-rules the two parts separately.  A steady state solved by iteration
+// has one derivative here too, so the first-order carry is not exact when its
+// infusion's stop record has other parameters than its start (the
+// second-order carry reads NA for an iterated steady state).
 static double linCmtBssPart(linB_t &lcb, linCmtBind &wsp, rx_solving_options_ind *ind,
                             rx_solving_options *op, int idx, int ncmt, int oral0, int which2) {
   const int m = linCmtCarryM(ncmt, oral0);
@@ -3001,20 +3005,22 @@ static inline void linCmtBhessRestore(const linB_t &lcb, rx_solve *rx, linCmtBin
 // starts again from the first record).  The history belongs to the previous
 // solve -- its parameters, its last record -- so it starts over -- also when
 // it starts at the record the last one ended on (a subject with one solved
-// record).  A steady-state solve repeats its record (doSS) and keeps it.
+// record).  A steady-state solve repeats its record (doSS) and keeps it, unless
+// the record was read back since: then its steady state was complete.
 static inline void linCmtBhessNewSolve(linCmtBind &wsp, rx_solving_options_ind *ind,
                                        rx_solving_options *op, int idx) {
   // a later step of a steady state may go back, from an infusion's stop record
   const bool later = IND(ind, doSS) && !wsp.ssFirst;
   wsp.ssFirst = 0;
   if (wsp.hessLast >= 0 && !later &&
-      (idx < wsp.hessLast || (idx == wsp.hessLast && !IND(ind, doSS)))) {
+      (idx < wsp.hessLast || (idx == wsp.hessLast && (!IND(ind, doSS) || wsp.hessRead)))) {
     std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (char)0);
     wsp.hessLast = -1;
     wsp.hessCur = -1;
     wsp.hessUnsupported = -1;
     wsp.hessAddIdx = -1;
   }
+  wsp.hessRead = false;
   if (wsp.hessUnsupported < 0) {
     wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
   }
@@ -3125,6 +3131,15 @@ static inline bool linCmtBssProbe(linCmtBind &wsp, rx_solving_options_ind *ind, 
   return true;
 }
 
+// A solved row is read back: its steady state is complete, and the next call
+// that solves the same record belongs to a new pass.
+static inline void linCmtBssEnd(linCmtBind &wsp) {
+  linCmtBhessSsDone(wsp);
+  wsp.ssRecIdx = wsp.ssIdx = -1;
+  wsp.ssProbe = 0;
+  wsp.hessRead = true;
+}
+
 // Record a solved call at a steady-state record for the eta-space carry
 // (linCmtBind::ssRec): a closed form starts the record's sequence, a later
 // call at the same record adds an advance.  A steady state solved without a
@@ -3196,8 +3211,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens) {
   if ((!IND(ind, doSS) && IND(ind, solvedIdx) >= idx) || IND(ind, _rxFlag) == 11) {
     lcBump(linCmtValRestN);
-    linCmtBhessSsDone(wsp);
-    wsp.ssRecIdx = wsp.ssIdx = -1; // solved: the next call that solves idx is a new pass
+    linCmtBssEnd(wsp);
     double *acur = getAdvan(idx);
     lcb.lc.restoreJacTo(acur, lcb.J);
     lcb.lc.restoreFxTo(acur, lcb.fx);
@@ -3329,6 +3343,7 @@ static double linCmtBlite(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     linCmtBrowState(lcb, rx, ind, op, id, idx, thetaL, thetaSensL,
                     IND(ind, linCmtAlast));
   }
+  linCmtBssEnd(wsp);
   lcb.lc.restoreFxTo(getAdvan(idx), lcb.fx);
   linCmtBhessRestore(lcb, rx, wsp, ind, idx, ncmt, oral0);
   double val = lcb.lc.adjustF(lcb.fx, thetaL, IND(ind, linCmtHV));

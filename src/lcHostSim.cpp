@@ -512,6 +512,8 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //' @param hostIni `FALSE` to leave rxode2's `ind->linCmtIni` accessor
 //'   (`.rxode2ptrs()` slot 121) unbound, as with an rxode2 that does not
 //'   send it
+//' @param thetaBefore `theta` of a whole pass (solve and output) made first on
+//'   the same subject, as a fit's earlier evaluation, or `NULL` for none
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -525,7 +527,8 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni) {
+                   NumericVector opInits, bool hostIni,
+                   Nullable<NumericMatrix> thetaBefore = R_NilValue) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -534,6 +537,8 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
       (opInits.size() != 0 && opInits.size() != m)) {
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
+  NumericMatrix before = thetaBefore.isNull() ? theta : NumericMatrix(thetaBefore.get());
+  if (before.nrow() != n || before.ncol() != 7) Rcpp::stop("linCmtHostSim: inconsistent inputs");
   lcSim sim;
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
@@ -560,6 +565,12 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.solvePass(val);
     sim.h = hKeep;
     sim.freeInd();
+  }
+  if (!thetaBefore.isNull()) {
+    sim.theta = before;
+    sim.solvePass(val);
+    sim.outputPass(calls, callVal, lhs, callOut);
+    sim.theta = theta;
   }
   sim.solvePass(val);
   sim.outputPass(calls, callVal, lhs, callOut);

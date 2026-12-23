@@ -87,7 +87,8 @@
 
 - The second-order reads (`which1 = -20`, `-21`) serve a subject with an
   `ss = 2` dose.  They were `NA`, so FOCEi with `fast = TRUE` took that
-  subject's outer gradient from finite differences.
+  subject's outer gradient from finite differences.  They also start over at
+  every solve when the steady state is the only record that is solved.
 
 - The second-order reads are kept for the records before a steady-state
   infusion with an interval.  rxode2 iterates it between the infusion's start

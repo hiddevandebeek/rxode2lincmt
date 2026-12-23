@@ -31,7 +31,8 @@
   forwardMax,
   inits,
   opInits,
-  hostIni
+  hostIni,
+  thetaBefore = NULL
 )
 }
 \arguments{
@@ -97,6 +98,9 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 \item{hostIni}{\code{FALSE} to leave rxode2's \code{ind->linCmtIni} accessor
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
+
+\item{thetaBefore}{\code{theta} of a whole pass (solve and output) made first on
+the same subject, as a fit's earlier evaluation, or \code{NULL} for none}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

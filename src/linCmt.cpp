@@ -355,6 +355,10 @@ struct LinCmtDoseList {
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
   // after the solve (the adjoint): only the records rxode2 says it applied, and the stops it paired
   bool solved = false;
+  std::vector<lck::DoseRec> ini;           // the initial amounts (the adjoint), which a reset puts back
+  void initial(int at) {
+    for (lck::DoseRec r : ini) { r.at = at; rec.push_back(r); }
+  }
 
   // the start of the infusion that raw record `raw` (sorted position at) stops, -1 without
   int startOf(int raw, int at, bool model) {
@@ -386,7 +390,7 @@ struct LinCmtDoseList {
   }
   // the kind of the dosing record r (raw record raw, compartment number cmt); false: one the list does not follow
   bool kind(int raw, int wh0, int whI, int cmt, lck::DoseRec& r) {
-    if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
+    if (wh0 == EVID0_ONDOSE) { r.type = lck::DoseRec::ON; r.amt = 0.0; }
     else if (wh0 == EVID0_OFF) {  // rxode2 sets the amount of a turned-off compartment to its initial one
       rx_solve *rx = getRxSolve_();
       const double *ini = OPT(RXS(rx, op), inits);
@@ -403,7 +407,10 @@ struct LinCmtDoseList {
   // which rxode2 does not tell whether it was applied
   bool add(int at, int n, int off) {
     const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
-    if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+    if (ev == 3) {
+      rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
+      initial(at);
+    }
     if (ev < 100) return true;
     int wh, cmt, wh100, whI, wh0;
     getWh(ev, &wh, &cmt, &wh100, &whI, &wh0);
@@ -3911,10 +3918,13 @@ static inline void linCmtTapeSsSolve(linCmtBind &wsp, rx_solving_options_ind *in
   }
 }
 
-// the solves of a steady-state dose (iterations, the closed form, the advances after it) have no row of their own
+// the solves of a steady-state dose (iterations, the closed form, the advances after it) have no row of their own.
+// Nor has a reset record: nothing of the interval up to it is left, and with cmt(0) rxode2 calls again there for the
+// initial amounts; the next row drops what was there
 static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, const double *r, int oral0) {
   const bool ss = IND(ind, doSS) != 0;
-  wsp.tapeSkip = ss || (wsp.tapeSs.on && wsp.tapeSs.idx == idx);
+  const bool reset = idx >= 0 && getEvid(ind, IND(ind, ix)[idx]) == 3;
+  wsp.tapeSkip = reset || ss || (wsp.tapeSs.on && wsp.tapeSs.idx == idx);
   if (ss) linCmtTapeSsSolve(wsp, ind, idx, r, oral0);
   return wsp.tapeSkip != 0;
 }
@@ -4827,6 +4837,12 @@ static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, in
   const linCmtBind &wsp = linCmtBindGet(ind);
   LinCmtDoseList l{ind, {}, {}, true};
   if (_lcDoseRec == NULL) { a->why = 4; return 0; }
+  rx_solving_options *op = RXS(getRxSolve_(), op);
+  for (int c = 0; c < wsp.tapeN; ++c) {  // the initial amounts, before the first record
+    const double v = linCmtOriginIni0(ind, op, c);
+    if (v != 0.0) l.ini.push_back(lck::DoseRec{-1, lck::DoseRec::ON, c, v, 0.0, -1});
+  }
+  l.initial(-1);
   for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
     if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
   return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);

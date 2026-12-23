@@ -251,7 +251,7 @@ namespace lck {
         lanes(e, lag, nullptr, d1, m1);
         break;
       case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
-      case DoseRec::ON: break;
+      case DoseRec::ON: e.d = r.amt; break;             // an initial amount, or nothing
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
       case DoseRec::STOP: stopOf(r, e); break;
       default:

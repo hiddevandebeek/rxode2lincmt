@@ -1999,6 +1999,13 @@ static inline void linCmtOriginLagStep(stan::math::linCmtStan &lc, const double 
   }
 }
 
+static inline bool linCmtVarySame(const linCmtVary &v, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th) {
+  for (int k = 0; k < (int)th.size(); ++k) {
+    if (!(std::fabs(th(k, 0) - v.th[k]) <= 1e-9*std::fabs(th(k, 0)))) return false;
+  }
+  return true;
+}
+
 // Move `v` to the parameters `th`, from the rows O as they were when the
 // parameters changed (NULL: the change moves with the dose, no difference).  A
 // relative difference below 1e-9 is the rounding of the scaled finite-difference
@@ -2007,11 +2014,7 @@ static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
                                 const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
                                 const double *O, int m) {
   const int n = (int)th.size();
-  bool same = true;
-  for (int k = 0; k < n; ++k) {
-    same = same && std::fabs(th(k, 0) - v.th[k]) <= 1e-9*std::fabs(th(k, 0));
-  }
-  if (v.have != 0.0 && same) return;
+  if (v.have != 0.0 && linCmtVarySame(v, th)) return;
   if (v.have != 0.0 && O != NULL) {
     Eigen::Matrix<double, Eigen::Dynamic, 1> th0(n), a(m), d0(m), d1(m);
     for (int k = 0; k < n; ++k) th0(k, 0) = v.th[k];
@@ -3009,7 +3012,8 @@ static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int w, 
 // difference between the amounts here and the rows' sum, initial-condition
 // row included, which a bolus only puts in its own compartment.  Before the
 // first advance (a record at the first record's time or at a reset's, no
-// cached slot yet) the initial-condition row is the initial amounts.  A model tracking no origin, or a later record with no
+// cached slot yet) the initial-condition row is the initial amounts.  A model
+// tracking no origin, or a later record with no
 // cached decomposition to build on, stays NA.  Writes the decomposition to O
 // and the initial-amount propagator to P (each RX_LINCMT_ORIGIN_MAX squared;
 // no advance since the cached record leaves the propagator as it was);
@@ -3225,6 +3229,27 @@ static double linCmtBdoseSens(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_sol
   return linCmtFwdRead(wsp.fwd, lcb.lc, ind, RXS(rx, op), idx, th, ncmt, oral0, trans, which2);
 }
 
+// The lag reads (which1 = -3, -12, -13, -14) at record idx.
+static double linCmtBlagQuery(linB_t &lcb, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                              int ncmt, int oral0, int which1, int which2, int trans, double p1, double v1,
+                              double p2, double p3, double p4, double p5, double ka) {
+  if (!linCmtBlagSlotDiffed(lcb.lc.effDiff(), ncmt, oral0, which1, which2)) {
+    return NA_REAL;
+  }
+  const double *rate = linCmtBlagRate(ind, op, idx);
+  linCmtLagView lagView;
+  const linCmtLagView *lv = linCmtLagViewGet(lcb, ind, op, idx, ncmt, oral0, lagView);
+  double out = linCmtBdoseTime(lcb.lc, lcb.fx, lcb.J, ind, op, rate, ncmt, oral0, which1, which2,
+                         trans, p1, v1, p2, p3, p4, p5, ka, lv);
+  if (OPT(op, linCmtOriginMask) != 0 && std::isfinite(out)) {
+    linCmtOriginView v;
+    linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
+    out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), which2, trans,
+                           which1 != -3, p1, v1, p2, p3, p4, p5, ka);
+  }
+  return out;
+}
+
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
 // the -1,-1 solve for this row has already run.  Returns false for a
 // combination no sentinel handles, in which case linCmtB() falls through
@@ -3241,21 +3266,7 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // correctness over a lost short-circuit.
   wsp.memoIdx = -1;
   if (linCmtBisLagRead(which1)) {
-    if (!linCmtBlagSlotDiffed(lcb.lc.effDiff(), ncmt, oral0, which1, which2)) {
-      *out = NA_REAL;
-      return true;
-    }
-    const double *rate = linCmtBlagRate(ind, op, idx);
-    linCmtLagView lagView;
-    const linCmtLagView *lv = linCmtLagViewGet(lcb, ind, op, idx, ncmt, oral0, lagView);
-    *out = linCmtBdoseTime(lcb.lc, lcb.fx, lcb.J, ind, op, rate, ncmt, oral0, which1, which2,
-                           trans, p1, v1, p2, p3, p4, p5, ka, lv);
-    if (OPT(op, linCmtOriginMask) != 0 && std::isfinite(*out)) {
-      linCmtOriginView v;
-      linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-      *out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), which2, trans,
-                             which1 != -3, p1, v1, p2, p3, p4, p5, ka);
-    }
+    *out = linCmtBlagQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
@@ -3492,6 +3503,17 @@ static inline bool linCmtBhessEvents(rx_solving_options_ind *ind, rx_solving_opt
   });
 }
 
+// Are the central amount and the parameters those the step of record from (-1: none) ended with?
+static inline bool linCmtBhessSameStep(const linCmtBind &wsp, int from, double central,
+                                       const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  if (from < 0) return central == 0.0;
+  bool same = central == wsp.hessCen[from];
+  for (int i = 0; same && i < (int)theta.size(); ++i) {
+    same = linCmtSameBits(theta(i), wsp.hessTh[(size_t)from*7 + i]);
+  }
+  return same;
+}
+
 // A row linCmtB() restores: serve the record's Hessians.  hessHave is 1 for
 // a solved record, 2 for one marked NA; a record that inherits from an NA
 // one is NA too.  With nothing solved yet the record is still at the
@@ -3531,11 +3553,7 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
   }
   // rxode2 adds a dose to the row of the record it stepped to, so the amount the
   // step ended with is the kept one, not getAdvan(from)
-  double central = from < 0 ? 0.0 : wsp.hessCen[from];
-  bool same = copy.empty() && (getAdvan(idx))[oral0] == central;
-  for (int i = 0; from >= 0 && same && i < (int)theta.size(); ++i) {
-    same = linCmtSameBits(theta(i), wsp.hessTh[(size_t)from*7 + i]);
-  }
+  const bool same = copy.empty() && linCmtBhessSameStep(wsp, from, (getAdvan(idx))[oral0], theta);
   if (same || !linCmtSensIsAD(RXS(rx, sensType))) {
     wsp.hessCur = from < 0 ? idx : from;
     return;
@@ -3695,6 +3713,12 @@ static inline void linCmtBhessTheta(linCmtBind &wsp,
   for (int i = 0; i < n; i++) wsp.hessTheta[i] = theta(i);
 }
 
+// The Hessians the running advance starts from, NULL: zeros.
+static inline const double *linCmtBhessPrev(const linCmtBind &wsp) {
+  if (wsp.hessFrom == -2) return wsp.hessEntry.data();
+  return wsp.hessFrom >= 0 ? &wsp.hessHist[(size_t)wsp.hessFrom*wsp.hessStride] : NULL;
+}
+
 // A row linCmtB() solves, called with the kernel state set for the row and
 // before the Jacobian (a steady-state re-solve may overwrite the prior
 // amounts).  ad: the row takes the AD Jacobian path.
@@ -3733,9 +3757,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
       wsp.hessFrom = -2;
     }
   }
-  const double *Hprev = NULL;
-  if (wsp.hessFrom == -2) Hprev = wsp.hessEntry.data();
-  if (wsp.hessFrom >= 0) Hprev = &wsp.hessHist[(size_t)wsp.hessFrom*wsp.hessStride];
+  const double *Hprev = linCmtBhessPrev(wsp);
   std::vector<double> HprevCopy;
   if (wsp.hessFrom >= 0 &&
       !linCmtBhessEvents(ind, op, wsp.hessFrom, idx - 1, idx, m, n, Hprev, HprevCopy,

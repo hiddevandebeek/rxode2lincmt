@@ -373,8 +373,8 @@ struct LinCmtDoseFwd {
     lck::DoseSeq q;
     lck::DoseBuild b;
     LinCmtDoseList list;
-    Seq(rx_solving_options_ind *ind, int oral, const int *lane, const double *val, int n) :
-      b(q, oral, lane, val, n, true), list{ind, {}, {}} {}
+    Seq(rx_solving_options_ind *ind, int oral, const int *lane, const double *val, int n, int dirs = 0) :
+      b(q, oral, lane, val, n, true, dirs), list{ind, {}, {}} {}
   };
   std::unique_ptr<Seq> s;
   int m = 0, n = 0;                       // amounts, lanes
@@ -392,6 +392,14 @@ struct LinCmtDoseFwd {
   std::vector<Vec> T, tEnd;
   std::vector<double> hist;               // [record][lane][amount]
   std::vector<unsigned char> have;
+  // the weights of the records (linCmtFwdWeight()): [record][slot], their directions, the last record given
+  std::vector<double> w;
+  std::vector<unsigned char> wHave;
+  int wN = 0, wLast = -1;
+  // dirs > 0: the lanes are that many directions; moded: that is settled
+  int dirs = 0, oral = 0;
+  bool moded = false;
+  rx_solving_options_ind *ind = NULL;
 };
 
 typedef struct linCmtBind_s {
@@ -4506,6 +4514,10 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  double p1, double v1, double p2, double p3,
                                  double p4, double p5, double ka) {
   if (which1 == -39) return linCmtBetaStride(wsp, which2);
+  if (which1 == -37 && which2 < 0) {
+    linCmtFwdWeight(wsp.fwd, ind, IND(ind, idx), -1 - which2, p2);
+    return 0.0;
+  }
   linCmtBetaAlloc(wsp);
   switch (which1) {
   case -30: linCmtBetaSet1(wsp, wsp.etaG, 7, which2, p2); return 0.0;

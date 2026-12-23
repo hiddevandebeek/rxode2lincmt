@@ -12,6 +12,10 @@
   wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()`; see
   `.linCmtCapabilities()`.
 
+- The derivative of a dose parameter may differ between the doses of a subject (a covariate or an occasion on `alag()`,
+  an additive term): each record gives `d(parameter)/d(direction)` with `linCmtB(which1 = -37)` and a negative
+  `which2`, and `which1 = -16` reads by direction (`"doseDirs"` in `.linCmtCapabilities()`).
+
 ## Performance
 
 - The lag reads of `linCmtB()` (`which1 = -3`, `-9`, `-12` to `-14`) are no

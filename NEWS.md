@@ -2,6 +2,10 @@
 
 ## New features
 
+* A per-dose derivative of `f()`, `alag()`, `rate()` or `dur()` is `NA` when the row where the dose acts
+  reads other covariates than the dose record (for instance a covariate that changes inside the lag
+  window); it was a wrong number.
+
 - The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
   off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and
   sensitivities are exact.  It needs an rxode2 that gives `ind->on` to rxode2lincmt.

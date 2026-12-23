@@ -72,6 +72,7 @@ namespace lck {
       if (e.d != 0.0 && e.cmt > c) return true;
       for (int j = c + 1; j < end; ++j) if (e.drop[j] != e.drop[c]) return true;
     }
+    for (const DoseSeg& a : q.seg) if (a.off) return true;
     for (const DoseSeg& a : q.seg) if (a.ss >= 0 && (*in.rec)[a.ss].ss == 1 && (*in.rec)[a.ss].cmt > c) return true;
     return false;
   }
@@ -87,7 +88,7 @@ namespace lck {
       for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e]);
       if (a.ss >= 0) r.steadyAt(rec[a.ss]);
       const double *b = q.rate(a.b);
-      if (a.dt != 0.0) r.step(a.dt, b[0], b[1]);
+      if (a.dt != 0.0) r.step(a.dt, b[0], b[1], a.off);
       for (; o < nObs && at[o] == (int)k; ++o) obs(o);
     }
   }
@@ -193,7 +194,7 @@ namespace lck {
       shift(r.ed, d, 1, nb);
       for (int b = 0; b < nb; ++b) d[b] += r.dd[b];
     }
-    void step(double dt, double rd, double rc) { advance(row(dt, rd, rc)); }
+    void step(double dt, double rd, double rc, int) { advance(row(dt, rd, rc)); }  // never one turned off: it mixes
     void dose(int cmt, double amt) {
       if (in.oral && cmt == 0) d[0] += amt;
       else for (int i = 0; i < n; ++i) z[i][0][0] += amt;
@@ -430,7 +431,59 @@ namespace lck {
       }
       if (oral) { liftKa(k.ed, s.ed); liftKa(k.dd, s.dd); }
     }
-    void step(double dt, double rd, double rc) {
+    // x = f(k) for the series k, f^(a)(k.v) / a! = c[a]
+    void compose(const double *c, const Ser3& k, Ser3& x) const {
+      Ser3 u = k;
+      u.v[0] = 0.0;
+      g.constant(x, c[3]);
+      for (int a = 3; a-- > 0;) { g.mul(x, x, u); x.v[0] += c[a]; }
+    }
+    // e = exp(-k dt) and h = (1 - e) / k of the rate k
+    void decay(const Ser3& k, double dt, Ser3& e, Ser3& h) const {
+      double t[6][6], ce[4], ch[4];
+      ThirdRun::grid(-k.v[0], 0.0, dt, t);
+      ce[0] = std::exp(-k.v[0] * dt);
+      for (int a = 1; a < 4; ++a) ce[a] = ce[a - 1] * -dt / a;
+      for (int a = 0; a < 4; ++a) ch[a] = ThirdRun::sign(a) * t[a + 1][1];
+      compose(ce, k, e);
+      compose(ch, k, h);
+    }
+    // A step with compartments turned off (off: bit 0 depot, bit 1 central), whose rows of the system are zero
+    void held(double dt, double rd, double rc, int off) {
+      const bool depot = oral && (off & 1), central = (off & 2) != 0;
+      Ser3 ka, q, e, h;
+      g.slot(ka, r.ka, oral ? m.laneOf[2 * n] : -1);
+      Ser3 in;                             // what enters central per time from a held depot and the rate
+      g.constant(in, rc);
+      if (depot) { g.mul(q, ka, d); g.axpy(in, 1.0, q); }
+      if (central) {
+        heldCentral(dt);
+      } else {                             // then the depot is the held one
+        for (int i = 0; i < n; ++i) {
+          decay(m.lam[i], dt, e, h);
+          g.mul(y[i], y[i], e);
+          g.mul(h, h, al[i]);
+          g.mul(q, h, in); g.axpy(y[i], 1.0, q);
+        }
+      }
+      if (oral && !depot) { decay(ka, dt, e, h); g.mul(d, d, e); g.axpy(d, rd, h); }
+    }
+    // central held at c: peripheral p' = k1c c - kc1 p, then the amounts back into the modes
+    void heldCentral(double dt) {
+      Ser3 c, p[2], e, h, q;
+      central(c);
+      for (int j = 0; j < n - 1; ++j) {
+        peripheral(j, p[j]);
+        decay(j == 0 ? m.k21 : m.k31, dt, e, h);
+        g.mul(p[j], p[j], e);
+        g.mul(q, c, j == 0 ? m.k12 : m.k13); g.mul(q, q, h); g.axpy(p[j], 1.0, q);
+      }
+      for (int i = 0; i < n; ++i) g.constant(y[i], 0.0);
+      add(0, 1.0, &c);
+      for (int j = 0; j < n - 1; ++j) add(j + 1, 1.0, &p[j]);
+    }
+    void step(double dt, double rd, double rc, int off) {
+      if (off) { held(dt, rd, rc, off); return; }
       const Step& s = stepOf(dt, rd, rc);
       Ser3 q;
       for (int i = 0; i < n; ++i) {

@@ -22,6 +22,9 @@ own, is seeded on the last row at or before it.
 \item \code{"adjSteadyState"}: the adjoint tape has rows for closed-form steady-state doses (\code{ss = 1}, \code{ss = 2}).
 \item \code{"adjEvents"}: the adjoint tape and sweep take reset, replace and multiply records and doses into any
 compartment.
+\item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{alag()} and to the logarithm of
+every modeled \code{f()}, \code{rate()} and \code{dur()} of a linear compartment (listed only with an rxode2 that tells the
+\code{f()} and the interval of a dosing record).
 }
 }
 \examples{

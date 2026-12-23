@@ -13,7 +13,8 @@
   amt = 0,
   bolusCmt = 0L,
   deriv = FALSE,
-  sensType = 3L
+  sensType = 3L,
+  trans = 1L
 ) {
   .alast <- numeric(.lcNalast(ncmt, oral0, deriv))
   linCmtModelDouble(
@@ -29,7 +30,7 @@
     as.double(rate),
     as.integer(ncmt),
     as.integer(oral0),
-    1L,
+    as.integer(trans),
     deriv,
     as.integer(type),
     tau,
@@ -316,12 +317,15 @@ test_that("2 cmt with cl = q = 0 has the Jacobian of the limit, not NaN", {
     s$Alast[cs$bolusCmt + 1L] <- s$Alast[cs$bolusCmt + 1L] + cs$amt
     s
   }
-  .off <- 0 * cs$rate
+  # floor(tinf / tau) infusions overlap all the time, one more at the start
+  .over <- if (cs$type == 2L) cs$tinf %/% cs$tau else 0
+  .rest <- cs$tinf - .over * cs$tau
+  .off <- .over * cs$rate
   for (.i in seq_len(n)) {
     .s <- switch(
       cs$type,
       .step(.s, 24, cs$rate),
-      .step(.step(.s, cs$tinf, cs$rate), cs$tau - cs$tinf, .off),
+      .step(if (.rest > 0) .step(.s, .rest, .off + cs$rate) else .s, cs$tau - .rest, .off),
       .step(.dose(.s), cs$tau, .off)
     )
   }
@@ -333,18 +337,30 @@ test_that("2 cmt with cl = q = 0 has the Jacobian of the limit, not NaN", {
 
 test_that("steady states with q = 0 or q2 = 0 match repeated doses, to second order", {
   for (.ncmt in 2:3) {
-    for (.zero in c("q", if (.ncmt == 3L) "q2")) {
+    for (.zero in c(list("q"), if (.ncmt == 3L) list("q2", c("q", "q2")))) {
       .par <- replace(.ssPar, .zero, 0)
+      .iq <- match(.zero, names(.ssPar))
       for (.oral0 in 0:1) {
         .m <- .ncmt + .oral0
-        .per <- .oral0 + if (.zero == "q") 2L else 3L
-        .iq <- if (.zero == "q") 3L else 5L
-        for (.cs in .ssCases(.ncmt, .oral0)) {
+        .per <- .oral0 + (.iq + 1L) / 2L
+        .cases <- .ssCases(.ncmt, .oral0)
+        .long <- lapply(c(12, 30), function(.t) {
+          utils::modifyList(Find(function(.c) .c$type == 2L, .cases), list(tinf = .t))
+        })
+        for (.cs in c(.cases, .long)) {
           .cs <- .ssArgs(.cs)
           .r <- .ssCycles(.par, .ncmt, .oral0, .cs)
-          .lab <- sprintf("ncmt %d %s oral %d type %d bolusCmt %d", .ncmt, .zero, .oral0, .cs$type, .cs$bolusCmt)
+          .lab <- sprintf(
+            "ncmt %d %s oral %d type %d tinf %g bolusCmt %d",
+            .ncmt,
+            paste(.zero, collapse = " "),
+            .oral0,
+            .cs$type,
+            .cs$tinf,
+            .cs$bolusCmt
+          )
           .amt <- lapply(.r, function(.x) .x$Alast[seq_len(.m)])
-          expect_identical(.amt$closed[.per], 0, label = .lab)
+          expect_identical(.amt$closed[.per], 0 * .per, label = .lab)
           expect_equal(.amt$closed, .amt$cycles, tolerance = 1e-10, label = .lab)
           .j <- lapply(.r, function(.x) {
             .x <- matrix(.x$J, .m)
@@ -355,7 +371,9 @@ test_that("steady states with q = 0 or q2 = 0 match repeated doses, to second or
           .h <- lapply(.r, function(.x) {
             .x <- array(.x$H, c(2L * .ncmt + .oral0, 2L * .ncmt + .oral0, .m))
             .x[,, .per] <- 0
-            .x[.iq, .iq, ] <- 0
+            for (.i in .iq) {
+              .x[.i, .i, ] <- 0
+            }
             .x
           })
           expect_equal(.h$closed, .h$cycles, tolerance = 1e-9, label = .lab)
@@ -365,13 +383,43 @@ test_that("steady states with q = 0 or q2 = 0 match repeated doses, to second or
   }
 })
 
-test_that("without a way out there is no steady state", {
-  .par <- replace(.ssPar, c("cl", "q", "q2"), 0)
-  for (.ncmt in 1:3) {
+test_that("the derivative in q at q = 0 is that of an empty compartment, not the limit from above", {
+  # just above q = 0 the compartment is filled to the average concentration,
+  # and what returns from it adds that concentration over cl
+  for (.ncmt in 2:3) {
     for (.oral0 in 0:1) {
       for (.cs in .ssCases(.ncmt, .oral0)) {
-        .val <- do.call(.ssCall, c(list(.par, .ncmt, .oral0), .ssArgs(.cs)))$val
-        expect_false(is.finite(.val))
+        .a <- .ssArgs(.cs)
+        .at <- function(.q) {
+          do.call(.ssCall, c(list(replace(.ssPar, "q", .q), .ncmt, .oral0), .a, list(deriv = TRUE)))
+        }
+        .zero <- .at(0)
+        .near <- .at(1e-9)
+        .input <- switch(.a$type, sum(.a$rate), sum(.a$rate) * .a$tinf / .a$tau, .a$amt / .a$tau)
+        expect_equal(.near$val, .zero$val, tolerance = 1e-8)
+        expect_equal(.near$Jg[-3], .zero$Jg[-3], tolerance = 1e-8)
+        expect_equal(.near$Jg[3] - .zero$Jg[3], .input / .ssPar[["cl"]]^2, tolerance = 1e-7)
+      }
+    }
+  }
+})
+
+test_that("without a steady state every amount is NaN", {
+  .allNaN <- function(par, ncmt, oral0, cs, trans = 1L) {
+    .r <- do.call(.ssCall, c(list(par, ncmt, oral0), .ssArgs(cs), list(trans = trans)))
+    all(is.nan(c(.r$val, .r$Alast[seq_len(ncmt + oral0)])))
+  }
+  .noOut <- replace(.ssPar, c("cl", "q", "q2"), 0)
+  # kel, v, k12, k21, k13, k31: a peripheral compartment that only takes up
+  .trap <- replace(.ssPar, 1:6, c(0.1, 20, 0.15, 0, 0.05, 0.0125))
+  for (.oral0 in 0:1) {
+    for (.ncmt in 1:3) {
+      for (.cs in .ssCases(.ncmt, .oral0)) {
+        .lab <- sprintf("ncmt %d oral %d type %d", .ncmt, .oral0, .cs$type)
+        expect_true(.allNaN(.noOut, .ncmt, .oral0, .cs), label = .lab)
+        if (.ncmt > 1L) {
+          expect_true(.allNaN(.trap, .ncmt, .oral0, .cs, 2L), label = .lab)
+        }
       }
     }
   }

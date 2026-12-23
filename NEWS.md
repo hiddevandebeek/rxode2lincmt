@@ -16,6 +16,9 @@
   a steady state.  Refused by name (`why = 4`): a peripheral compartment that is fed and returns nothing (`k21 = 0`
   or `k31 = 0`) at a steady state or with central turned off, a steady state with `tau <= 0`, and close rates with
   `k10 < 0`.  The forward solve with central turned off and `k21 = 0` no longer gives `NaN`.
+- A steady-state dose given while central is turned off (`ss = 1`, `2`) filled central from the closed form (the same
+  model written as ODEs: empty).  Only the depot fills now, in the solve and in `linCmtAdjObs()`, which refused such a
+  dose into the depot before.
 
 - `linCmtAdjObs()` takes bioavailability, lag time, rate and duration of a dose as more parameters next to the slots
   (`laneVal`, layout version 2); a steady-state dose with such a parameter is refused (`why = 4`).

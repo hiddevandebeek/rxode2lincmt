@@ -173,14 +173,15 @@ namespace lck {
       }
       q.rb.assign(q.width(), 0.0);
     }
-    // the f() record r got in the solve (and the length of a modeled duration, which it gives), for a caller without the
-    // values
+    // the f() record r got in the solve (and the length of a modeled duration, which it gives), for a caller
+    // without the values
     void applied(const DoseRec& r, double f) {
       if (r.type == DoseRec::STOP || r.type == DoseRec::OFF || r.type == DoseRec::RESET) return;
       val[r.cmt][DOSE_F] = f;
       if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = f * r.amt / r.rate;
     }
     double now() const { return clock; }
+    const double *rateNow() const { return q.rate(cur); }
     // an infusion that started `age` ago, in a state that holds it already (a steady state); one record, as event()
     void running(const DoseRec& r, double age) {
       Inf f = start(r);

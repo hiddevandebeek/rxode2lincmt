@@ -110,6 +110,8 @@ struct lcSim {
   bool hostIni = true;
   // rxode2's calc_lhs pass at each row of the solve, after the row's event
   bool lhsInSolve = false;
+  // which1 of the sentinels between repeated value calls of one solver step
+  std::vector<int> between;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -309,6 +311,10 @@ struct lcSim {
     }
     const int j = locf && !ind.doSS && i > 0 ? i - 1 : i;
     val[i] = callAt(i, xout, -1, useB ? -1 : 0, NA_REAL, j);
+    for (int w : between) {
+      callAt(i, xout, w, 0, NA_REAL, j);
+      val[i] = callAt(i, xout, -1, -1, NA_REAL, j);
+    }
     // the record's concentration is over its own volume
     if (j != i) val[i] *= theta(j, 1)/theta(i, 1);
     ind.linCmtHparIndex = -2;
@@ -514,6 +520,9 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
 //'   send it
 //' @param thetaBefore `theta` of a whole pass (solve and output) made first on
 //'   the same subject, as a fit's earlier evaluation, or `NULL` for none
+//' @param between `which1` of the sentinels (with `which2` 0) a model calls in
+//'   each solver step after its value call, each followed by the value call
+//'   again (`useB` only), or `NULL` for none
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -528,7 +537,8 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
                    NumericVector opInits, bool hostIni,
-                   Nullable<NumericMatrix> thetaBefore = R_NilValue) {
+                   Nullable<NumericMatrix> thetaBefore = R_NilValue,
+                   Nullable<IntegerVector> between = R_NilValue) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -544,6 +554,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
   sim.useB = useB; sim.hPar = hPar; sim.hStep = hStep;
+  if (useB && !between.isNull()) sim.between = as<std::vector<int> >(between.get());
   sim.forwardMax = forwardMax;
   // the state width: amounts, then (linCmtB) their sensitivities
   sim.neq = useB ? (m + ncmt*(2*ncmt + oral0) + oral0) : m;
@@ -680,6 +691,7 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //' @param locf solve each record's interval with the previous record's
 //'   parameters, as rxode2 does with `covsInterpolation = "locf"` (needs
 //'   `trans` 1); `val` stays over the record's own volume
+//' @param between as for `.linCmtHostSim()`
 //' @return list with `val` (solve pass value per record) and `passes`, per
 //'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
 //'   column `a*16 + b` is d2C/deta_a deta_b)
@@ -692,7 +704,8 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
                        Nullable<IntegerVector> ssIn = R_NilValue,
                        Nullable<NumericVector> ssTauIn = R_NilValue,
                        Nullable<NumericVector> ssVarIn = R_NilValue,
-                       bool locf = false) {
+                       bool locf = false,
+                       Nullable<IntegerVector> between = R_NilValue) {
   const int E = LCSIM_ETA_MAX;
   int n = t.size();
   int m = ncmt + oral0;
@@ -715,6 +728,7 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
   sim.locf = locf;
   sim.useB = true; sim.hPar = -1; sim.hStep = 0.0;
+  if (!between.isNull()) sim.between = as<std::vector<int> >(between.get());
   sim.lhsInSolve = true;
   sim.forwardMax = 2;
   sim.neq = m + ncmt*(2*ncmt + oral0) + oral0;

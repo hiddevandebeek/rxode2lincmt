@@ -50,13 +50,16 @@
 #'   send it
 #' @param thetaBefore `theta` of a whole pass (solve and output) made first on
 #'   the same subject, as a fit's earlier evaluation, or `NULL` for none
+#' @param between `which1` of the sentinels (with `which2` 0) a model calls in
+#'   each solver step after its value call, each followed by the value call
+#'   again (`useB` only), or `NULL` for none
 #' @return list with `val` (solve pass value per record), `lhs` (output pass
 #'   value), `state` (solve buffer, one row per record) and `calls` (output
 #'   pass results of `calls`, one row per record)
 #' @keywords internal
 #' @export
-.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, thetaBefore = NULL) {
-    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, thetaBefore)
+.linCmtHostSim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, thetaBefore = NULL, between = NULL) {
+    .Call(`_rxode2lincmt_linCmtHostSim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, useB, sensType, ndiff, sensPhi, calls, callVal, linH, ss, ssTau, ssVar, ssCmt, lagMask, originMask, hPar, hStep, forwardMax, inits, opInits, hostIni, thetaBefore, between)
 }
 
 #' Drive linCmtB()'s eta-space carry on one synthetic subject (test hook)
@@ -82,13 +85,14 @@
 #' @param locf solve each record's interval with the previous record's
 #'   parameters, as rxode2 does with `covsInterpolation = "locf"` (needs
 #'   `trans` 1); `val` stays over the record's own volume
+#' @param between as for `.linCmtHostSim()`
 #' @return list with `val` (solve pass value per record) and `passes`, per
 #'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
 #'   column `a*16 + b` is d2C/deta_a deta_b)
 #' @keywords internal
 #' @export
-.linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn = NULL, ssTauIn = NULL, ssVarIn = NULL, locf = FALSE) {
-    .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn, ssTauIn, ssVarIn, locf)
+.linCmtEtaCarrySim <- function(t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn = NULL, ssTauIn = NULL, ssVarIn = NULL, locf = FALSE, between = NULL) {
+    .Call(`_rxode2lincmt_linCmtEtaCarrySim`, t, doseCmt, doseAmt, doseRate, theta, ncmt, oral0, trans, passes, ssIn, ssTauIn, ssVarIn, locf, between)
 }
 
 #' Read (and optionally reset) the linCmt() row counters

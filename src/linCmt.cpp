@@ -305,11 +305,16 @@ typedef struct linCmtBind_s {
   // generated model executes the value line from dydt, calc_lhs and the
   // output pass) returns the cached adjustF() result and leaves J/Jg/fx
   // standing for the reads.  Keyed on everything the value depends on;
-  // invalidated by a model reshape and by any carry/dose-time sentinel.
+  // invalidated by a model reshape, stale after any carry/dose-time sentinel.
   // Row last served by the thin value path (fx + Vc only): J/Jg are stale
   // for that row until a call-form query lazily restores them.
   int liteIdx = -1;
   int memoIdx = -1, memoFlag = -1, memoDoSS = -1, memoHpar = -9;
+  // A sentinel ran since the memo's value call: the value is solved again, but
+  // it is still the same solver step (rxode2 drops the memo before every step
+  // of a steady state).  sameStep: this value call is such a repeat, so the
+  // histories of the steps (ssRec, hessHist) have it already.
+  bool memoStale = false, sameStep = false;
   double memoT = 0.0, memoH = 0.0, memoHV = 0.0, memoVal = 0.0;
   double memoArgs[7] = {0, 0, 0, 0, 0, 0, 0};
   // Second-order history (diffHess models), per record idx: the m amount Hessians
@@ -2738,9 +2743,9 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                 double p4, double p5, double ka, double *out) {
   if (linCmtBread(lcb, which1, which2, out)) return true;
   // A dose-time/carry sentinel may touch lc state between value calls;
-  // pure reads (above) do not.  Drop the last-row value memo either way --
-  // correctness over a lost short-circuit.
-  wsp.memoIdx = -1;
+  // pure reads (above) do not.  The next value call solves the row again
+  // either way -- correctness over a lost short-circuit.
+  wsp.memoStale = true;
   if (which1 == -3) {
     // idx already solved -> a re-query (e.g. the output pass) where
     // ind->InfusionRate has since been cleared/moved on; use the cached rate.
@@ -3228,9 +3233,10 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcBump(linCmtValCompN);
   const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
   lcb.lc.setDt(dt);
-  const bool probe = linCmtBssProbe(wsp, ind, idx);
-  if (!probe) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
-  if (!probe && IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
+  // a repeated read of this step, or rxode2's rate probe: nothing to record
+  const bool skip = wsp.sameStep || linCmtBssProbe(wsp, ind, idx);
+  if (!skip) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
+  if (!skip && IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
     // the parameters this record is advanced with (the eta-space carry
     // matches its interval's parameters against them)
     if ((int)wsp.solveThHave.size() <= idx) {
@@ -3244,7 +3250,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     wsp.solveThHave[idx] = 1;
   }
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
-  const bool hessDone = !probe && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
+  const bool hessDone = !skip && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow) {
     linCmtBjac(lcb, wsp, rx, ind, RXS(rx, sensType), id, idx, theta, thetaSens, hessDone);
     return;
@@ -3264,6 +3270,7 @@ static inline void linCmtBmemoStore(linB_t &lcb, linCmtBind &wsp,
                                     double p1, double v1, double p2, double p3,
                                     double p4, double p5, double ka, double val) {
   wsp.memoIdx = idx; wsp.memoT = _t;
+  wsp.memoStale = false;
   wsp.memoFlag = IND(ind, _rxFlag); wsp.memoDoSS = (int)IND(ind, doSS);
   wsp.memoHpar = IND(ind, linCmtHparIndex);
   wsp.memoH = IND(ind, linCmtH); wsp.memoHV = IND(ind, linCmtHV);
@@ -3532,22 +3539,27 @@ extern "C" double linCmtB(rx_solve *rx, int id,
                               p1, v1, p2, p3, p4, p5, ka);
   }
   int idx = IND(ind, idx);
+  wsp.sameStep = false;
   if (which1 == -1 && which2 == -1 &&
       lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
     // Last-row value memo: the generated model executes this value call
     // many times per row (compute phase and restore path alike); a repeat
     // with an identical key returns the cached result with J/Jg/fx left
     // standing for the reads.  The key covers every input the value
-    // depends on; sentinels and reshapes invalidate (see linCmtBquery /
-    // linCmtBsetModel).  Doubles compare bitwise: rxode2 leaves
+    // depends on; a reshape invalidates it (linCmtBsetModel), and after a
+    // sentinel (linCmtBquery) the value is solved again as the same step.
+    // Doubles compare bitwise: rxode2 leaves
     // ind->linCmtH NaN on AD solves, which never equals itself.  The output pass
     // (_rxFlag 11) restores the amounts the solve stored, so it hits the row
     // the solve (or its calc_lhs pass) memoised.  The row's
     // fx/J/Jg live with the thread slot, so the hit also needs this slot to
     // hold this individual's row.
     if (linCmtBmemoHit(lcb, wsp, ind, idx, _t, p1, v1, p2, p3, p4, p5, ka)) {
-      lcBump(linCmtMemoHitN);
-      return wsp.memoVal;
+      if (!wsp.memoStale) {
+        lcBump(linCmtMemoHitN);
+        return wsp.memoVal;
+      }
+      wsp.sameStep = true;
     }
   }
   const double ans = linCmtBbody(lcb, wsp, rx, ind, id, idx, _t, ncmt, oral0, which1, which2,

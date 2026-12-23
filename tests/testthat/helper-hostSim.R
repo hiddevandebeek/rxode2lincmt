@@ -33,7 +33,8 @@
   inits = numeric(0),
   opInits = numeric(0),
   hostIni = TRUE,
-  before = NULL
+  before = NULL,
+  between = NULL
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -67,7 +68,8 @@
     as.double(inits),
     as.double(opInits),
     hostIni,
-    if (!is.null(before)) .hsTheta(before, .n)
+    if (!is.null(before)) .hsTheta(before, .n),
+    if (!is.null(between)) as.integer(between)
   )
 }
 

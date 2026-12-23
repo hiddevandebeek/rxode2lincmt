@@ -32,7 +32,8 @@
   inits,
   opInits,
   hostIni,
-  thetaBefore = NULL
+  thetaBefore = NULL,
+  between = NULL
 )
 }
 \arguments{
@@ -101,6 +102,10 @@ send it}
 
 \item{thetaBefore}{\code{theta} of a whole pass (solve and output) made first on
 the same subject, as a fit's earlier evaluation, or \code{NULL} for none}
+
+\item{between}{\code{which1} of the sentinels (with \code{which2} 0) a model calls in
+each solver step after its value call, each followed by the value call
+again (\code{useB} only), or \code{NULL} for none}
 }
 \value{
 list with \code{val} (solve pass value per record), \code{lhs} (output pass

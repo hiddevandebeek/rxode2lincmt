@@ -90,6 +90,10 @@
   subject's outer gradient from finite differences.  They also start over at
   every solve when the steady state is the only record that is solved.
 
+- A model that reads `linCmtB()`'s value again in one solver step, after a
+  sentinel (`which1 = -5`, `-15`, ...), has that step recorded once: the eta-space
+  carry and the second-order reads no longer take the repeat for another step.
+
 - The second-order reads are kept for the records before a steady-state
   infusion with an interval.  rxode2 iterates it between the infusion's start
   and stop records, which was taken for a new solve and set them to 0.

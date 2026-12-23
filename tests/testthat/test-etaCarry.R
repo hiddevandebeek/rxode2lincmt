@@ -364,3 +364,39 @@ test_that("a steady state that is the only solved record starts over at every pa
     }
   }
 })
+
+test_that("a value read again in one solver step is recorded once, whatever is called in between", {
+  # 1 to 3 repeats, each with every sentinel that drops the value memo, for no
+  # steady state, ss = 1 (constant, infusion, bolus) and ss = 2
+  .sent <- c(-3L, -4L, -5L, -6L, -7L, -8L, -9L, -10L, -11L, -15L)
+  .between <- c(as.list(.sent), lapply(.sent, rep, 2L), list(c(-5L, -15L, -5L), c(-15L, -5L, -3L)))
+  .k <- 0:1
+  for (.oral0 in 0:1) {
+    .calls <- rbind(
+      cbind(.oral0, .k),
+      cbind(-20L, .oral0 * 49L + as.vector(outer(.k, .k, function(k, l) k * 7L + l)))
+    )
+    for (.type in c(0:3, 12L, 13L)) {
+      .cs <- .ecSsRunning(if (.type == 0L) 3L else .type, 1L, .oral0)
+      if (.type == 0L) {
+        .cs$ss$type[] <- 0L
+      }
+      .ss <- .ecSsFull(.cs$ss, .cs$ev)
+      .hess <- function(b) {
+        .p <- .hsPar(1L, .oral0)
+        .hsRun(.cs$ev, .p, 1L, .oral0, TRUE, ndiff = 255L, calls = .calls, ss = .ss, between = b)$calls
+      }
+      .lay <- list(.ecLayoutExp(.cs$theta))
+      .carry <- function(b) .ecRun(.cs$ev, .cs$theta, 1L, .oral0, .lay, ss = .cs$ss, between = b)$passes[[1]]
+      .h <- .hess(NULL)
+      .c <- .carry(NULL)
+      # the reads without a repeat are checked against differences above
+      expect_false(anyNA(.h) || anyNA(.c$C1))
+      for (.b in .between) {
+        .lab <- paste("ss type", .type, "between", paste(.b, collapse = " "))
+        expect_equal(.hess(.b), .h, tolerance = 1e-10, label = .lab)
+        expect_equal(.carry(.b), .c, tolerance = 1e-10, label = .lab)
+      }
+    }
+  }
+})

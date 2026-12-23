@@ -680,6 +680,13 @@ static inline bool linCmtModelDoubleJac(stan::math::linCmtStan &lc, int sensType
 //' `dt` and returns the central concentration, optionally with its
 //' derivatives.  This is the per-row kernel behind rxode2's `linCmt()`.
 //'
+//' At a steady state with exactly `q = 0` the derivative with respect to `q` is
+//' that of an empty peripheral compartment and differs from the limit
+//' `q -> 0`: estimate `q` on the log scale or with a lower bound above 0.
+//' This holds for automatic differentiation (the default); at `q = 0` forward
+//' differences give the limit and central differences `NaN`, because their step
+//' below 0 has no steady state.
+//'
 //' @param dt time step
 //' @param p1,v1,p2,p3,p4,p5 parameters in the `trans` parameterization (see
 //'   [linCmtMicros()])

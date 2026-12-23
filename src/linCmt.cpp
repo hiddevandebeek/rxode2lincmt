@@ -4106,6 +4106,15 @@ static inline bool linCmtBmemoHit(const linB_t &lcb, const linCmtBind &wsp,
     linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
 }
 
+// The calls that need no thread slot: a Hessian read, and any call while the model's lines run again for a dosing
+// record (linCmtFwdAtRecord()), when only the weights it gives are taken
+static inline bool linCmtBearly(linCmtBind &wsp, int ncmt, int oral0, int which1, int which2, double *out) {
+  if (wsp.fwd.atRec && !(which1 == -37 && which2 < 0)) { *out = 0.0; return true; }
+  if (which1 != -20 && which1 != -21) return false;
+  *out = linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
+  return true;
+}
+
 extern "C" double linCmtB(rx_solve *rx, int id,
                           double _t, int linCmt,
                           int ncmt, int oral0,
@@ -4124,11 +4133,8 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   // any more -- this block IS the subject.
   linCmtBind &wsp = linCmtBindGet(ind);
   // second-order reads come first: a model makes dozens per row and they need no thread slot
-  if (which1 == -20 || which1 == -21) {
-    return linCmtBhessRead(wsp, ncmt, oral0, which1, which2);
-  }
-  // the model's lines run again for a dosing record: only the weights it gives are taken
-  if (wsp.fwd.atRec && !(which1 == -37 && which2 < 0)) return 0.0;
+  double early = 0.0;
+  if (linCmtBearly(wsp, ncmt, oral0, which1, which2, &early)) return early;
   int _tid = lcIndThread(ind, (int)__linCmtB.size());
   linB_t &lcb = __linCmtB[_tid];
   lcb.lc.off_ = linCmtOffMask(ind, RXS(rx, op), oral0);

@@ -384,6 +384,21 @@ struct LinCmtDoseList {
     }
     open.push_back(std::make_pair((int)rec.size(), raw));
   }
+  // the kind of the dosing record r (raw record raw, compartment number cmt); false: one the list does not follow
+  bool kind(int raw, int wh0, int whI, int cmt, lck::DoseRec& r) {
+    if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
+    else if (wh0 == EVID0_OFF) {  // rxode2 sets the amount of a turned-off compartment to its initial one
+      rx_solve *rx = getRxSolve_();
+      const double *ini = OPT(RXS(rx, op), inits);
+      r.type = lck::DoseRec::OFF;
+      r.amt = ini != NULL ? ini[cmt] : 0.0;
+    }
+    else if (wh0 != EVID0_REGULAR) return false;
+    else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
+    else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
+    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    return true;
+  }
   // the record at sorted position at; false: a kind the list does not follow (a steady-state dose), or a record of
   // which rxode2 does not tell whether it was applied
   bool add(int at, int n, int off) {
@@ -399,17 +414,7 @@ struct LinCmtDoseList {
     const int applied = solved && wh0 != EVID0_ONDOSE ? linCmtTapeApplied(ind, at, &f) : 1;
     if (applied == 0) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
-    if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
-    else if (wh0 == EVID0_OFF) {  // rxode2 sets the amount of a turned-off compartment to its initial one
-      rx_solve *rx = getRxSolve_();
-      const double *ini = OPT(RXS(rx, op), inits);
-      r.type = lck::DoseRec::OFF;
-      r.amt = ini != NULL ? ini[cmt] : 0.0;
-    }
-    else if (wh0 != EVID0_REGULAR) return false;
-    else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
-    else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
-    else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    if (!kind(raw, wh0, whI, cmt, r)) return false;
     if (r.type <= lck::DoseRec::MULT && applied < 0) return false;
     rec.push_back(r);
     return true;

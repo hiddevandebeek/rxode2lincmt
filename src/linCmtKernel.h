@@ -14,6 +14,7 @@
 // Derivatives are the same code evaluated on a dual type.  Rates that (nearly) coincide with each other
 // are not smooth functions of theta one by one; there the derivatives are carried by the coefficients
 // of the characteristic polynomial (closeRates(), propClose()).
+#include <type_traits>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -946,7 +947,8 @@ namespace lck {
   // subject repeat their time spacings, and so do the passes at one theta; the entries depend on
   // nothing else.
   template <class T> struct PropCache {
-    static constexpr int NE = 8;
+    // values only: entries are small, so keep enough for the gaps of a dosing interval
+    static constexpr int NE = std::is_same<T, double>::value ? 32 : 8;
     struct Ent { double t; int need; Prop<T> p; };
     int n = 0, next = 0;
     Ent e[NE];

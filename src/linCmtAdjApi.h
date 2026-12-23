@@ -6,8 +6,8 @@ extern "C" {
 /* The FOCEi contractions of one subject (registered with R_RegisterCCallable as "linCmtAdjObs", next
  * to "linCmtAdjTape" and "linCmtAdjTapeRows").  Plain C: the caller declares the same struct.  The sweep reads the
  * subject's tape (linCmtAdjTape(ind, 1) before the solve); the bolus dose entering an interval is the tape's amounts on
- * entry minus the amounts the previous row ended with.  The slots are one set for the whole subject.  The central amount's
- * slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
+ * entry minus the amounts the previous row ended with.  The slots are one set for the whole subject.  The central
+ * amount's slot derivatives g go to the caller's seed(), which fills the weights, and one backward sweep gives
  *   H[s][r] = sum_o wH[o] d2A(o)/ds dr   and   p[r] = sum_o sum_s wA[o][s] d2A(o)/ds dr   (s, r: lanes). */
 typedef struct {
   int ncmt, oral, trans;   /* model: compartments, depot (0/1), linCmt trans */
@@ -21,9 +21,9 @@ typedef struct {
   void *ctx;
   double *H;               /* out, nLane * nLane */
   double *p;               /* out, nLane */
-  int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or dose the
-                              sweep does not follow (a depot steady-state infusion next to a central rate); 5 seed();
-                              6 the dosing records do not give the amounts of the solve */
+  int why;                 /* 0 ok; 1 bad arguments; 2 a dose in more than one compartment; 3 no tape; 4 an event or
+                              dose the sweep does not follow (a depot steady-state infusion next to a central rate);
+                              5 seed(); 6 the dosing records do not give the amounts of the solve */
   /* Lanes >= 7 are dose parameters: 7 + 4 * compartment (depot first) + 0 f(), 1 alag(), 2 rate(), 3 dur(), behind the
    * slots; laneVal [nLane]: their values (slots: not read).  Not read without such a lane. */
   const double *laneVal;

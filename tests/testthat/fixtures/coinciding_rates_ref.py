@@ -4,6 +4,7 @@
 # lie far apart.  The matrix exponential is a Taylor series over steps with |A| h < 16, on numbers that carry
 # their first and second derivatives; no rate is ever computed.
 # usage: python3 coinciding_rates_ref.py > coinciding_rates_ref.txt
+import random
 from decimal import Decimal as Dm, getcontext
 getcontext().prec = 90
 
@@ -137,6 +138,44 @@ def main():
                    ([10., 5., 20., 30., 5., 1000., 2.], 500.)):
         case(3, 1, 1, 0, th, dt)
     case(2, 1, 1, 0, [2., 20., 3., 40., 300.], 24.)
+    signed_units()
+    random_signs()
+
+def signed_units():
+    """negative micro constants (real and complex rates); one model in four time units; a close fast pair, late"""
+    for th in ([.22, 20., -.005, .26, .05, .2], [.3, 20., -.01, .4, .1, .2], [-.05, 20., .2, .4, .1, .2],
+               [.3, 20., .1, -.05, .1, .2], [.3, 20., .1, .4, .2, -.02], [.3, 20., -1e-12, .3, .05, 1.1]):
+        case(3, 0, 2, 0, th, 5.)
+        case(3, 1, 2, 1, th + [.7], 2.)
+    for u in (1., 24., 86400., 1. / 365.):                   # a unit is 1 / u days
+        case(3, 1, 1, 0, [20. / u, 30., 10. / u, 60., 2. / u, 900., 5. / u], 3. * u)
+        case(3, 0, 1, 0, [20. / u, 30., 10. / u, 60., 2. / u, 900.], 83. * u)
+        case(2, 1, 1, 0, [20. / u, 30., 10. / u, 60., 1.1 / u], 3. * u)
+    case(3, 0, 2, 0, [2., 20., .05, 1.8, .01, .002], 40.)
+
+def decays(ncmt, k10, k12=0., k21=1., k13=0., k31=0.):
+    """no growing rate (Routh and Hurwitz): only then there is a steady state"""
+    if ncmt == 1: return k10 > 0
+    if ncmt == 2: return k10 + k12 + k21 > 0 and k10 * k21 > 0
+    a, c = k10 + k12 + k21 + k13 + k31, k10 * k21 * k31
+    return a > 0 and c > 0 and a * (k10 * (k21 + k31) + k21 * k31 + k12 * k31 + k13 * k21) > c
+
+def random_signs():
+    """micro constants of both signs, 1 to 3 compartments: rates that are positive, negative, 0 or complex"""
+    case(2, 0, 2, 0, [.06305, 20., -1.37666, .08049], 2.98)                  # two growing rates
+    case(2, 1, 2, 0, [-.3, 20., .01, -.2, .5], 5.)
+    for e in (.1, 1e-2, 1e-4, 1e-8):                                         # a complex pair next to the real rate
+        case(3, 0, 2, 0, [.20999, 20., -2.38983, 2.48229, .77028, 1.93682 * (1 + e)], .419)
+    case(3, 0, 2, 0, [1.1158, 20., -.92472, .0089646, 0., .05], 4.)          # k13 = 0 and k31 the slowest rate
+    case(2, 0, 2, 0, [3e-9, 20., -1e-10, 4e-9], 3e8)                         # any time unit
+    r = random.Random(20261223)
+    for i in range(150):
+        ncmt, oral = 1 + min(i % 5, 2), i % 2
+        k = [round((-1 if r.random() < .4 else 1) * 10 ** r.uniform(-1.5, .5), 4) for _ in range(2 * ncmt - 1)]
+        if i % 11 == 10: k[r.randrange(len(k))] = 0.
+        th = k[:1] + [20.] + k[1:] + ([round(10 ** r.uniform(-1, .5), 4)] if oral else [])
+        ss = i % 3 == 2 and decays(ncmt, *k)
+        case(ncmt, oral, 2, r.choice((2, 3)) if ss else i % 2, th, round(10 ** r.uniform(-1, .7), 3))
 
 if __name__ == "__main__":
     main()

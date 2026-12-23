@@ -3104,7 +3104,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     wsp.hessUnsupported = 1;
     wsp.hessHave[idx] = 2;
     wsp.hessCur = -1;
-    return;
+    return false;
   }
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
   // the pass's value and Jacobian land in the row's fx / J: the first-order pass reads them

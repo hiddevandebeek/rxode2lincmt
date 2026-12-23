@@ -69,11 +69,11 @@ static bool linCmtFwdRec(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::Dos
   if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
   const double *rec = linCmtFwdAtRecord(d, r.at, raw);
   if (rec == NULL) return false;
-  // f() is read where the dose arrives (the output row's weights), alag(), rate() and dur() at the record, and with
-  // them the f() of a modeled rate() or dur() infusion
+  // f() of a bolus or a duration is read where the dose arrives (the output row's weights); alag(), rate() and dur()
+  // at the record, and with them the f() that gives an infusion its length or rate
   double p[4 * lck::DOSE_DIRS];
   std::copy(rec + r.cmt * 4 * lck::DOSE_DIRS, rec + (r.cmt + 1) * 4 * lck::DOSE_DIRS, p);
-  if (r.type != lck::DoseRec::MODEL_RATE && r.type != lck::DoseRec::MODEL_DUR) {
+  if (r.type != lck::DoseRec::FIXED_RATE && r.type != lck::DoseRec::MODEL_RATE && r.type != lck::DoseRec::MODEL_DUR) {
     const double *row = &d.w[(size_t)(raw * 16 + r.cmt * 4 + lck::DOSE_F) * lck::DOSE_DIRS];
     std::copy(row, row + lck::DOSE_DIRS, p + lck::DOSE_F * lck::DOSE_DIRS);
   }

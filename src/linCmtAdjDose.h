@@ -94,7 +94,8 @@ namespace lck {
     std::vector<double> w;                              // [compartment][kind][nz]: d parameter / d lane
     // w: the weights of the record that started the infusion
     struct Inf { bool on = false; int cmt = 0; double r = 0.0, r1[4], r2[4][4], t1[4], t2[4][4], t0 = 0.0, F = 1.0;
-                 std::vector<double> w; };
+                 std::vector<double> w;
+                 int reread = -1; };  // a modeled infusion: DOSE_RATE or DOSE_DUR
     std::vector<Inf> inf;                               // per record: the infusion it started
     int cur = 0;                                        // the running rates
     double clock = 0.0;
@@ -157,12 +158,14 @@ namespace lck {
       if (r.type == DoseRec::FIXED_RATE) f.r = r.amt;   // the length f (table's length): see stop()
       if (r.type == DoseRec::FIXED_DUR) { f.r = F * r.amt; f.r1[DOSE_F] = r.amt; }
       if (r.type == DoseRec::MODEL_RATE) {              // length f amt / rate
+        f.reread = DOSE_RATE;
         f.r = R; f.r1[DOSE_RATE] = 1.0;
         f.t1[DOSE_F] = r.amt / R; f.t1[DOSE_RATE] = -F * r.amt / (R * R);
         f.t2[DOSE_F][DOSE_RATE] = f.t2[DOSE_RATE][DOSE_F] = -r.amt / (R * R);
         f.t2[DOSE_RATE][DOSE_RATE] = 2.0 * F * r.amt / (R * R * R);
       }
       if (r.type == DoseRec::MODEL_DUR) {               // rate f amt / dur
+        f.reread = DOSE_DUR;
         f.r = R; f.t1[DOSE_DUR] = 1.0;
         const double dr = has[r.cmt][DOSE_DUR] ? r.amt / D : R / F;
         f.r1[DOSE_F] = dr; f.r1[DOSE_DUR] = -R / D;
@@ -238,6 +241,17 @@ namespace lck {
           r.type == DoseRec::ON) return;
       val[r.cmt][DOSE_F] = f;
       if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = f * r.amt / r.rate;
+    }
+    // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list
+    // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they differ
+    // from those of a running infusion, so its derivatives are not the solve's, even where the two rates are equal
+    bool rereads(const double *p) const {
+      for (const Inf& f : inf) {
+        if (!f.on || f.reread < 0) continue;
+        const double *a = f.w.data() + (size_t)f.reread * nz, *b = p + (size_t)(4 * f.cmt + f.reread) * DOSE_DIRS;
+        if (!std::equal(a, a + nz, b)) return true;
+      }
+      return false;
     }
     double now() const { return clock; }
     const double *rateNow() const { return q.rate(cur); }

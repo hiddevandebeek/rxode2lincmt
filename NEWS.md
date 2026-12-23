@@ -4,7 +4,8 @@
 
 * A per-dose derivative of `f()`, `alag()`, `rate()` or `dur()` is `NA` when the row where the dose acts
   reads other covariates than the dose record (for instance a covariate that changes inside the lag
-  window); it was a wrong number.
+  window); it was a wrong number.  Likewise while a modeled `rate()` or `dur()` infusion runs over a data record
+  whose covariates change its value or derivative (rxode2 re-reads them there).
 
 - The depot and central compartments of a `linCmt()` model can be turned off (`EVID = 2`, negative `cmt`).  While one is
   off its amount is held and nothing flows out of or into it, as in the same model written as ODEs; values and

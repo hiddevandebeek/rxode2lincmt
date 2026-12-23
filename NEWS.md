@@ -62,6 +62,17 @@
 
 ## Bug fixes
 
+- The closed-form steady states serve a peripheral compartment without exchange
+  (`q = 0`, `q2 = 0`): it is empty, as when the doses are repeated from empty
+  compartments.  They were `NaN`, so rxode2 repeated the dose up to `maxSS`
+  times, the second derivatives of a steady-state bolus stayed `NaN`, and a
+  continuous infusion at steady state could not be solved.
+  The derivative with respect to `q` at exactly `q = 0` is that of an empty
+  compartment and differs from the limit `q -> 0` (for example -1.850 against
+  +0.233 for a repeated bolus), so estimate `q` on the log scale or with a
+  lower bound above 0.  Where an amount has no steady state (`cl = q = 0`, or a
+  compartment that only takes up) every amount is `NaN`.
+
 - The eta-space carry (`linCmtB()` which1 = -30 .. -38) started a new pass
   only when the record index or time went back, so a one-record subject
   carried its eta sensitivities from one solve into the next.  An advance at

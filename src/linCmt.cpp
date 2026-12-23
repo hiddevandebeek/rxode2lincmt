@@ -3044,20 +3044,19 @@ static inline bool linCmtTapeSkip(linCmtBind &wsp, rx_solving_options_ind *ind, 
   return wsp.tapeSkip != 0;
 }
 
-// What the solve did with the replace or multiply record at sorted position j into compartment c: 1 applied, *f its
-// f(); 0 skipped (a reset cancelled it before its time); -1 an rxode2 that does not tell, for a compartment with a
-// dose parameter.
-static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, int c, double *f) {
-  *f = 1.0;
-  if (_lcDoseRec == NULL) return (OPT(RXS(getRxSolve_(), op), linCmtOriginMask) & (1 << c)) != 0 ? -1 : 1;
-  _lcDoseRec(ind, j, f);
-  return std::isnan(*f) ? 0 : 1;
+// What the solve did with the bolus, replace or multiply record at sorted position j, as rxode2 tells it: 1 applied, *f
+// its f(); 0 not applied (a reset or a steady-state dose cancelled it); -1 not known (or an rxode2 that does not tell).
+static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, double *f) {
+  *f = NA_REAL;
+  if (_lcDoseRec == NULL) return -1;
+  if (_lcDoseRec(ind, j, f) == -2) return 0;
+  return std::isnan(*f) ? -1 : 1;
 }
 
 // What the records between the previous tape row (record from) and this one (to) leave of each amount, as
 // lck::Rec::drop (the share removed): a reset (EVID 3) of (from, to], a replace, multiply or compartment off of
 // [from, to), since a record's own replace or multiply applies after its row and a reset before it.  Everything
-// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeApplied() cannot tell.
+// added (doses, replaced values) is the row's dose: before - (1 - drop) after.  false: linCmtTapeApplied() does not know.
 static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to, int n, int off, lck::Rec &rec) {
   double keep[lck::TAPE_N] = {1.0, 1.0, 1.0, 1.0};
   for (int j = from; j <= to; ++j) {
@@ -3071,7 +3070,7 @@ static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, int from, int to,
     if (wh0 == EVID0_OFF) keep[c] = 0.0;
     if (whI != EVIDF_REPLACE && whI != EVIDF_MULT) continue;
     double f;
-    const int applied = linCmtTapeApplied(ind, j, c, &f);
+    const int applied = linCmtTapeApplied(ind, j, &f);
     if (applied < 0) return false;
     if (applied > 0) keep[c] *= whI == EVIDF_REPLACE ? 0.0 : f * getDose(ind, raw);
   }
@@ -3931,16 +3930,13 @@ struct LinCmtDoseList {
   std::vector<lck::DoseRec> rec;
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
 
-  // the start of the infusion that the record at sorted position at stops, -1 without: the record before it (modeled
-  // rate or duration), the start rxode2 pairs it with, or (an rxode2 that does not tell) the first one of its rate
-  int startOf(int at, bool model) {
-    const int raw = IND(ind, ix)[at];
+  // the infusion that the record at sorted position at stops, as rxode2 pairs them; -1 without
+  int startOf(int at) {
     double f;
-    const int mate = model ? raw - 1 : _lcDoseRec != NULL ? _lcDoseRec(ind, at, &f) : -1;
+    const int on = _lcDoseRec(ind, at, &f);
     for (size_t i = 0; i < open.size(); ++i) {
-      const int on = open[i].second, start = open[i].first;
-      const bool same = getEvid(ind, on) == getEvid(ind, raw) && getDose(ind, on) == -getDose(ind, raw);
-      if (mate >= 0 ? on != mate : !same) continue;
+      if (open[i].second != on) continue;
+      const int start = open[i].first;
       open.erase(open.begin() + i);
       return start;
     }
@@ -3951,7 +3947,7 @@ struct LinCmtDoseList {
     const bool modelOff = whI == EVIDF_MODEL_RATE_OFF || whI == EVIDF_MODEL_DUR_OFF;
     if (modelOff || (!rateOn && !durOn && r.amt < 0.0)) {
       r.type = lck::DoseRec::STOP;
-      r.on = startOf(r.at, modelOff);
+      r.on = startOf(r.at);
       return;
     }
     r.type = whI == EVIDF_INF_RATE ? lck::DoseRec::FIXED_RATE : lck::DoseRec::FIXED_DUR;
@@ -3961,7 +3957,8 @@ struct LinCmtDoseList {
     }
     open.push_back(std::make_pair((int)rec.size(), raw));
   }
-  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose)
+  // the record at sorted position at; false: a kind the list does not follow (a steady-state dose), or a record of
+  // which rxode2 does not tell whether it was applied
   bool add(int at, int n, int off) {
     const int raw = IND(ind, ix)[at], ev = getEvid(ind, raw);
     if (ev == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
@@ -3971,12 +3968,16 @@ struct LinCmtDoseList {
     const int c = cmt - off;
     const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM || wh0 == EVID0_ONDOSE;
     if (other) return true;
+    double f;
+    const int applied = linCmtTapeApplied(ind, at, &f);
+    if (applied == 0) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
     if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
     else if (wh0 != EVID0_REGULAR) return false;
     else if (whI == EVIDF_REPLACE) r.type = lck::DoseRec::REPLACE;
     else if (whI == EVIDF_MULT) r.type = lck::DoseRec::MULT;
     else if (whI != EVIDF_NORMAL) infusion(raw, whI, r);
+    if (r.type <= lck::DoseRec::MULT && applied < 0) return false;
     rec.push_back(r);
     return true;
   }
@@ -3986,6 +3987,7 @@ extern "C" int linCmtAdjObsDose(const void *rows, int nt, const lck::DoseRec *ev
 static int linCmtAdjObsDoseInd(rx_solving_options_ind *ind, const void *rows, int nt, linCmtAdjObsArgs *a) {
   const linCmtBind &wsp = linCmtBindGet(ind);
   LinCmtDoseList l{ind, {}, {}};
+  if (_lcDoseRec == NULL) { a->why = 4; return 0; }
   for (int j = 0; a->nObs > 0 && j < a->obsRow[a->nObs - 1]; ++j)
     if (!l.add(j, wsp.tapeN, wsp.tapeOff)) { a->why = 4; return 0; }
   return linCmtAdjObsDose(rows, nt, l.rec.data(), (int)l.rec.size(), a);

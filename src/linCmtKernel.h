@@ -25,7 +25,7 @@ namespace stan { namespace math {
 
 namespace lck {
 
-  // the branches only close or complex rates take: kept out of line and small
+  // the branches only close rates or negative constants take: kept out of line and small
 #define RXLC_COLD __attribute__((noinline, cold))
 
   constexpr int MS = 5;  // length of an array of amounts (depot, central, 2 peripherals)
@@ -187,8 +187,7 @@ namespace lck {
     T n2[3][3];       // N_2 (3 cmt)
     T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types only)
     int close;        // 0, or 1 + the index c of the basis polynomial with x N_c = N_(c+1) + x_c N_c + def
-    bool turn;        // a complex pair (a negative micro constant): x_0 = x_1 is its real part
-    T w2;             // and w2 the square of its imaginary part
+    bool sgn;         // a negative micro constant: signedDisp()
     T def[3];         // the polynomial of the close nodes less that of A, in the basis N_0, N_1, N_2
   };
 
@@ -252,14 +251,6 @@ namespace lck {
     const T ko = add(m.k10, m.k12), u = sub(ko, m.k21), s = add(ko, m.k21), p = mul(m.k12, m.k21);
     const T disc = add(mul(u, u), T(4.0 * p));
     const double dv = val(disc), sv = val(s), band = closeBand<T>();  // (l_fast - l_slow)^2, about (2 l)^2
-    if (dv < 0.0) {
-      d.turn = true;
-      d.w2 = -0.25 * disc;
-      d.x[0] = d.x[1] = -0.5 * s;
-      d.n1[0] = -0.5 * u;
-      d.n1[1] = 0.5 * u;
-      return;
-    }
     if (Ord<T>::v > 0 && (fix || !(dv > 0.25 * band * band * sv * sv))) {
       close2(d, ko, dv);
       return;
@@ -371,59 +362,30 @@ namespace lck {
     closeDef(d, q, 2, true);
   }
 
-  // The rates of a 3 cmt model with a negative micro constant, which no longer interlace k21 and k31: one real
-  // root by bisection and Newton, the others from the quadratic it leaves.  false: they are complex, r[0] is
-  // the real one
-  RXLC_COLD inline bool signedRates3(const Cubic& c, double *r) {
-    double hi = std::fmax(std::fabs(c.a2.h), std::sqrt(std::fabs(c.a1.h)));
-    hi = 2.0 * std::fmax(hi, std::cbrt(std::fabs(c.a0.h)));
-    double lo = -hi, x = 0.0;
-    for (int it = 0; it < 200 && hi > lo; ++it) {
-      const double p = cubicAt(c, x);
-      if (p == 0.0) break;
-      if (p > 0.0) hi = x; else lo = x;
-      double xn = x - p / ((3.0 * x - 2.0 * c.a2.h) * x + c.a1.h);
-      if (std::fabs(xn - x) <= 1e-17 * std::fabs(x)) break;
-      if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
-      if (xn == x) break;
-      x = xn;
-    }
-    const DD s = ddSum(c.a2, ddOf(-x));
-    const double q = ddSum(c.a1, ddNeg(ddMul(ddOf(x), s))).h, h = 0.5 * s.h, disc = h * h - q;
-    r[0] = x;
-    if (disc < 0.0) return false;
-    r[1] = h + std::copysign(std::sqrt(disc), h);
-    r[2] = r[1] != 0.0 ? q / r[1] : 0.0;
-    std::sort(r, r + 3);
-    return true;
-  }
-
-  // disp3() for a negative micro constant: true when it is done (complex rates), else r has the rates.
-  // Complex: x_0 = x_1 = m, x_2 the real rate, N_1 = A - m and N_2 = (A - m)^2 + w2
-  template <class T> RXLC_COLD bool turn3(Disp<T>& d, double *r) {
-    const Micro<T>& m = d.mc;
-    if (signedRates3(cubicOf(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31)), r)) return false;
-    T e[3];
-    charPoly(m, e);
-    d.turn = true;
-    d.x[2] = gapRoot(e, -r[0], 0.0);
-    const T q = add(e[0], d.x[2]), re = -0.5 * q, pa = mul(m.k12, m.k21), pb = mul(m.k13, m.k31);
-    d.x[0] = d.x[1] = re;
-    d.w2 = sub(add(e[1], mul(d.x[2], q)), mul(re, re));
-    d.n1[0] = -add(add(m.k10, add(m.k12, m.k13)), re);
-    d.n1[1] = -add(m.k21, re);
-    d.n1[2] = -add(m.k31, re);
-    const T s1 = add(d.n1[0], d.n1[1]), s2 = add(d.n1[0], d.n1[2]);
-    d.n2[0][0] = add(add(mul(d.n1[0], d.n1[0]), d.w2), add(pa, pb));
-    d.n2[1][1] = add(add(mul(d.n1[1], d.n1[1]), d.w2), pa);
-    d.n2[2][2] = add(add(mul(d.n1[2], d.n1[2]), d.w2), pb);
-    d.n2[0][1] = mul(m.k21, s1); d.n2[1][0] = mul(m.k12, s1);
-    d.n2[0][2] = mul(m.k31, s2); d.n2[2][0] = mul(m.k13, s2);
-    d.n2[1][2] = mul(m.k12, m.k31); d.n2[2][1] = mul(m.k13, m.k21);
-    return true;
-  }
+  // A negative micro constant (2 and 3 cmt): the rates may be negative, complex, or equal in any combination, and
+  // nothing is positive.  No rate is computed then: the basis is 1, y, y^2 with y = A - m, m the mean of the
+  // rates (x_0), and propSigned() finds the coefficients from the characteristic polynomial alone.
   template <class T> inline bool anyNegative(const Micro<T>& m) {
     return val(m.k10) < 0.0 || val(m.k12) < 0.0 || val(m.k21) < 0.0 || val(m.k13) < 0.0 || val(m.k31) < 0.0;
+  }
+  template <class T> RXLC_COLD void signedDisp(Disp<T>& d) {
+    const Micro<T>& m = d.mc;
+    const bool two = m.ncmt == 2;
+    const T zero = 0.0, k13 = two ? zero : m.k13, k31 = two ? zero : m.k31;
+    const T ko = add(add(m.k10, m.k12), k13), mean = add(add(ko, m.k21), k31) * (-1.0 / m.ncmt);
+    d.sgn = true;
+    for (int i = 0; i < m.ncmt; ++i) d.x[i] = mean;
+    d.n1[0] = -add(ko, mean);
+    d.n1[1] = -add(m.k21, mean);
+    if (two) return;
+    d.n1[2] = -add(k31, mean);
+    const T pa = mul(m.k12, m.k21), pb = mul(k13, k31), s1 = add(d.n1[0], d.n1[1]), s2 = add(d.n1[0], d.n1[2]);
+    d.n2[0][0] = add(mul(d.n1[0], d.n1[0]), add(pa, pb));
+    d.n2[1][1] = add(mul(d.n1[1], d.n1[1]), pa);
+    d.n2[2][2] = add(mul(d.n1[2], d.n1[2]), pb);
+    d.n2[0][1] = mul(m.k21, s1); d.n2[1][0] = mul(m.k12, s1);
+    d.n2[0][2] = mul(k31, s2); d.n2[2][0] = mul(k13, s2);
+    d.n2[1][2] = mul(m.k12, k31); d.n2[2][1] = mul(k13, m.k21);
   }
 
   template <class T> inline void closeAny(Disp<T>& d, Pow3<T>& p, const T *const *q, const double *r, double top,
@@ -447,8 +409,7 @@ namespace lck {
     const int a = sw ? 2 : 1, b = 3 - a;
     const T ko = add(m.k10, add(m.k12, m.k13)), D = sub(kb, ka), pa = mul(k1a, ka), pb = mul(k1b, kb);
     double r[3];
-    if (!anyNegative(m)) rates3(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31), r);
-    else if (turn3(d, r)) return;
+    rates3(val(m.k10), val(m.k12), val(m.k13), val(m.k21), val(m.k31), r);
     const double top = std::fmax(std::fabs(r[0]), std::fabs(r[2]));
     const T oa = sub(ka, ko), ob = sub(kb, ko), ps = add(pa, pb);
     const T ca[3] = {sub(oa, D), -add(mul(D, oa), ps), mul(pa, D)};  // about ka: p(ka + g)
@@ -485,12 +446,14 @@ namespace lck {
   template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc, bool fix = false) {
     d.mc = mc;
     d.close = 0;
-    d.turn = false;
+    d.sgn = false;
     if (mc.ncmt == 1) d.x[0] = -mc.k10;
+    else if (anyNegative(mc)) signedDisp(d);
     else if (mc.ncmt == 2) disp2(d, fix);
     else disp3(d, fix);
     d.xa = mc.oral ? T(-mc.ka) : T(0.0);
     if constexpr (InvDiv<T>::v) {
+      if (d.sgn) return;
       using stan::math::inv;
       const T *x[5];
       const T zero = 0.0;
@@ -783,65 +746,81 @@ namespace lck {
     if (need & RATE_D) p.eu = expm1T(T(d.xa * t)) / d.xa;
   }
 
-  template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t);
-
-  // A complex pair m +- i w (m = x_0, w^2 = w2): exp(A t) = C + S (A - m) with C = exp(m t) cos(w t) and
-  // S = exp(m t) sin(w t) / w, entire functions of w2
-  template <class T> void turnCS(const Disp<T>& d, double t, T& C, T& S) {
-    using std::exp;
-    const double h = val(d.w2), w = std::sqrt(std::fmax(h, 0.0)), z = h * t * t;
-    double c0 = std::cos(w * t), s0, s1, s2;  // cos, and sin / w with its derivatives in w2
-    if (z < 9.0) {
-      s0 = s1 = s2 = 0.0;
-      double q = t;  // (-1)^n t^(2n+1) / (2n+1)!
-      double hp[3] = {1.0, 0.0, 0.0};  // h^n and its derivatives
-      for (int n = 0; n < 22; ++n) {
-        s0 += q * hp[0]; s1 += q * hp[1]; s2 += q * hp[2];
-        hp[2] = hp[2] * h + 2.0 * hp[1]; hp[1] = hp[1] * h + hp[0]; hp[0] *= h;
-        q *= -t * t / ((2.0 * n + 2.0) * (2.0 * n + 3.0));
+  // exp(X) for the block matrices of propSigned(): X maps the first n entries to themselves, the other rows
+  // are upper triangular.  Taylor series and squaring
+  template <class T> struct Mat6 { T a[6][6]; };
+  template <class T> RXLC_COLD void mul6(Mat6<T>& o, const Mat6<T>& x, const Mat6<T>& y, int n) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        T s = 0.0;
+        for (int k = i < n ? 0 : i; k < (j < n ? n : j + 1); ++k) madd(s, x.a[i][k], y.a[k][j]);
+        o.a[i][j] = s;
       }
+  }
+  template <class T> RXLC_COLD void exp6(Mat6<T>& x, Mat6<T>& e, int n) {
+    double nrm = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      double s = 0.0;
+      for (int j = 0; j < 6; ++j) s += std::fabs(val(x.a[i][j]));
+      nrm = std::fmax(nrm, s);
+    }
+    const int sq = nrm > 0.5 ? std::min(1000, (int)std::ceil(std::log2(2.0 * nrm))) : 0;
+    const double f = std::ldexp(1.0, -sq);
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        x.a[i][j] = x.a[i][j] * f;
+        e.a[i][j] = i == j ? 1.0 : 0.0;
+      }
+    Mat6<T> w;
+    for (int k = 16; k >= 1; --k) {
+      mul6(w, x, e, n);
+      for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) e.a[i][j] = w.a[i][j] * (1.0 / k) + (i == j ? 1.0 : 0.0);
+    }
+    for (int k = 0; k < sq; ++k) { mul6(w, e, e, n); e = w; }
+  }
+
+  // The coefficients for a negative micro constant, in the basis y^k.  Multiplication by x = y + m modulo the
+  // characteristic polynomial is a matrix C (its companion matrix), so those of exp(x t) are exp(C t) (1, 0, 0)';
+  // a difference with the node -ka or 0 more is an integral of it, a further row of the same exponential.
+  // No rate appears: equal, complex and growing rates are no special case.
+  template <class T> RXLC_COLD void propSigned(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    const Micro<T>& mc = d.mc;
+    const int n = mc.ncmt, A = n, ZA = n + 1, Z = n + 2;
+    const T& m = d.x[0];
+    T c[2];  // y^n + c[1] y (3 cmt only) + c[0]
+    if (n == 2) {
+      c[0] = mc.k10 * mc.k21 - m * m;
+      c[1] = 0.0;
     } else {
-      s0 = std::sin(w * t) / w;
-      s1 = (t * c0 - s0) / (2.0 * h);
-      s2 = (-0.5 * t * t * s0 - 3.0 * s1) / (2.0 * h);
+      T e[3];
+      charPoly(mc, e);
+      c[1] = e[1] - 3.0 * (m * m);
+      c[0] = ((m + e[0]) * m + e[1]) * m + e[2];
     }
-    const T e = exp(d.x[0] * t), g = d.w2 - h;
-    C = e * (c0 - 0.5 * t * (s0 * g + 0.5 * s1 * (g * g)));
-    S = e * (s0 + s1 * g + 0.5 * s2 * (g * g));
-  }
-  // the coefficients of (f(A) - f(y)) / (A - y) from those of f(A) = C + S (A - m), k = m - y
-  template <class T> void turnNode(const Disp<T>& d, const T& C, const T& S, const T& fy, const T& k, T *o) {
-    o[1] = (k * S - (C - fy)) / (k * k + d.w2);
-    o[0] = S - k * o[1];
-  }
-  template <class T> RXLC_COLD void propTurn(Prop<T>& p, const Disp<T>& d, int need, double t) {
-    using std::exp;
-    const T one = 1.0, k = d.x[0] - d.xa;
-    turnCS(d, t, p.e[0], p.e[1]);
-    if (need) turnNode(d, p.e[0], p.e[1], one, d.x[0], p.u);
-    if (d.mc.oral) {
-      p.ed = exp(d.xa * t);
-      turnNode(d, p.e[0], p.e[1], p.ed, k, p.g);
+    // y in units of rho, the added nodes in units of the largest rate: a well scaled matrix
+    double rho = std::sqrt(std::fabs(val(c[n - 2])));
+    if (n == 3) rho = std::fmax(rho, std::cbrt(std::fabs(val(c[0]))));
+    if (!(rho > 0.0)) rho = std::fmax(std::fabs(val(m)), t > 0.0 ? 1.0 / t : 1.0);
+    const double sg = std::fmax(std::fmax(rho, std::fabs(val(m))), std::fabs(val(d.xa)));
+    Mat6<T> x, e;
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) x.a[i][j] = 0.0;
+    for (int k = 0; k < n; ++k) {
+      x.a[k][k] = m * t;
+      if (k + 1 < n) x.a[k + 1][k] = rho * t;
     }
-    if (need & RATE_D) {
-      p.eu = expm1T(T(d.xa * t)) / d.xa;
-      turnNode(d, p.g[0], p.g[1], p.eu, d.x[0], p.h);
+    for (int k = 0; k < n - 1; ++k) x.a[k][n - 1] -= c[k] * (std::pow(rho, k + 1 - n) * t);
+    x.a[A][A] = d.xa * t;
+    x.a[0][A] = x.a[A][ZA] = x.a[0][Z] = sg * t;
+    exp6(x, e, n);
+    double q = 1.0;
+    for (int k = 0; k < n; ++k, q /= rho) {
+      p.e[k] = e.a[k][0] * q;
+      if (mc.oral) p.g[k] = e.a[k][A] * (q / sg);
+      if (need) p.u[k] = e.a[k][Z] * (q / sg);
+      if (need & RATE_D) p.h[k] = e.a[k][ZA] * (q / (sg * sg));
     }
-    if (d.mc.ncmt < 3) return;
-    // the real rate x_2: f(x_2) less the pair's polynomial there, over that of N_2; f(x_2) of all four are
-    // the coefficients of a 1 cmt model with this rate
-    Micro<T> m1 = d.mc;
-    m1.ncmt = 1;
-    m1.k10 = -d.x[2];
-    Disp<T> d1;
-    Prop<T> q;
-    makeDisp(d1, m1);
-    makeProp(q, d1, need, t);
-    const T b = d.x[2] - d.x[0], den = b * b + d.w2;
-    p.e[2] = (q.e[0] - p.e[0] - p.e[1] * b) / den;
-    if (d.mc.oral) p.g[2] = (q.g[0] - p.g[0] - p.g[1] * b) / den;
-    if (need) p.u[2] = (q.u[0] - p.u[0] - p.u[1] * b) / den;
-    if (need & RATE_D) p.h[2] = (q.h[0] - p.h[0] - p.h[1] * b) / den;
+    p.ed = e.a[A][A];
+    p.eu = e.a[A][ZA] * (1.0 / sg);
   }
 
   // nodes in any order (-ka above the fastest rate, a rate below 0)
@@ -896,7 +875,7 @@ namespace lck {
   }
 
   template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
-    if (d.turn) propTurn(p, d, need, t);
+    if (d.sgn) propSigned(p, d, need, t);
     else if (d.close) propClose(p, d, need, t);
     else propOpen(p, d, need, t);
   }
@@ -943,7 +922,7 @@ namespace lck {
   // large against 1 / t and cancel in y, while nothing is lost with all rates constant.  A product of a rate
   // and a time, so the same steps in any time unit.
   template <class T> inline bool shortStep(const Disp<T>& d, double t) {
-    return Ord<T>::v > 1 && d.mc.ncmt > 1 && -val(d.x[0]) * t < 1e-3 && t > 0.0 && !d.turn;
+    return Ord<T>::v > 1 && d.mc.ncmt > 1 && -val(d.x[0]) * t < 1e-3 && t > 0.0 && !d.sgn;
   }
   template <class T> RXLC_COLD void propShort(const Disp<T>& dp, const T *y0, double rd, double rc, double t, T *y) {
     Disp<T> d;
@@ -994,14 +973,23 @@ namespace lck {
     v.mc = Micro<double>{m.ncmt, m.oral, val(m.ka), val(m.k10), val(m.k12), val(m.k21), val(m.k13), val(m.k31)};
     v.xa = val(d.xa);
     v.close = 0;
-    v.turn = d.turn;
-    if (d.turn) v.w2 = val(d.w2);
+    v.sgn = d.sgn;
     for (int i = 0; i < m.ncmt; ++i) {
       v.x[i] = val(d.x[i]);
       if (m.ncmt > 1) v.n1[i] = val(d.n1[i]);
       for (int j = 0; m.ncmt > 2 && j < 3; ++j) v.n2[i][j] = val(d.n2[i][j]);
     }
     return v;
+  }
+
+  // Whether every rate of a model with a negative micro constant decays (Routh and Hurwitz): a growing one
+  // has no steady state, and (I - Phi)^-1 would only be a number
+  RXLC_COLD inline bool decays(const Micro<double>& m) {
+    if (m.ncmt == 1) return m.k10 > 0.0;
+    if (m.ncmt == 2) return m.k10 + m.k12 + m.k21 > 0.0 && m.k10 * m.k21 > 0.0;
+    double e[3];
+    charPoly(m, e);
+    return e[0] > 0.0 && e[2] > 0.0 && e[0] * e[1] > e[2];
   }
 
   // (I - Phi(tau))^-1 of the values.  What a unit in compartment j leaves behind elsewhere (o[i][j], i != j)
@@ -1012,7 +1000,12 @@ namespace lck {
   struct SsInv {
     int n;
     double o[4][4], piv[4];
-    SsInv(const Disp<double>& d, double tau) : n(d.mc.oral + d.mc.ncmt) {
+    bool full;  // o is the inverse itself (a negative micro constant: nothing is positive)
+    SsInv(const Disp<double>& d, double tau) : n(d.mc.oral + d.mc.ncmt), full(anyNegative(d.mc)) {
+      if (full) {
+        invert(d, tau);
+        return;
+      }
       Prop<double> p, q;
       makeProp(p, d, RATE_C | RATE_D, tau);
       q = p;
@@ -1037,7 +1030,45 @@ namespace lck {
       }
     }
     double perPivot(double x, int k) const { return piv[k] == 0.0 ? 0.0 : x / piv[k]; }
+    // Gauss-Jordan on I - Phi with row exchanges; NaN without a steady state (rxode2 then iterates)
+    RXLC_COLD void invert(const Disp<double>& d, double tau) {
+      Prop<double> p;
+      makeProp(p, d, 0, tau);
+      double m[4][8] = {{0.0}};
+      if (!decays(d.mc)) p.e[0] = NAN;
+      for (int j = 0; j < n; ++j) {
+        double e[4] = {0.0, 0.0, 0.0, 0.0}, y[4];
+        e[j] = 1.0;
+        applyProp(p, d, e, 0.0, 0.0, y);
+        for (int i = 0; i < n; ++i) m[i][j] = e[i] - y[i];
+        m[j][n + j] = 1.0;
+      }
+      for (int k = 0; k < n; ++k) {
+        int b = k;
+        for (int i = k + 1; i < n; ++i) if (std::fabs(m[i][k]) > std::fabs(m[b][k])) b = i;
+        for (int j = 0; j < 2 * n; ++j) std::swap(m[k][j], m[b][j]);
+        const double f = 1.0 / m[k][k];
+        for (int j = 0; j < 2 * n; ++j) m[k][j] *= f;
+        for (int i = 0; i < n; ++i) {
+          const double g = m[i][k];
+          for (int j = 0; i != k && j < 2 * n; ++j) m[i][j] -= g * m[k][j];
+        }
+      }
+      for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) o[i][j] = m[i][n + j];
+    }
+    template <class T> RXLC_COLD void solveFull(T *z) const {
+      T y[4];
+      for (int i = 0; i < n; ++i) {
+        y[i] = 0.0;
+        for (int j = 0; j < n; ++j) y[i] += z[j] * o[i][j];
+      }
+      for (int i = 0; i < n; ++i) z[i] = y[i];
+    }
     template <class T> __attribute__((noinline)) void solve(T *z) const {
+      if (full) {
+        solveFull(z);
+        return;
+      }
       for (int k = 0; k < n; ++k) for (int i = k + 1; i < n; ++i) z[i] += z[k] * perPivot(o[i][k], k);
       for (int k = n - 1; k >= 0; --k) {
         for (int j = k + 1; j < n; ++j) z[k] += z[j] * o[k][j];

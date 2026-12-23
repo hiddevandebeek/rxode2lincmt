@@ -174,8 +174,11 @@ test_that("a subset of the slots gives the same entries, and coinciding rates ar
   } else {
     # steady states into the depot (iv: an infusion into central) with central off, the last one carried
     for (k in c(1, 9)) {
-      rec[k, c(2, 3, 4, 5, 6, 7, 8, 18)] <- if (k == 1) c(0, 0, 1, 12, 0, 500, 0, 4) else
+      rec[k, c(2, 3, 4, 5, 6, 7, 8, 18)] <- if (k == 1) {
+        c(0, 0, 1, 12, 0, 500, 0, 4)
+      } else {
         c(if (oral) 30 else 0, if (oral) 0 else 30, 2, 12, 2, 0, 0, 4)
+      }
     }
     rec[2:4, 18] <- 2
     rec[9, 9] <- 1

@@ -34,7 +34,7 @@ namespace lck {
     double d = 0.0, drop[4] = {0.0, 0.0, 0.0, 0.0};
     // first derivatives: time, d and the kept share 1 - drop
     double t1[DOSE_DIRS] = {0.0}, d1[DOSE_DIRS] = {0.0}, m1[DOSE_DIRS] = {0.0};
-    double t2[4][4] = {{0.0}};                          // second derivatives of the time (d and drop are linear), n <= 4
+    double t2[4][4] = {{0.0}};                          // second derivatives of the time (d, drop linear), n <= 4
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
     bool drops = false;                                 // any drop
     int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central)

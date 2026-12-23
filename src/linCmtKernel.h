@@ -994,7 +994,9 @@ namespace lck {
 
   // (I - Phi(tau))^-1 of the values.  What a unit in compartment j leaves behind elsewhere (o[i][j], i != j)
   // and what of it is gone (loss[j] = k10 int Phi_cj) are positive and sum to 1 - Phi_jj: the elimination on
-  // them adds positive numbers only and keeps every digit for tau rates near 0
+  // them adds positive numbers only and keeps every digit for tau rates near 0.  A pivot of 0 is a
+  // compartment nothing leaves: it holds nothing at steady state (and its derivatives are 0) while nothing
+  // enters it either; otherwise there is no steady state, and every amount is NaN
   struct SsInv {
     int n;
     double o[4][4], piv[4];
@@ -1021,7 +1023,7 @@ namespace lck {
         piv[k] = loss[k];
         for (int i = k + 1; i < n; ++i) piv[k] += o[i][k];
         for (int j = k + 1; j < n; ++j) {
-          const double f = o[k][j] / piv[k];
+          const double f = perPivot(o[k][j], k);
           loss[j] += loss[k] * f;
           for (int i = k + 1; i < n; ++i) if (i != j) o[i][j] += o[i][k] * f;
         }
@@ -1061,16 +1063,24 @@ namespace lck {
       }
       for (int i = 0; i < n; ++i) z[i] = y[i];
     }
+    double perPivot(double x, int k) const { return piv[k] == 0.0 ? 0.0 : x / piv[k]; }
     template <class T> __attribute__((noinline)) void solve(T *z) const {
       if (full) {
         solveFull(z);
         return;
       }
-      for (int k = 0; k < n; ++k) for (int i = k + 1; i < n; ++i) z[i] += z[k] * (o[i][k] / piv[k]);
+      bool none = false;
+      for (int k = 0; k < n; ++k) for (int i = k + 1; i < n; ++i) z[i] += z[k] * perPivot(o[i][k], k);
       for (int k = n - 1; k >= 0; --k) {
         for (int j = k + 1; j < n; ++j) z[k] += z[j] * o[k][j];
-        z[k] = z[k] * (1.0 / piv[k]);
+        if (piv[k] == 0.0) {
+          none = none || val(z[k]) != 0.0;
+          z[k] = 0.0;
+        } else {
+          z[k] = z[k] * (1.0 / piv[k]);
+        }
       }
+      if (none) for (int k = 0; k < n; ++k) z[k] = NAN;
     }
   };
 
@@ -1106,13 +1116,26 @@ namespace lck {
     }
   }
 
-  // infinite infusion: y = -A^-1 b, every compartment in closed form
+  // infinite infusion: y = -A^-1 b, every compartment in closed form.  As SsInv: a peripheral compartment
+  // without exchange is empty and stays so (what an exchange would take from the central one is lost), and
+  // every amount is NaN where one of them only grows (nothing leaves a compartment that is fed)
   template <class T> void ssInfinite(const Micro<T>& mc, double rd, double rc, T *y) {
-    int c = mc.oral;
-    if (mc.oral) y[0] = rd / mc.ka;
-    y[c] = (rc + rd) / mc.k10;
-    if (mc.ncmt > 1) y[c + 1] = y[c] * mc.k12 / mc.k21;
-    if (mc.ncmt > 2) y[c + 2] = y[c] * mc.k13 / mc.k31;
+    const int c = mc.oral, n = mc.oral + mc.ncmt;
+    const T *out[2] = {&mc.k12, &mc.k13}, *back[2] = {&mc.k21, &mc.k31};
+    bool empty[2], none = mc.oral && rd != 0.0 && val(mc.ka) == 0.0;
+    T k = mc.k10;
+    for (int j = 0; j < mc.ncmt - 1; ++j) {
+      empty[j] = val(*back[j]) == 0.0;
+      none = none || (empty[j] && val(*out[j]) != 0.0);
+      if (empty[j]) k = k + *out[j];
+    }
+    if (none || val(k) == 0.0) {
+      for (int i = 0; i < n; ++i) y[i] = NAN;
+      return;
+    }
+    if (mc.oral) y[0] = rd == 0.0 ? T(0.0) : T(rd / mc.ka);
+    y[c] = (rc + rd) / k;
+    for (int j = 0; j < mc.ncmt - 1; ++j) y[c + 1 + j] = empty[j] ? T(0.0) : T(y[c] * *out[j] / *back[j]);
   }
 
   // state at the start of an infusion (rates rd, rc for dur) repeated every tau.

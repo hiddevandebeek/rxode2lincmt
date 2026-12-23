@@ -3883,6 +3883,18 @@ static inline const double *linCmtBhessPrev(const linCmtBind &wsp) {
   return wsp.hessFrom >= 0 ? &wsp.hessHist[(size_t)wsp.hessFrom*wsp.hessStride] : NULL;
 }
 
+// Where a new advance of record idx (its slot) starts from; a repeated call of
+// one advance keeps what that one started from.
+static inline void linCmtBhessFromSet(linCmtBind &wsp, const double *slot, int idx) {
+  if (wsp.sameStep) return;
+  wsp.hessFrom = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
+                  wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
+  if (wsp.hessFrom == idx) {
+    wsp.hessEntry.assign(slot, slot + wsp.hessStride);
+    wsp.hessFrom = -2;
+  }
+}
+
 // A row linCmtB() solves, called with the kernel state set for the row and
 // before the Jacobian (a steady-state re-solve may overwrite the prior
 // amounts).  ad: the row takes the AD Jacobian path.
@@ -3914,14 +3926,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // since a reset: the parameter-free initial conditions.  It can be this
   // record's own slot, which the step overwrites, so that is copied first; a
   // repeated call of one advance starts from the same Hessians.
-  if (!wsp.sameStep) {
-    wsp.hessFrom = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
-                    wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
-    if (wsp.hessFrom == idx) {
-      wsp.hessEntry.assign(slot, slot + wsp.hessStride);
-      wsp.hessFrom = -2;
-    }
-  }
+  linCmtBhessFromSet(wsp, slot, idx);
   const double *Hprev = linCmtBhessPrev(wsp);
   std::vector<double> HprevCopy;
   if (wsp.hessFrom >= 0 &&
@@ -4033,6 +4038,22 @@ static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
   std::copy(&wsp.solveTh[(size_t)idx*7], &wsp.solveTh[(size_t)idx*7] + 7, rec.priorTh);
 }
 
+// The parameters record idx is advanced with (the eta-space carry matches its
+// interval's parameters against them).
+static inline void linCmtBsolveThSet(linCmtBind &wsp, rx_solving_options_ind *ind, int idx,
+                                     const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  if (IND(ind, linCmtHparIndex) >= -1 || idx < 0) return;
+  if ((int)wsp.solveThHave.size() <= idx) {
+    wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
+    wsp.solveThHave.resize(idx + 1, 0);
+  }
+  double *st = &wsp.solveTh[(size_t)idx*7];
+  const int nth = (int)theta.size();
+  memcpy(st, theta.data(), (size_t)nth*sizeof(double));
+  for (int i = nth; i < 7; i++) st[i] = 0.0;
+  wsp.solveThHave[idx] = 1;
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -4058,19 +4079,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // rxode2's rate probe records nothing; a repeated read of this step is recorded already
   const bool probe = linCmtBssProbe(wsp, ind, idx);
   if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
-  if (!probe && IND(ind, linCmtHparIndex) < -1 && idx >= 0) {
-    // the parameters this record is advanced with (the eta-space carry
-    // matches its interval's parameters against them)
-    if ((int)wsp.solveThHave.size() <= idx) {
-      wsp.solveTh.resize((size_t)(idx + 1)*7, 0.0);
-      wsp.solveThHave.resize(idx + 1, 0);
-    }
-    double *st = &wsp.solveTh[(size_t)idx*7];
-    const int nth = (int)theta.size();
-    memcpy(st, theta.data(), (size_t)nth*sizeof(double));
-    for (int i = nth; i < 7; i++) st[i] = 0.0;
-    wsp.solveThHave[idx] = 1;
-  }
+  if (!probe) linCmtBsolveThSet(wsp, ind, idx, theta);
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = !probe && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow) {

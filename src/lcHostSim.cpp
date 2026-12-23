@@ -405,6 +405,39 @@ struct lcSim {
   }
 
   // one record of the solve loop, entered from the previous record's time xp
+  // the record's interval and steady state, before its dose; true for a
+  // steady-state infusion, whose dose the steady state applied
+  bool solveDose(int i, double xp, double *yp, NumericVector &val) {
+    const bool added = ss[i] > 10; // ss = 2: on top of the solved interval
+    std::vector<double> prior, priorRate;
+    if (added) {
+      if (t[i] != xp) advance(i, xp, yp, val);
+      prior.assign(yp, yp + neq);
+      priorRate = infRate;
+      std::fill(yp, yp + neq, 0.0);
+      std::fill(infRate.begin(), infRate.end(), 0.0);
+    }
+    const bool ssInf = setupSs(i, yp);
+    if (ss[i] % 10 > linCmtSsInf8) iterateSs(i, yp);
+    if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
+    if (ss[i] % 10 == linCmtSsBolus) {
+      // rxode2's handleSSbolus(): the closed form is the state just after
+      // the dose; advancing it one interval gives the trough the record's
+      // own dose then goes into
+      ind.linSS = linCmtNormal;
+      advanceTo(i, t[i], t[i] + ssTau[i], yp, val);
+    }
+    if (added) {
+      probeRates(i, yp);
+      // the record's value is over the summed amounts
+      const double ssOnly = yp[oral0];
+      for (int k = 0; k < neq; k++) yp[k] += prior[k];
+      val[i] *= yp[oral0]/ssOnly;
+    }
+    for (size_t k = 0; k < priorRate.size(); k++) infRate[k] += priorRate[k];
+    return ssInf;
+  }
+
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
     if (i > 0) std::copy(yp - neq, yp, yp);
@@ -417,35 +450,7 @@ struct lcSim {
       originReset();
       xp = t[i];
     }
-    const bool added = !ssDone && ss[i] > 10; // ss = 2: on top of the solved interval
-    std::vector<double> prior, priorRate;
-    if (added) {
-      if (t[i] != xp) advance(i, xp, yp, val);
-      prior.assign(yp, yp + neq);
-      priorRate = infRate;
-      std::fill(yp, yp + neq, 0.0);
-      std::fill(infRate.begin(), infRate.end(), 0.0);
-    }
-    bool ssInf = ssDone || setupSs(i, yp);
-    if (!ssDone) {
-      if (ss[i] % 10 > linCmtSsInf8) iterateSs(i, yp);
-      if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
-      if (ss[i] % 10 == linCmtSsBolus) {
-        // rxode2's handleSSbolus(): the closed form is the state just after
-        // the dose; advancing it one interval gives the trough the record's
-        // own dose then goes into
-        ind.linSS = linCmtNormal;
-        advanceTo(i, t[i], t[i] + ssTau[i], yp, val);
-      }
-    }
-    if (added) {
-      probeRates(i, yp);
-      // the record's value is over the summed amounts
-      const double ssOnly = yp[oral0];
-      for (int k = 0; k < neq; k++) yp[k] += prior[k];
-      val[i] *= yp[oral0]/ssOnly;
-    }
-    for (size_t k = 0; k < priorRate.size(); k++) infRate[k] += priorRate[k];
+    const bool ssInf = ssDone ? true : solveDose(i, xp, yp, val);
     if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;
@@ -524,6 +529,13 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
       Rcpp::stop("linCmtHostSim: dose or steady state out of range at record %d", i + 1);
     }
   }
+}
+
+// thetaBefore (NULL: theta itself), of theta's shape
+static NumericMatrix lcSimBefore(const Nullable<NumericMatrix> &thetaBefore, const NumericMatrix &theta) {
+  NumericMatrix before = thetaBefore.isNull() ? theta : NumericMatrix(thetaBefore.get());
+  if (before.nrow() != theta.nrow() || before.ncol() != 7) Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  return before;
 }
 
 //' Solve one synthetic subject through linCmtA()/linCmtB() (test hook)
@@ -609,8 +621,7 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
       (opInits.size() != 0 && opInits.size() != m) || steps.ncol() != 11) {
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
-  NumericMatrix before = thetaBefore.isNull() ? theta : NumericMatrix(thetaBefore.get());
-  if (before.nrow() != n || before.ncol() != 7) Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  const NumericMatrix before = lcSimBefore(thetaBefore, theta);
   lcSim sim;
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;

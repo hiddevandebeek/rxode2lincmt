@@ -4072,6 +4072,11 @@ static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, 
   return !same;
 }
 
+// Is the model evaluated for an advance (its right-hand side or the Jacobian of that), not for its outputs?
+static inline bool linCmtInRhs(rx_solving_options_ind *ind) {
+  return IND(ind, _rxFlag) == 1 || IND(ind, _rxFlag) == 2;
+}
+
 // Has preSolve() started an advance since the last one noted here?
 static inline bool linCmtBadvanceNew(const linCmtBind &wsp, rx_solving_options_ind *ind, bool ss) {
   if (ss) return wsp.seqNew;
@@ -4085,8 +4090,7 @@ static inline bool linCmtBadvanceNew(const linCmtBind &wsp, rx_solving_options_i
 static inline bool linCmtBnoAdvance(const linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
                                     int idx, int m, int oral0) {
   const bool ss = IND(ind, doSS);
-  const int flag = IND(ind, _rxFlag);
-  if ((flag != 1 && flag != 2) || (!ss && IND(ind, solvedIdx) >= idx)) return false;
+  if (!linCmtInRhs(ind) || (!ss && IND(ind, solvedIdx) >= idx)) return false;
   const double *a = IND(ind, linCmtAlast);
   if (a == NULL) return true; // before the solve's first
   if (_lcIndSolveNo == NULL && IND(ind, linCmtOriginIdx) == -1) return false; // linCmtBsolveInfer() sees it first
@@ -5361,7 +5365,7 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   case -38: linCmtBetaSet2(wsp, wsp.etaF2, 4, which2, p2); return 0.0;
   case -33: case -34: case -35: case -36:
     // the carry takes one step per record: no read for an ODE's right-hand side
-    if (IND(ind, _rxFlag) == 1 || IND(ind, _rxFlag) == 2) return NA_REAL;
+    if (linCmtInRhs(ind)) return NA_REAL;
     return linCmtBetaRead(wsp, ncmt + oral0, which1, which2);
   case -32:
     linCmtBetaAdvance(ind, RXS(rx, op), wsp, _t, ncmt, oral0, trans,

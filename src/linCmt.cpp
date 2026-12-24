@@ -3887,6 +3887,13 @@ static inline void linCmtBhessCycleNext(linCmtBind &wsp, rx_solving_options_ind 
   if (!wsp.hessCyc.empty()) wsp.hessCyc.back().dt = lc.dt_;
 }
 
+// Keep an advance of an iterated steady state in its cycle; does it start from nothing?
+static inline bool linCmtBhessCycleStep(linCmtBind &wsp, rx_solving_options_ind *ind, int idx,
+                                        const stan::math::linCmtStan &lc) {
+  if (linCmtBhessIterates(ind)) linCmtBhessCycleNext(wsp, ind, idx, lc);
+  return wsp.hessFrom == -1;
+}
+
 // A row linCmtB() restores: serve the record's Hessians.  hessHave is 1 for
 // a solved record, 2 for one marked NA; a record that inherits from an NA
 // one is NA too.  With nothing solved yet the record is still at the
@@ -4206,9 +4213,11 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // record's own slot, which the step overwrites, so that is copied first; a
   // repeated call of one advance starts from the same Hessians.
   linCmtBhessFromSet(wsp, slot, idx);
-  if (linCmtBhessIterates(ind)) linCmtBhessCycleNext(wsp, ind, idx, lcb.lc);
-  if (wsp.hessFrom == -3) {
-    if (IND(ind, doSS)) wsp.hessUnsupported = 1;  // an added steady state would lose it
+  // an added steady state adds what was there, whatever its own cycles start from
+  if (wsp.hessFrom == -3 && IND(ind, doSS) && linCmtSsKind(ind, idx) == 2) wsp.hessUnsupported = 1;
+  const bool keep = wsp.hessFrom != -3;
+  if (!keep) linCmtBhessCycleStep(wsp, ind, idx, lcb.lc);
+  if (wsp.hessFrom == -3 || wsp.hessUnsupported) {
     wsp.hessHave[idx] = 2;
     wsp.hessCur = -1;
     wsp.hessLast = idx;
@@ -4225,6 +4234,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     return false;
   }
   linCmtBhessKeep(wsp, ind, idx, Hprev);
+  if (keep && linCmtBhessCycleStep(wsp, ind, idx, lcb.lc)) Hprev = NULL;
   if (Hprev != NULL && IND(ind, doSS) && linCmtSsKind(ind, idx) == 2) {
     wsp.hessUndo.assign(Hprev, Hprev + wsp.hessStride);
   }

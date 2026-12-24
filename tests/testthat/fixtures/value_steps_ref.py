@@ -59,7 +59,7 @@ def main():
                 m = ncmt + oral
                 k = kk + [ka if oral else 0.]
                 y = [100. / 2 ** i for i in range(m)]
-                for dt in (1e-6, .01, .2499, .2501, .999, 1.001, 4., 12., 100.):
+                for dt in (1e-6, .01, .11, .13, .2499, .2501, .999, 1.001, 4., 5.5, 12., 100.):
                     case(ncmt, oral, 0, k, dt, y)
                     case(ncmt, oral, 0, k, dt, rate=[0.] * oral + [50.])
                     if oral: case(ncmt, oral, 0, k, dt, rate=[50., 0.])

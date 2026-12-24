@@ -14,7 +14,7 @@
 #'   kernels with `"adjEvents"` applied a multiply record without it, so the gradient was silently wrong).
 #' * `"doseSens"`: `linCmtB(which1 = -16)` gives the sensitivity to every modeled `alag()` and to the logarithm of
 #'   every modeled `f()`, `rate()` and `dur()` of a linear compartment (listed only with an rxode2 that tells the
-#'   `f()` and the interval of a dosing record).
+#'   `f()` and the interval of a dosing record and numbers the solves).
 #' * `"doseDirs"`: the same when the derivative of a dose parameter differs between the doses (a covariate or an
 #'   occasion on `alag()`, an additive term).  On each record `linCmtB(which1 = -37)` with `which2 = -1 - ((4 * c +
 #'   kind) * 16 + a)` gives, as the value, d parameter / d direction `a` (`kind` 0 `f()`, 1 `alag()`, 2 `rate()`,

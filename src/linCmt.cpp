@@ -1895,28 +1895,43 @@ static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double 
   }
 }
 
+// What record j leaves of the amount in its compartment *c: 1 the share *keep (a replace and a turn off 0, a
+// multiply F*amt); 0 all of it (another kind, or cancelled: linCmtApplied()); -1 not known, for a modeled input on the
+// compartment: with an rxode2 that does not tell, and for a multiply when the caller differentiates in that input
+// (own).
+static inline int linCmtKeeps(rx_solving_options_ind *ind, rx_solving_options *op, int j, int m, bool own,
+                              int *c, double *keep) {
+  const int k = IND(ind, ix)[j];
+  const linCmtDose d = linCmtDoseOf(ind, k, OPT(op, linOffset));
+  const bool mult = d.whI == EVIDF_MULT;
+  *c = d.cmt;
+  *keep = 0.0;
+  if (d.cmt < 0 || d.cmt >= m) return 0;
+  if (d.wh0 == EVID0_OFF) return 1;
+  if (!mult && d.whI != EVIDF_REPLACE) return 0;
+  double f;
+  const int applied = linCmtApplied(ind, j, &f);
+  if (applied == 0) return 0;
+  if ((applied < 0 || (mult && own)) && (OPT(op, linCmtOriginMask) & (1 << d.cmt))) return -1;
+  if (mult) *keep = (applied > 0 ? f : 1.0)*getDose(ind, k);
+  return 1;
+}
+
 // The records that changed the amounts since record `from`, in order: f(c, keep)
-// for a replace (keep 0, after its own row), turn off (keep 0) or multiply of
-// compartment c, among records from .. last, and f(-1, 0) for a reset (before its row), up to idx.
-// A record that was cancelled does nothing, and the factor of a multiply is F*amt
-// (linCmtApplied()).  Returns false where a modeled input on the compartment
-// leaves that open: with an rxode2 that does not tell, and for a multiply when
-// the caller differentiates in that input (own).
+// for a replace, turn off or multiply of compartment c (after its own row), among
+// records from .. last, and f(-1, 0) for a reset (before its row), up to idx.
+// Returns false at one that is not known (linCmtKeeps()).
 template <class F>
 static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_options *op,
                                     int from, int last, int idx, int m, bool own, F f) {
   for (int j = from; j <= idx; ++j) {
     if (j > from && getEvid(ind, IND(ind, ix)[j]) == 3) f(-1, 0.0);
     if (j > last) continue;
-    const int k = IND(ind, ix)[j];
-    const linCmtDose d = linCmtDoseOf(ind, k, OPT(op, linOffset));
-    const bool off = d.wh0 == EVID0_OFF, mult = !off && d.whI == EVIDF_MULT;
-    if ((!off && !mult && d.whI != EVIDF_REPLACE) || d.cmt < 0 || d.cmt >= m) continue;
-    double fd;
-    const int applied = off ? 1 : linCmtApplied(ind, j, &fd);
-    if (applied == 0) continue;
-    if ((applied < 0 || (mult && own)) && (OPT(op, linCmtOriginMask) & (1 << d.cmt))) return false;
-    f(d.cmt, mult ? (applied > 0 ? fd : 1.0)*getDose(ind, k) : 0.0);
+    int c;
+    double keep;
+    const int known = linCmtKeeps(ind, op, j, m, own, &c, &keep);
+    if (known < 0) return false;
+    if (known > 0) f(c, keep);
   }
   return true;
 }
@@ -3716,6 +3731,26 @@ static inline bool linCmtBhessSameStep(const linCmtBind &wsp, int from, double c
 // Does rxode2 number the solves and tell a dosing record's f() and interval?
 static inline bool linCmtTellsDoses() { return _lcIndSolveNo != NULL && _lcDoseRec != NULL && _lcIndIi != NULL; }
 
+// a call of a steady state's solution as linCmtStan replays it (with central off an iterated one too fills only the
+// depot)
+static inline lcSsStage linCmtSsStage(rx_solving_options_ind *ind, double dt, const double *r, int oral0, int off,
+                                      const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  lcSsStage st = {IND(ind, linSS), off & 2 ? lck::OFF_SS : off, IND(ind, linSSvar), IND(ind, linSStau),
+                  IND(ind, tprior), dt, {r[0], oral0 ? r[1] : 0.0}, {0}, false};
+  std::copy(theta.data(), theta.data() + theta.size(), st.th);
+  return st;
+}
+
+// An iteration goes on at the time `from`: is its running cycle complete?  The clock is back at the start then (or
+// these are the steps of a constant infusion, which has no cycle).
+static inline void linCmtSsTurn(linCmtBind::ssRec_s &rec, double from) {
+  lcSsSeq &seq = rec.ss.seq;
+  if (seq.empty() || (from > seq.back().from && seq.size() < 8)) return;
+  rec.ss.cycle.swap(seq);
+  rec.cycles++;
+  seq.clear();
+}
+
 // Record a call of a steady state's solution (linCmtBind::ssRec): a closed form starts it, a later call at the same
 // record adds an advance; without one (doSS, linSS normal, nothing started) it is the iteration rxode2 makes on its
 // 0 .. ii clock, of which the last whole cycle stays.  An interval to a record clears what an earlier pass left there.
@@ -3723,39 +3758,24 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
                                    int idx, double dt, const double *r, int oral0, int off,
                                    const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
-  const int linSS = IND(ind, linSS);
-  if (linSS == linCmtNormal && !IND(ind, doSS)) {  // an interval
+  const bool closed = IND(ind, linSS) != linCmtNormal;
+  if (!closed && !IND(ind, doSS)) {  // an interval
     if (idx != wsp.ssRecIdx && idx < (int)wsp.ssRec.size()) wsp.ssRec[idx].state = 0;
     return;
   }
   if ((int)wsp.ssRec.size() <= idx) wsp.ssRec.resize(idx + 1);
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
-  if (idx != wsp.ssRecIdx || linSS != linCmtNormal) {
+  if (idx != wsp.ssRecIdx || closed) {
     rec.ss = stan::math::linCmtStan::etaSs();
     rec.cycles = 0;
-    rec.state = linSS != linCmtNormal ? 1 : 2;
-    if (linSS == linCmtSsBolus) { rec.ss.cmt = IND(ind, linSSbolusCmt); rec.ss.amt = IND(ind, linSSvar); }
+    rec.state = closed ? 1 : 2;
   }
+  if (IND(ind, linSS) == linCmtSsBolus) { rec.ss.cmt = IND(ind, linSSbolusCmt); rec.ss.amt = IND(ind, linSSvar); }
   wsp.ssRecIdx = idx;
-  lcSsStage st;
-  st.type = linSS;
-  st.var = IND(ind, linSSvar);
-  st.tau = IND(ind, linSStau);
-  st.from = IND(ind, tprior);
-  st.dt = dt;
-  st.off = rec.state == 2 && (off & 2) ? lck::OFF_SS : off;  // an iterated one too fills only the depot then
-  st.rate[0] = r[0];
-  st.rate[1] = oral0 ? r[1] : 0.0;
-  for (int i = 0; i < 7; i++) st.th[i] = i < theta.size() ? theta(i) : 0.0;
-  lcSsSeq &seq = rec.ss.seq;
-  // the clock is back at the start, or the steps of a constant infusion, which has no cycle
-  if (rec.state == 2 && !seq.empty() && (st.from <= seq.back().from || seq.size() > 7)) {
-    rec.ss.cycle.swap(seq);
-    rec.cycles++;
-    seq.clear();
-  }
-  st.dose = rec.state == 1 || seq.empty();
-  seq.push_back(st);
+  lcSsStage st = linCmtSsStage(ind, dt, r, oral0, off, theta);
+  if (rec.state == 2) linCmtSsTurn(rec, st.from);
+  st.dose = rec.state == 1 || rec.ss.seq.empty();
+  rec.ss.seq.push_back(st);
 }
 
 // Bring the record of a steady state to its one form (linCmtStan::etaSs): a repeated bolus and an iterated one as the
@@ -3786,11 +3806,7 @@ static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind
     for (const lcSsStage &st : c) dt += st.dt;
     return ii > 0.0 && std::fabs(dt - ii) <= 1e-10*ii;
   };
-  if (whole(rec.ss.seq)) {
-    rec.ss.cycle.swap(rec.ss.seq);
-    rec.cycles++;
-    rec.ss.seq.clear();
-  }
+  if (whole(rec.ss.seq)) linCmtSsTurn(rec, -INFINITY);
   if (d.whI == EVIDF_NORMAL) {
     double f = 1.0;
     _lcDoseRec(ind, idx, &f);

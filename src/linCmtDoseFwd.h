@@ -612,6 +612,18 @@ static inline bool linCmtFwdTaken(const LinCmtDoseFwd &d, rx_solving_options_ind
   return v.from < d.end - 1e-8 * std::max(1.0, std::fabs(d.end));
 }
 
+// the tangents over the interval the kernel is set for
+static inline void linCmtFwdTangents(LinCmtDoseFwd &d, stan::math::linCmtStan &lc,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 2> &g, double ka) {
+  const double *b = d.s->b.rateNow();
+  for (int l = 0; l < d.n; ++l) {
+    const double *bl = lck::DoseSeq::r1(b, l);
+    const bool moves = lck::DoseSeq::any(bl) || !d.T[l].isZero(0.0);
+    if (moves) lc.advanceWithRate(d.T[l], g, ka, d.oral ? bl : bl + 1, d.tEnd[l]);
+    else d.tEnd[l].setZero(d.m);
+  }
+}
+
 // rxode2 takes several intervals for one record when a dose it pushed falls inside; one with the same start is the last
 // one done again (a model that mixes linCmt() with ODEs)
 static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving_options_ind *ind,
@@ -632,13 +644,7 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
     d.s->b.restep(v.dt);
   }
   d.end = v.from + v.dt;
-  const double *b = d.s->b.rateNow();
-  for (int l = 0; l < d.n; ++l) {
-    const double *bl = lck::DoseSeq::r1(b, l);
-    const bool moves = lck::DoseSeq::any(bl) || !d.T[l].isZero(0.0);
-    if (moves) lc.advanceWithRate(d.T[l], g, o.ka, oral ? bl : bl + 1, d.tEnd[l]);
-    else d.tEnd[l].setZero(d.m);
-  }
+  linCmtFwdTangents(d, lc, g, o.ka);
   d.xEnd = v.fx;
   linCmtFwdStore(d, v.idx, d.tEnd);
 }

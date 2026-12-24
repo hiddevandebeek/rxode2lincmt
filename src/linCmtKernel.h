@@ -511,7 +511,11 @@ namespace lck {
         gaps(d, x, n);
       }
       for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        for (int j = i + 1; j < n; ++j) {
+          // a double without inv(): not every unit that builds the kernel includes stan/math
+          if constexpr (values) d.ix[5 * i + j] = 1.0 / (*x[i] - *x[j]);
+          else d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+        }
     }
   }
 

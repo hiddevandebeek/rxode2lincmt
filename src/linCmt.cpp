@@ -377,6 +377,9 @@ struct LinCmtDoseList {
     const int c = cmt - off;
     const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM;
     if (other) return true;
+    // cancelled by a reset or a steady-state dose: the record does nothing, as in the solve
+    double f;
+    if (wh0 != EVID0_ONDOSE && _lcDoseRec != NULL && _lcDoseRec(ind, at, &f) == -2) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
     if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
     else if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;

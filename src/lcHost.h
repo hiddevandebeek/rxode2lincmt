@@ -82,6 +82,8 @@ extern lcDoseCov_t _lcDoseCovMoves;
 /* the dose interval of a raw record, by name as well */
 typedef double (*lcIndIi_t)(rx_solving_options_ind *, int);
 extern lcIndIi_t _lcIndIi;
+// nonzero: rxode2 solves with covsInterpolation = "locf" (NULL: it does not tell)
+extern lcOpInt_t _lcOpLocf;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its
    setup, so no thread-local read per call; else rx_get_thread() */

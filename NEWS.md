@@ -110,8 +110,8 @@
 * Turning a compartment off drops its second derivatives; central off beside a peripheral compartment without
   exchange (`q = 0`) no longer gives `NaN`.
 * The rate probe of a steady state added (`ss = 2`) on a subject's first record no longer changes the second-order
-  reads, and under `covsInterpolation = "locf"` the eta-space carry takes the previous record's derivatives also
-  when the parameter values are equal (with an `rxode2` built against this version).
+  reads.  Under `covsInterpolation = "locf"` the eta-space carry takes the previous record's derivatives also when
+  the parameter values are equal, with an `rxode2` that tells the interpolation (`rxode2LinCmtLocf`).
 * `.linCmtHostSim()` refuses extra steps that name no compartment of the model.
 
 - The lag reads (`linCmtB()` `which1 = -3`, `-12`, `-13`, `-14`) now serve a

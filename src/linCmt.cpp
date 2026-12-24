@@ -4622,7 +4622,7 @@ struct lcEtaModel {
 };
 
 // rxode2 solves an interval with the covariates of the record before it (covsInterpolation = "locf")
-static inline bool linCmtLocf(rx_solving_options *op) { return LC_HAS(op, is_locf) && OPT(op, is_locf) == 1; }
+static inline bool linCmtLocf(rx_solving_options *op) { return _lcOpLocf != NULL && _lcOpLocf(op) != 0; }
 
 // The local model of a kernel call that used the parameters sth (NULL: this
 // row's): this row's, or under locf the previous row's; invalid for others.

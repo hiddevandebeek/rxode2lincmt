@@ -40,6 +40,7 @@ struct lcSimRx {
 struct lcSimOp {
   RXLC_HOST_FIELDS(LCSIM_FLD_)
   int numLinCarry; // read through the carry accessor, not an offset
+  int locf;        // read through the interpolation accessor
 };
 #undef LCSIM_op
 #undef LCSIM_ind
@@ -68,6 +69,9 @@ static int lcSimNAll(rx_solving_options_ind *ind) {
 }
 static int lcSimNumLinCarry(rx_solving_options *op) {
   return ((lcSimOp*)op)->numLinCarry;
+}
+static int lcSimLocf(rx_solving_options *op) {
+  return ((lcSimOp*)op)->locf;
 }
 static int *lcSimCarryRow(rx_solving_options_ind *ind) {
   return &((lcSimInd*)ind)->linCmtCarryRow;
@@ -133,6 +137,7 @@ struct lcSim {
   lcDoseRec_t savedDoseRec;
   lcIndIi_t savedIi;
   lcDoseCov_t savedCovMoves;
+  lcOpInt_t savedLocf;
 
   // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
   double call(int i, int which1, int which2, double p2In = NA_REAL) {
@@ -209,7 +214,7 @@ struct lcSim {
     rx.linCmtSuspect = 1e-6;
     rx.linCmtForwardMax = forwardMax;
     op.neq = neq;
-    op.is_locf = locf;
+    op.locf = locf;
     op.inits = opInits.data();
     std::copy(ini0.begin(), ini0.end(), ind.linCmtIni);
     op.numLin = m;
@@ -251,6 +256,7 @@ struct lcSim {
     savedDoseRec = _lcDoseRec;
     savedIi = _lcIndIi;
     savedCovMoves = _lcDoseCovMoves;
+    savedLocf = _lcOpLocf;
     bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
@@ -270,6 +276,7 @@ struct lcSim {
     _lcDoseRec = NULL;
     _lcIndIi = NULL;
     _lcDoseCovMoves = NULL;
+    _lcOpLocf = &lcSimLocf;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
   }
@@ -298,6 +305,7 @@ struct lcSim {
     _lcDoseRec = savedDoseRec;
     _lcIndIi = savedIi;
     _lcDoseCovMoves = savedCovMoves;
+    _lcOpLocf = savedLocf;
     lcSimRxCur = NULL;
   }
 

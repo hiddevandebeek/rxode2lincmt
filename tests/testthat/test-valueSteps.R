@@ -78,3 +78,28 @@ test_that("value steps match the high-precision references, with and without the
   .err[!is.finite(.err)] <- Inf
   expect_identical(which(.err > 1e-13), integer(0))
 })
+
+test_that("a repeated step, a changed step and changed parameters reuse only what still holds", {
+  .cs <- Filter(function(cs) cs$kind == 0L && cs$time[1] > 0, .vsCases())
+  expect_gt(length(.cs), 200L)
+  .bad <- vapply(
+    .cs,
+    function(cs) {
+      .p <- c(cs$k[1], 1, cs$k[2:6])
+      .q <- .p * c(1.5, 1, 1.5, 1.5, 1.5, 1.5, 1.5)
+      .dt <- cs$time[1]
+      .r <- .linCmtValueCacheCheck(
+        c(.dt, .dt, 2 * .dt, .dt, .dt, .dt),
+        rbind(.p, .p, .p, .p, .q, .p),
+        cs$ncmt,
+        cs$oral,
+        2L,
+        cs$y0,
+        cs$rate
+      )
+      !identical(.r$cached, .r$direct)
+    },
+    TRUE
+  )
+  expect_identical(which(.bad), integer(0))
+})

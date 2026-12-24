@@ -3438,7 +3438,9 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
   linCmtBssKeepJ(lcb, wsp, ind, idx);
   const int at = wsp.ssRecIdx;
   if (!IND(ind, doSS) || at < 0 || at >= (int)wsp.ssRec.size() || wsp.ssRec[at].state != 2) return;
-  for (int i = 0; i < 4 && i < lcb.fx.size(); i++) wsp.ssRec[at].end[i] = lcb.fx(i);
+  linCmtBind::ssRec_s &rec = wsp.ssRec[at];
+  for (int i = 0; i < 4 && i < lcb.fx.size(); i++) rec.end[i] = lcb.fx(i);
+  if (rec.seq.size() > 2) rec.seq.erase(rec.seq.begin());
 }
 
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
@@ -4121,7 +4123,6 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (rec.state != 1) {
     if (!IND(ind, doSS)) return;
     rec.state = 2;
-    if (rec.seq.size() == 2) rec.seq.erase(rec.seq.begin());
   }
   stan::math::linCmtStan::etaSsStage st;
   st.type = linSS;
@@ -4829,18 +4830,20 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
 
 typedef std::vector<stan::math::linCmtStan::etaSsStage> lcSsSeq;
 
+// Does rxode2 number the solves and tell a dosing record's f() and interval?
+static inline bool linCmtTellsDoses() { return _lcIndSolveNo != NULL && _lcDoseRec != NULL && _lcIndIi != NULL; }
+
 // The stages of record idx's steady state: those recorded, or of one that rxode2 iterated (state 2) the closed form,
-// from its last cycle: a bolus and one interval,
-// or an infusion for part of the interval.  false: another kind of cycle (an infusion longer than the interval: those
-// before the record stop between the records the carry is called at), or an rxode2 that does not tell the record's f()
-// and interval.
+// from its last cycle: a bolus and one interval, or an infusion for part of the interval.  false: another kind of cycle
+// (an infusion longer than the interval: those before the record stop between the records the carry is called at), or
+// an rxode2 that does not tell the record's f() and interval.
 static bool linCmtBssStages(const linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind, rx_solving_options *op,
                               int idx, lcSsSeq &seq) {
   if (rec.state != 2) {
     seq = rec.seq;
     return true;
   }
-  if (_lcIndSolveNo == NULL || _lcDoseRec == NULL || _lcIndIi == NULL || rec.seq.empty()) return false;
+  if (!linCmtTellsDoses() || rec.seq.empty()) return false;
   int wh, cmt, wh100, whI, wh0;
   const int raw = IND(ind, ix)[idx];
   getWh(getEvid(ind, raw), &wh, &cmt, &wh100, &whI, &wh0);

@@ -81,6 +81,11 @@ static int lcSimNumLinCarry(rx_solving_options *op) {
 static int lcSimLocf(rx_solving_options *op) {
   return ((lcSimOp*)op)->locf;
 }
+// the number of the subject's solve; 0 while the model is only looked at (probeRates())
+static unsigned int lcSimSolve = 0;
+static unsigned int lcSimSolveNo(rx_solving_options_ind *ind) {
+  return lcSimSolve;
+}
 static int *lcSimCarryRow(rx_solving_options_ind *ind) {
   return &((lcSimInd*)ind)->linCmtCarryRow;
 }
@@ -286,7 +291,7 @@ struct lcSim {
     _lcDoseRec = NULL;
     _lcIndIi = NULL;
     _lcDoseCovMoves = NULL;
-    _lcIndSolveNo = NULL;
+    _lcIndSolveNo = &lcSimSolveNo;
     _lcOpLocf = &lcSimLocf;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
@@ -431,12 +436,15 @@ struct lcSim {
   void probeRates(int i, const double *yp) {
     NumericVector v(n);
     const int linSS = ind.linSS;
+    const unsigned int no = lcSimSolve;
+    lcSimSolve = 0;
     ind.linSS = linCmtNormal;
     for (int adv = 1; adv >= 0; adv--) {
       std::vector<double> y(yp, yp + neq);
       ind.doSS = adv;
       advanceTo(i, t[i] + ssTau[i], t[i], y.data(), v);
     }
+    lcSimSolve = no;
     ind.doSS = 1;
     ind.linSS = linSS;
   }
@@ -510,6 +518,7 @@ struct lcSim {
     std::copy(inits.begin(), inits.end(), solve.begin());
     std::fill(infRate.begin(), infRate.end(), 0.0);
     double xp = t[0];
+    lcSimSolve++;
     ind._rxFlag = 1;
     ind.solvedIdx = 0;
     ind.linCmtAlast = NULL;

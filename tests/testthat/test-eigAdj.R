@@ -111,25 +111,28 @@ test_that("the FOCEi contractions follow a carried steady state", {
 
 # rates that are zero, equal or nearly equal: the sweep runs in double-double there (src/linCmtDd.h)
 test_that("the FOCEi contractions hold for zero, equal and nearly equal rates", {
-  worst <- 0
+  # the largest relative difference of the value and the three slots, from cell()
   cell <- function(ncmt, th, sc) {
     rec <- .eaRec(sc, 1L)
     n <- nrow(rec)
     lane <- seq_along(th) - 1L
     o <- .lcAdjObs(ncmt, 1L, 2L, th, lane, rec, 1 + sin(seq_len(n)) / 2, 1 + cos(seq_len(n * length(lane))) / 2)
+    res <- 0
     for (i in 1:3) {
       expect_true(all(is.finite(o[[i]])))
-      worst <<- max(worst, max(abs(o[[i]] - o[[i + 3]])) / max(abs(o[[i + 3]])))
+      res <- max(res, max(abs(o[[i]] - o[[i + 3]])) / max(abs(o[[i + 3]])))
     }
+    res
   }
+  worst <- 0
   # trans 2: k v k12 k21 k13 k31 ka
   for (g in c(0, 1e-14, 1e-10, 1e-7, 1e-5, 1e-3, 1e-2)) {
     for (sc in c("bolus", "inf", "ss1", "ss2")) {
-      cell(2L, c(0.3, 20, 0, 0.3 * (1 + g), 1.1), sc)
-      cell(2L, c(0.3, 20, 0.3 * g, 0.3, 1.1), sc)
-      cell(2L, c(0.3, 20, 0.3 * g, 0.3, 0.3), sc)
-      cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.05, 1.1, 1.5), sc)
-      cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.2 * g, 0.3, 1.5), sc)
+      worst <- max(worst, cell(2L, c(0.3, 20, 0, 0.3 * (1 + g), 1.1), sc))
+      worst <- max(worst, cell(2L, c(0.3, 20, 0.3 * g, 0.3, 1.1), sc))
+      worst <- max(worst, cell(2L, c(0.3, 20, 0.3 * g, 0.3, 0.3), sc))
+      worst <- max(worst, cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.05, 1.1, 1.5), sc))
+      worst <- max(worst, cell(3L, c(0.3, 20, 0.3 * g, 0.3, 0.2 * g, 0.3, 1.5), sc))
     }
   }
   expect_lt(worst, 1e-9)

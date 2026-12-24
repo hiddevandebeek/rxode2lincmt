@@ -152,6 +152,8 @@
   the parameter values are equal, with an `rxode2` that tells the interpolation (`rxode2LinCmtLocf`).
 * Second derivatives (`which1 = -20`, `-21`) beside ODEs no longer count the right-hand side that rxode2 evaluates at
   the start of an infusion into empty compartments as a step (an `ss = 2` dose at that time was about 1 % off).
+* Second derivatives, the eta-space carry and the dose sensitivities no longer read `NA` at an iterated steady state
+  whose trough is washed out (central turned off, the depot dosed).
 * The eta-space carry (`which1 = -33` to `-36`) reads `NA` in the right-hand side of an ODE, which it cannot follow
   between records; it gave a wrong value there.
 * `.linCmtHostSim()` refuses extra steps that name no compartment of the model.

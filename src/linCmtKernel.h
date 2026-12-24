@@ -14,9 +14,11 @@
 // Derivatives are the same code evaluated on a dual type.  Rates that (nearly) coincide with each other
 // are not smooth functions of theta one by one; there the derivatives are carried by the coefficients
 // of the characteristic polynomial (closeRates(), propClose()).
-#include <type_traits>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
 #include <utility>
 
 namespace stan { namespace math {
@@ -186,7 +188,8 @@ namespace lck {
     T x[3], xa;       // the nodes; -ka
     T n1[3];          // N_1: diagonal (off the diagonal: the micro constants)
     T n2[3][3];       // N_2 (3 cmt)
-    T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types only)
+    T ix[25];         // 1 / (node_i - node_j), i < j, nodes x_0 .. x_2, -ka, 0 (InvDiv types and sep only)
+    bool sep;         // values: all nodes well apart, a step is propSep()
     int close;        // 0, or 1 + the index c of the basis polynomial with x N_c = N_(c+1) + x_c N_c + def
     bool sgn;         // a negative micro constant: signedDisp()
     T def[3];         // the polynomial of the close nodes less that of A, in the basis N_0, N_1, N_2
@@ -448,13 +451,15 @@ namespace lck {
     d.mc = mc;
     d.close = 0;
     d.sgn = false;
+    d.sep = false;
     if (mc.ncmt == 1) d.x[0] = -mc.k10;
     else if (anyNegative(mc)) signedDisp(d);
     else if (mc.ncmt == 2) disp2(d, fix);
     else disp3(d, fix);
     d.xa = mc.oral ? T(-mc.ka) : T(0.0);
-    if constexpr (InvDiv<T>::v) {
-      if (d.sgn) return;
+    constexpr bool values = std::is_same<T, double>::value;
+    if constexpr (InvDiv<T>::v || values) {
+      if (d.sgn || (values && d.close)) return;
       using stan::math::inv;
       const T *x[5];
       const T zero = 0.0;
@@ -462,6 +467,14 @@ namespace lck {
       for (int i = 0; i < mc.ncmt; ++i) x[n++] = &d.x[i];
       if (mc.oral) x[n++] = &d.xa;
       x[n++] = &zero;
+      // values: every node differs from every other one by a tenth of the larger of the two, so
+      // differences of exponentials keep their digits
+      if constexpr (values) {
+        for (int i = 0; i < n; ++i)
+          for (int j = i + 1; j < n; ++j)
+            if (!(std::fabs(*x[i] - *x[j]) > 0.1 * std::fmax(std::fabs(*x[i]), std::fabs(*x[j])))) return;
+        d.sep = true;
+      }
       for (int i = 0; i < n; ++i)
         for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
     }
@@ -875,6 +888,46 @@ namespace lck {
     else propOrd(p, o, need);
   }
 
+  // Disp::sep: the coefficients of a record are the modal formulas, differences of the exponentials of the
+  // rates over the gaps of the rates, without the tests of the table.  Short steps difference expm1
+  template <int n> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    const int oral = d.mc.oral, a = n, z = n + oral;  // the indices of -ka and 0
+    double fast = -d.xa;
+    for (int i = 0; i < n; ++i) fast = std::fmax(fast, -d.x[i]);
+    // the difference for a depot infusion loses (rate t)^2 digits more: the table on short steps
+    if ((need & RATE_D) && fast * t < 0.5) return propOpen(p, d, need, t);
+    const bool small = fast * t < 0.05;  // expm1 costs several exp
+    const double one = small ? 1.0 : 0.0;
+    double c[n], u[n], ca = 0.0;
+    for (int i = 0; i < n; ++i) c[i] = small ? std::expm1(d.x[i] * t) : std::exp(d.x[i] * t);
+    if (oral) {
+      ca = small ? std::expm1(d.xa * t) : std::exp(d.xa * t);
+      p.ed = ca + one;
+    }
+    if (need) {
+      for (int i = 0; i < n; ++i) u[i] = (small ? c[i] : std::expm1(d.x[i] * t)) * d.ix[5 * i + z];
+      if (need & RATE_D) p.eu = std::expm1(d.xa * t) * d.ix[5 * a + z];
+    }
+    p.e[0] = c[0] + one;
+    for (int k = 0; k < n; ++k) {
+      for (int i = 0; k > 0 && i + k < n; ++i) {
+        c[i] = (c[i] - c[i + 1]) * d.ix[5 * i + i + k];
+        if (need) u[i] = (u[i] - u[i + 1]) * d.ix[5 * i + i + k];
+      }
+      if (k > 0) p.e[k] = c[0];
+      if (need) p.u[k] = u[0];
+      if (oral) p.g[k] = (c[0] - (k > 0 ? p.g[k - 1] : ca)) * d.ix[5 * k + a];
+      if (need & RATE_D) p.h[k] = (p.g[k] - u[0]) * d.ix[5 * a + z];
+    }
+  }
+
+  // the number of compartments fixed, so the loops unroll
+  inline void propSep(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    if (d.mc.ncmt == 1) propSepN<1>(p, d, need, t);
+    else if (d.mc.ncmt == 2) propSepN<2>(p, d, need, t);
+    else propSepN<3>(p, d, need, t);
+  }
+
   template <class T> void makeProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
     if (d.sgn) propSigned(p, d, need, t);
     else if (d.close) propClose(p, d, need, t);
@@ -899,9 +952,10 @@ namespace lck {
 
   // y = exp(A t) y0 with the input rates rd to the depot and rc to the central compartment:
   // sum_k N_k (e_k y0 + F_k e_central), F_k what the depot and the rates deliver
-  template <class T> void applyProp(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
+  template <int n, class T>
+  void applyPropN(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
     const Micro<T>& m = d.mc;
-    const int c = m.oral, n = m.ncmt;
+    const int c = m.oral;
     const T *z = y0 + c;
     T v[3][3], kd;
     if (m.oral) kd = m.ka * y0[0];
@@ -917,6 +971,12 @@ namespace lck {
       if (rd != 0.0) y[0] += rd * p.eu;
     }
     applyPow(d, v, y + c);
+  }
+  // the number of compartments fixed, so the loops unroll
+  template <class T> void applyProp(const Prop<T>& p, const Disp<T>& d, const T *y0, double rd, double rc, T *y) {
+    if (d.mc.ncmt == 1) applyPropN<1>(p, d, y0, rd, rc, y);
+    else if (d.mc.ncmt == 2) applyPropN<2>(p, d, y0, rd, rc, y);
+    else applyPropN<3>(p, d, y0, rd, rc, y);
   }
 
   // A step in which not even the fastest rate gets anywhere: second derivatives of single rates (1 / gap) are
@@ -947,8 +1007,7 @@ namespace lck {
   // subject repeat their time spacings, and so do the passes at one theta; the entries depend on
   // nothing else.
   template <class T> struct PropCache {
-    // values only: entries are small, so keep enough for the gaps of a dosing interval
-    static constexpr int NE = std::is_same<T, double>::value ? 32 : 8;
+    static constexpr int NE = 8;
     struct Ent { double t; int need; Prop<T> p; };
     int n = 0, next = 0;
     Ent e[NE];
@@ -960,6 +1019,28 @@ namespace lck {
       s.need = need;
       makeProp(s.p, dp, need, t);
       return s.p;
+    }
+  };
+
+  // Values: the entries are small, so many are kept, two at the place the time step hashes to.  A step not
+  // seen before (irregular times) costs two comparisons, not a search of all entries
+  template <> struct PropCache<double> {
+    static constexpr int BITS = 5;  // 32 places
+    struct Ent { double t = NAN; int need = 0; Prop<double> p; };
+    Ent e[2 << BITS];
+    void clear() { for (Ent& s : e) s.t = NAN; }
+    const Prop<double>& get(const Disp<double>& dp, int need, double t) {
+      uint64_t b;
+      std::memcpy(&b, &t, sizeof(b));
+      Ent *s = e + 2 * ((b * 0x9E3779B97F4A7C15ULL) >> (64 - BITS));
+      if (s[0].t == t && s[0].need == need) return s[0].p;
+      if (s[1].t == t && s[1].need == need) return s[1].p;
+      s[1] = s[0];
+      s[0].t = t;
+      s[0].need = need;
+      if (dp.sep) propSep(s[0].p, dp, need, t);
+      else makeProp(s[0].p, dp, need, t);
+      return s[0].p;
     }
   };
 
@@ -976,6 +1057,7 @@ namespace lck {
     v.xa = val(d.xa);
     v.close = 0;
     v.sgn = d.sgn;
+    v.sep = false;
     for (int i = 0; i < m.ncmt; ++i) {
       v.x[i] = val(d.x[i]);
       if (m.ncmt > 1) v.n1[i] = val(d.n1[i]);

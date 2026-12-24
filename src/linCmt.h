@@ -824,6 +824,10 @@ namespace stan {
       // function family on the scalar type T; coinciding rates are exact there.
       template <typename T>
       lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka) const {
+        return linCmtMicro<T>(g, ka, off_);
+      }
+      template <typename T>
+      lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka, int off) const {
         lck::Micro<T> mc;
         mc.ncmt = ncmt_;
         mc.oral = oral0_;
@@ -833,8 +837,8 @@ namespace stan {
         mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
         mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
         mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
-        mc.off = off_;
-        if (off_ & 2) {
+        mc.off = off;
+        if (off & 2) {
           mc.h12 = mc.k12; mc.h13 = mc.k13;
           mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0);
         }
@@ -1445,7 +1449,7 @@ namespace stan {
       // over dt that followed it (type linCmtNormal), from the parameters th
       // with the 1 + oral0 rates in force.
       struct etaSsStage {
-        int type, cmt;
+        int type, cmt, off;  // off: off_ of the call
         double var, tau, dt;
         double rate[2];
         double th[7];
@@ -1455,12 +1459,14 @@ namespace stan {
       // p(eta) (linCmtEtaStep's G, GG).  No prior amounts enter.  A bolus steady
       // state is linear in its amount: R1/R2 (NULL for none) are the eta gradient
       // and Hessian of the amount relative to the solved one (a modeled
-      // bioavailability).  Leaves the kernel set up for a normal step.
+      // bioavailability).  With central off only the depot fills.  Leaves the
+      // kernel set up for a normal step.
       void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                            int nE, int eMax, const double *G, const double *GG,
                            const std::vector<etaSsStage>& st,
                            const double *R1, const double *R2,
                            double *Aout, double *S1out, double *S2out, int order = 2) {
+        off_ = 0;
         etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
           typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
@@ -1481,6 +1487,7 @@ namespace stan {
                 for (int i = 0; i < ret.size(); i++) ret(i) = ret(i) * r;
               }
             }
+            for (int i = oral0_; st[0].off == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
           });
         });
         type_ = linCmtNormal;

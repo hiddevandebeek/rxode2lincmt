@@ -351,6 +351,25 @@ static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, double *
   return std::isnan(*f) ? -1 : 1;
 }
 
+// What wh0 of a dosing record says about a steady state: the one place that reads it.  getWh() gives ss = 3 as ss = 1.
+struct lcSsFlag {
+  bool any, adds, lagged, constant;  // adds: ss = 2, on top of what is there; lagged: the dose is a later record
+};
+static inline lcSsFlag linCmtSsFlag(int wh0) {
+  const bool adds = wh0 == EVID0_SS2 || wh0 == EVID0_SS20, lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;
+  return lcSsFlag{adds || lagged || wh0 == EVID0_SS || wh0 == EVID0_SSINF, adds, lagged, wh0 == EVID0_SSINF};
+}
+
+// The same of sorted record idx.  Only an encoded dose (evid >= 100) has a wh0: the start record rxode2 adds when a
+// subject's data begin after time 0 (evid 9) would read as EVID0_SS0.
+static inline lcSsFlag linCmtSsFlagAt(rx_solving_options_ind *ind, int idx) {
+  int wh, cmt, wh100, whI, wh0;
+  const int evid = getEvid(ind, IND(ind, ix)[idx]);
+  if (evid < 100) return lcSsFlag{false, false, false, false};
+  getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
+  return linCmtSsFlag(wh0);
+}
+
 // The dosing records of the solve as the event list of linCmtAdjDose.h
 struct LinCmtDoseList {
   rx_solving_options_ind *ind;
@@ -456,27 +475,36 @@ struct LinCmtDoseFwd {
   int done = -1;                          // the last record whose own events have acted
   bool bad = false;                       // a record the list does not follow, or amounts that differ from the solve's
   // steady state: the starts and stops still to come (at: DoseBuild::now()), and the records of the table they replace
-  struct Due { double at, len; lck::DoseRec r; };
+  // n of them, ii apart
+  struct Due { double at, len; lck::DoseRec r; double ii = 0.0, n = 1.0; };
   std::vector<Due> due;
   std::vector<int> skip;
   int search = -1;                        // the record of the last steady-state search
-  int ssAt = -1, trans = 1;               // the record of the last steady-state solve, its parameters and rates
-  Eigen::Matrix<double, Eigen::Dynamic, 1> ssTh;
-  double ssRate[2] = {0.0, 0.0};          // (depot, central)
+  // the steady states the solve has found: record, parameters and rates (depot, central)
+  struct Found { int at = -1; Vec th; double rate[2] = {0.0, 0.0}; };
+  std::vector<Found> found;
+  int trans = 1;
+  double shift = 0.0;                     // the solve's time less that of the event table, records up to `clock` seen
+  int clock = -1;
   double from = NAN, time = 0.0;          // the start of the last solved interval; the time of the state
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;
   std::vector<double> hist;               // [record][lane][amount]
   std::vector<unsigned char> have;
-  // the weights of the records (linCmtFwdWeight()): [record][slot], their directions, the last record given
+  // the weights of the records (linCmtFwdWeight()): [record][slot], their directions
   std::vector<double> w;
   std::vector<unsigned char> wHave;
-  int wN = 0, wLast = -1;
+  int wN = 0;
   // dirs > 0: the lanes are that many directions; moded: that is settled
   int dirs = 0, oral = 0;
   bool moded = false;
   rx_solving_options_ind *ind = NULL;
+  Found *foundAt(int idx) {
+    for (Found &f : found) if (f.at == idx) return &f;
+    return NULL;
+  }
+  const Found *foundAt(int idx) const { return const_cast<LinCmtDoseFwd*>(this)->foundAt(idx); }
 };
 
 typedef struct linCmtBind_s {
@@ -572,7 +600,7 @@ typedef struct linCmtBind_s {
   // row's parameters govern an interval depends on the covariate
   // interpolation, so the advance uses the one the solve actually used
   std::vector<double> solveTh;
-  std::vector<unsigned char> solveThHave;
+  std::vector<unsigned char> solveThHave;  // 0 or 1 + the turned-off compartments (linCmtOffMask())
   double etaPprev[7] = {0, 0, 0, 0, 0, 0, 0};
   std::vector<double> etaGprev, etaGGprev;
   int etaHavePrev = 0;
@@ -592,7 +620,7 @@ typedef struct linCmtBind_s {
   // cache (linCmtBssPrior).
   struct ssRec_s {
     std::vector<stan::math::linCmtStan::etaSsStage> seq;
-    int state = 0, havePrior = 0;
+    int state = 0, havePrior = 0;  // havePrior: as solveThHave
     double priorTh[7] = {0, 0, 0, 0, 0, 0, 0}, priorRate[2] = {0, 0};
     // the amounts' Jacobian after that interval (linCmtBssPart)
     Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> priorJ;
@@ -2842,13 +2870,11 @@ static inline void linCmtBcarryEvent(rx_solving_options_ind *ind,
 // a steady state's infusion has its flag too, with a negative rate: 0.
 static inline int linCmtSsKind(rx_solving_options_ind *ind, int idx) {
   if (idx < 0) return 0;
-  const int evid = getEvid(ind, IND(ind, ix)[idx]);
-  if (evid < 100) return 0;
-  int wh, cmt, wh100, whI, wh0;
-  getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
+  const lcSsFlag ss = linCmtSsFlagAt(ind, idx);
+  if (!ss.any) return 0;
+  const int whI = (getEvid(ind, IND(ind, ix)[idx]) / 10000) % 10;
   if (whI != 0 && getDose(ind, IND(ind, ix)[idx]) <= 0) return 0;
-  if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) return 2;
-  return wh0 == EVID0_SS || wh0 == EVID0_SS0 || wh0 == EVID0_SSINF;
+  return ss.adds ? 2 : 1;
 }
 
 // The -5 advance up to its transition matrix.  A reset (EVID 3, which an
@@ -3409,12 +3435,15 @@ static inline bool linCmtBlagSlotDiffed(int nd, int ncmt, int oral0, int which1,
 
 #include "linCmtDoseFwd.h"
 
+static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int idx);
+
 static double linCmtBdoseSens(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
                               int ncmt, int oral0, int which2, int trans, double p1, double v1, double p2, double p3,
                               double p4, double p5, double ka) {
   if (!lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return NA_REAL;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  linCmtBsolveStart(wsp, ind, idx);
   return linCmtFwdRead(wsp.fwd, lcb.lc, ind, RXS(rx, op), idx, th, ncmt, oral0, trans, which2);
 }
 
@@ -3829,18 +3858,6 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
   wsp.hessCur = -2;
 }
 
-// Is record idx one of rxode2's steady-state dosing records?  Only an encoded
-// dose (evid >= 100) has a wh0: the start record rxode2 adds when a subject's
-// data begin after time 0 (evid 9) would read as EVID0_SS0.
-static inline bool linCmtSsAt(rx_solving_options_ind *ind, int idx) {
-  int wh, cmt, wh100, whI, wh0;
-  const int evid = getEvid(ind, IND(ind, ix)[idx]);
-  if (evid < 100) return false;
-  getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
-  return wh0 == EVID0_SS || wh0 == EVID0_SS0 || wh0 == EVID0_SS2 || wh0 == EVID0_SS20 ||
-    wh0 == EVID0_SSINF;
-}
-
 // The record being solved.  A steady-state pass runs with ind->idx at the
 // infusion's start or stop record; its result belongs to the dosing record,
 // the one after ind->solvedIdx.  That is 0 for the first two records (and -1
@@ -3849,7 +3866,7 @@ static inline int linCmtBrecord(const linCmtBind &wsp, rx_solving_options_ind *i
   if (!IND(ind, doSS)) return idx;
   const int solved = IND(ind, solvedIdx);
   if (solved != 0) return solved + 1;
-  return linCmtSsAt(ind, 0) && !wsp.seqFirstDone ? 0 : 1;
+  return linCmtSsFlagAt(ind, 0).any && !wsp.seqFirstDone ? 0 : 1;
 }
 
 // The history of the solve before belongs to its parameters: start over.
@@ -3862,6 +3879,12 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
   wsp.hessAddIdx = -1;
   wsp.seqRec = -1;
   wsp.seqFirstDone = false;
+  wsp.rateIdx = -1;
+  for (linCmtBind::ssRec_s &r : wsp.ssRec) {
+    r.state = 0;
+    r.seq.clear();
+  }
+  linCmtFwdForget(wsp.fwd);
   const int w = IND(ind, linCmtOriginHistW);
   if (w <= 0) return;
   const int m = (w - 2 - RX_LINCMT_VARY_N)/(2*RX_LINCMT_ORIGIN_MAX + 7);
@@ -3929,6 +3952,23 @@ static inline bool linCmtBseqFirst(const linCmtBind &wsp, rx_solving_options_ind
     IND(ind, linCmtAlast) != NULL;
 }
 
+// The one place that starts over for a new solve of the subject, at the first call that sees it.  The output pass
+// (every record is solved then) starts none.
+static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
+  const int solved = max2(IND(ind, solvedIdx), 0), n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
+  const bool start = IND(ind, linCmtOriginIdx) == -1;
+  // the model runs on record 0 before anything is solved, with ind->solvedIdx 0 as after it
+  const bool first = wsp.seqSolved < 0 || solved < wsp.seqSolved || (start && solved == 0 && n > 1);
+  if (!first && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) return;
+  if (linCmtBnewSolve(wsp, ind, idx, start)) linCmtBseqClear(wsp, ind);
+  if (start) {
+    IND(ind, linCmtOriginIdx) = -2;
+    wsp.seqRec = -1;
+    wsp.hessLast = -1;
+  }
+  wsp.seqSolved = solved;
+}
+
 // Follow rxode2 through the subject's solve, at every value call of a record
 // it has not finished: an advance, or the calc_lhs pass after the record's own
 // events (_rxFlag 11), whose rates the lag reads need later.  A record without
@@ -3940,14 +3980,7 @@ static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
   const bool first = linCmtBseqFirst(wsp, ind, idx, solved, lhs);
   if (first) wsp.seqFirstDone = true;
   if (!first && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) return;
-  const bool start = IND(ind, linCmtOriginIdx) == -1;
-  if (linCmtBnewSolve(wsp, ind, idx, start)) linCmtBseqClear(wsp, ind);
-  if (start) {
-    IND(ind, linCmtOriginIdx) = -2;
-    wsp.seqRec = -1;
-    wsp.hessLast = -1;
-  }
-  wsp.seqSolved = solved;
+  linCmtBsolveStart(wsp, ind, idx);
   if (lhs) {
     linCmtBrateAfterSet(wsp, ind, op, idx);
     return;
@@ -4066,10 +4099,9 @@ static inline lck::Rec linCmtTapeSsKind(rx_solving_options_ind *ind, int idx, bo
   }
   // ss = 2 (superposition): the steady state is added to the amounts the record found
   if (k.ss != 0) {
-    int wh, cmt, wh100, whI, wh0;
-    getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
-    k.carry = wh0 == EVID0_SS2 || wh0 == EVID0_SS20;
-    if (lagged != NULL) *lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;  // the dose follows the record after a lag
+    const lcSsFlag ss = linCmtSsFlagAt(ind, idx);
+    k.carry = ss.adds;
+    if (lagged != NULL) *lagged = ss.lagged;  // the dose follows the record after a lag
   }
   return k;
 }
@@ -4215,12 +4247,22 @@ extern "C" void linCmtAdjValueOnly(int on) {
 }
 static inline bool linCmtTapeValueRow(const linCmtBind &wsp) { return wsp.tapeOn && linCmtTapeValue; }
 
+// Is record idx's added steady state found by its closed form?  A bolus's is
+// followed by one advance, the others by none.
+static inline bool linCmtBssDone(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
+  if (idx < 0 || idx >= (int)wsp.ssRec.size() || wsp.ssRec[idx].state != 1) return false;
+  const std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
+  return IND(ind, linSS) == linCmtNormal && linCmtSsKind(ind, idx) == 2 &&
+    seq.size() >= (seq[0].type == linCmtSsBolus ? 2u : 1u);
+}
+
 // rxode2 evaluates the rates at an added steady state's record twice more once
 // it is solved (ssRateAt(): rxSsAdvance on, then off).  Those calls are no part
-// of the solve.  Only the second can be told apart -- it is not a steady-state
-// call -- so it takes back what the first one recorded.
+// of the solve.  After an iterated one only the second can be told apart -- it
+// is not a steady-state call -- so it takes back what the first one recorded.
 static inline bool linCmtBssProbe(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
   if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return false;
+  if (linCmtBssDone(wsp, ind, idx)) return true;
   if (IND(ind, doSS)) return idx == wsp.ssIdx && wsp.ssProbe;
   if (idx != wsp.ssIdx || linCmtSsKind(ind, idx) != 2) {
     wsp.ssIdx = -1;
@@ -4228,8 +4270,6 @@ static inline bool linCmtBssProbe(linCmtBind &wsp, rx_solving_options_ind *ind, 
   }
   if (wsp.ssProbe) return true;
   wsp.ssProbe = 1;
-  std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
-  if (wsp.ssRec[idx].state == 1 && seq.size() > 1) seq.pop_back();
   if (!wsp.hessUndo.empty() && idx < (int)wsp.hessHave.size() && wsp.hessHave[idx] == 1) {
     std::copy(wsp.hessUndo.begin(), wsp.hessUndo.end(), wsp.hessHist.begin() + (size_t)idx*wsp.hessStride);
   }
@@ -4249,7 +4289,7 @@ static inline void linCmtBssEnd(linCmtBind &wsp) {
 // closed form (doSS, linSS normal, nothing started) is marked unknown.  A
 // first call at any other record clears what an earlier pass left there.
 static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
-                                   int idx, double dt, const double *r, int oral0,
+                                   int idx, double dt, const double *r, int oral0, int off,
                                    const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
   const int linSS = IND(ind, linSS);
@@ -4274,6 +4314,7 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   st.var = IND(ind, linSSvar);
   st.tau = IND(ind, linSStau);
   st.dt = dt;
+  st.off = off;
   st.rate[0] = r[0];
   st.rate[1] = oral0 ? r[1] : 0.0;
   for (int i = 0; i < 7; i++) st.th[i] = i < theta.size() ? theta(i) : 0.0;
@@ -4285,7 +4326,7 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
 // solved with (linCmtBind::ssRec).
 static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
                                   rx_solving_options *op, int idx) {
-  if (idx < 0 || !IND(ind, doSS) || IND(ind, linCmtHparIndex) >= -1) return;
+  if (idx < 0 || !IND(ind, doSS) || IND(ind, linCmtHparIndex) >= -1 || linCmtBssDone(wsp, ind, idx)) return;
   // not its first: a later step, or at the stop record of an infusion
   if (wsp.ssIdx >= 0 && (idx == wsp.ssIdx || linCmtSsKind(ind, idx) == 0)) return;
   wsp.ssIdx = idx;
@@ -4295,7 +4336,7 @@ static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
   const int nLin = OPT(op, numLin);
   const double *rate = linCmtBRateSlot(ind, idx, nLin, 0);
-  rec.havePrior = rate != NULL && idx < (int)wsp.solveThHave.size() && wsp.solveThHave[idx];
+  rec.havePrior = rate != NULL && idx < (int)wsp.solveThHave.size() ? wsp.solveThHave[idx] : 0;
   if (!rec.havePrior) return;
   std::copy(rate, rate + (nLin < 2 ? nLin : 2), rec.priorRate);
   std::copy(&wsp.solveTh[(size_t)idx*7], &wsp.solveTh[(size_t)idx*7] + 7, rec.priorTh);
@@ -4303,7 +4344,7 @@ static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
 
 // The parameters record idx is advanced with (the eta-space carry matches its
 // interval's parameters against them).
-static inline void linCmtBsolveThSet(linCmtBind &wsp, rx_solving_options_ind *ind, int idx,
+static inline void linCmtBsolveThSet(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int off,
                                      const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (IND(ind, linCmtHparIndex) >= -1 || idx < 0) return;
   if ((int)wsp.solveThHave.size() <= idx) {
@@ -4314,7 +4355,7 @@ static inline void linCmtBsolveThSet(linCmtBind &wsp, rx_solving_options_ind *in
   const int nth = (int)theta.size();
   memcpy(st, theta.data(), (size_t)nth*sizeof(double));
   for (int i = nth; i < 7; i++) st[i] = 0.0;
-  wsp.solveThHave[idx] = 1;
+  wsp.solveThHave[idx] = (unsigned char)(1 + off);
 }
 
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
@@ -4342,8 +4383,8 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
   lcb.lc.setDt(dt);
   // a repeated read of this step is recorded already
-  if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, idx, dt, r, oral0, theta);
-  if (!probe) linCmtBsolveThSet(wsp, ind, idx, theta);
+  if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, wsp.seqRec, dt, r, oral0, lcb.lc.off_, theta);
+  if (!probe) linCmtBsolveThSet(wsp, ind, idx, lcb.lc.off_, theta);
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = !probe && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow && linCmtTapeValueRow(wsp)) {  // nothing reads the row's derivatives: the sweep gives them
@@ -4568,8 +4609,6 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
                                           double p1, double v1, double p2, double p3,
                                           double p4, double p5, double ka) {
   rx_solving_options *op = RXS(rx, op);
-  // the subject's first record starts a solve: the last one's rates are stale
-  if (idx == 0) wsp.rateIdx = -1;
   if (which1 != -1 || which2 != -1) {
     if (wsp.liteIdx == idx) {
       linCmtBliteRestore(lcb, wsp, ind, op, idx, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
@@ -4892,6 +4931,18 @@ static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, cons
   return prev;
 }
 
+// Whether the row's F on linear compartment c has an eta derivative.
+static inline bool linCmtBetaAnyF(const linCmtBind &wsp, int c, int nE) {
+  const int E = wsp.etaE;
+  for (int a = 0; a < nE; a++) {
+    if (wsp.etaF1[c*E + a] != 0.0) return true;
+    for (int b = 0; b < nE; b++) {
+      if (wsp.etaF2[(c*E + a)*E + b] != 0.0) return true;
+    }
+  }
+  return false;
+}
+
 // One eta derivative of a dosed compartment through its dose record: a
 // bolus adds amt times F's, a replace sets it to that, a multiply scales it
 // by the factor (amt).
@@ -4914,14 +4965,12 @@ static inline void linCmtBetaJump(double &s, double f, int whI, double amt) {
 // (a modeled F on an infusion, a multiply of a modeled or origin amount).
 static inline bool linCmtBetaEventCarries(linCmtBind &wsp, rx_solving_options *op,
                                           int c, int whI, int wh0, int nE) {
-  const int E = wsp.etaE;
-  bool anyF = false;
-  for (int a = 0; a < nE && !anyF; a++) anyF = wsp.etaF1[c*E + a] != 0.0;
+  const bool anyF = linCmtBetaAnyF(wsp, c, nE);
   // a steady-state bolus record's dose goes in after its steady state
   bool bolus = whI == EVIDF_NORMAL &&
     (wh0 == EVID0_REGULAR || wh0 == EVID0_SS || wh0 == EVID0_SS2);
   if (!bolus && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
-    if (anyF) wsp.etaValid = 0; // a modeled F on an infusion
+    if (anyF && whI != EVIDF_NORMAL) wsp.etaValid = 0; // a modeled F on an infusion
     return false;
   }
   if (whI == EVIDF_MULT && (anyF || (OPT(op, linCmtOriginMask) & (1 << c)) != 0)) {
@@ -4940,8 +4989,9 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   getWh(evid, &wh, &cmt, &wh100, &whI, &wh0);
   int c = cmt - OPT(op, linOffset);
   if (evid < 100 || c < 0 || c >= m) return; // not an encoded dose record
-  if (!linCmtBetaEventCarries(wsp, op, c, whI, wh0, nE)) return;
   double amt = getDose(ind, IND(ind, ix)[idx]);
+  if (wh0 == EVID0_OFF) { whI = EVIDF_REPLACE; amt = 0.0; }  // rxode2 puts the initial amount there
+  if (!linCmtBetaEventCarries(wsp, op, c, whI, wh0, nE)) return;
   for (int a = 0; a < nE; a++) {
     linCmtBetaJump(wsp.etaS1[c*E + a], wsp.etaF1[c*E + a], whI, amt);
     for (int b = 0; b < nE; b++) {
@@ -4989,24 +5039,15 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
                                       double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtLocf(op));
   if (!wsp.etaValid) return;
+  // turned off as the solve had it: the output pass comes after the last record's
+  const int have = prior != NULL ? prior->havePrior : idx < (int)wsp.solveThHave.size() ? wsp.solveThHave[idx] : 0;
+  lc.off_ = have > 0 ? have - 1 : 0;
   const double *A = getAdvan(from);
   const double *r = prior != NULL ? prior->priorRate : linCmtBcarryRate(ind, op, idx);
   lc.setRate(const_cast<double*>(r));
   lc.setDt(dt);
   lc.linCmtEtaStep(md.th, A, nE, wsp.etaE, md.G, md.GG,
                    wsp.etaS1.data(), wsp.etaS2.data(), An, S1n.data(), S2n.data(), wsp.etaOrder);
-}
-
-// Whether the row's F on linear compartment c has an eta derivative.
-static inline bool linCmtBetaAnyF(const linCmtBind &wsp, int c, int nE) {
-  const int E = wsp.etaE;
-  for (int a = 0; a < nE; a++) {
-    if (wsp.etaF1[c*E + a] != 0.0) return true;
-    for (int b = 0; b < nE; b++) {
-      if (wsp.etaF2[(c*E + a)*E + b] != 0.0) return true;
-    }
-  }
-  return false;
 }
 
 // The eta gradient R1 and Hessian R2 of a steady-state record's amount
@@ -5041,7 +5082,7 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
   std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
-  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, linCmtLocf(op));
+  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, false);  // the record's own, also with locf
   for (const stan::math::linCmtStan::etaSsStage &s : seq) {
     if (!linCmtSameBitsN(s.th, md.th.data(), (int)md.th.size())) wsp.etaValid = 0;
   }
@@ -5064,23 +5105,19 @@ static inline void linCmtBetaStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                   int idx, int from, double dt, int m, int nE,
                                   const lcEtaModel &cur, double *An) {
   const bool ss = idx >= 0 && idx < (int)wsp.ssRec.size() && wsp.ssRec[idx].state != 0;
-  bool added = false;
-  if (ss) {
-    if (wsp.ssRec[idx].state == 2) {
-      wsp.etaValid = 0; // iterated
-      return;
-    }
-    int wh, cmt, wh100, whI, wh0;
-    getWh(getEvid(ind, IND(ind, ix)[idx]), &wh, &cmt, &wh100, &whI, &wh0);
-    added = wh0 == EVID0_SS2;
+  if (ss && wsp.ssRec[idx].state == 2) {
+    wsp.etaValid = 0; // iterated
+    return;
   }
+  const bool added = ss && linCmtSsKind(ind, idx) == 2;
   const int E = wsp.etaE;
   std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
-  if (!ss || added) {
+  if (!ss || (added && from != idx)) {
     linCmtBetaInterval(lc, wsp, ind, op, idx, from, dt, nE, ss ? &wsp.ssRec[idx] : NULL,
                        cur, An, S1n, S2n);
   }
   if (ss) linCmtBetaSsStep(lc, wsp, ind, op, idx, m, nE, cur, An, S1n, S2n);
+  if (added && from == idx) std::copy(getAdvan(idx), getAdvan(idx) + m, An);  // a first record: its amounts have it
   wsp.etaS1.swap(S1n);
   wsp.etaS2.swap(S2n);
 }
@@ -5131,7 +5168,6 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   wsp.etaPrevIdx = idx;
   int nE = wsp.etaN;
   stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
-  lc.off_ = linCmtOffMask(ind, op, oral0);
   Eigen::Matrix<double, -1, 1> th(lc.getNpars());
   linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka);
   // this row's local parameter model becomes the previous one for the next
@@ -5207,6 +5243,7 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
                                  double p4, double p5, double ka) {
   if (which1 == -39 || which1 == -29) return linCmtBetaLayout(wsp, which1, which2);
   if (which1 == -37 && which2 < 0) {
+    linCmtBsolveStart(wsp, ind, IND(ind, idx));
     linCmtFwdWeight(wsp.fwd, ind, IND(ind, idx), -1 - which2, p2);
     return 0.0;
   }

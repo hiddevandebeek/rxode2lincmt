@@ -3843,16 +3843,18 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
 }
 
 // Start over when rxode2's number of the subject's solve is another one than that of what is kept: the first thing a
-// call does.  false (number 0): rxode2 only looks at the rates of a steady state, the call is no step.
+// call does.  false: the call is no step of the solve -- rxode2 only looks at the rates of a steady state (number 0),
+// or evaluates them at a dose it pushed itself, which has no record (idx < 0).
 static inline bool linCmtBsolveNo(linCmtBind &wsp, rx_solving_options_ind *ind) {
-  if (_lcIndSolveNo == NULL) return true;
-  const unsigned int no = _lcIndSolveNo(ind);
-  if (no == 0) return false;
-  if (no != wsp.solveNo) {
-    wsp.solveNo = no;
-    linCmtBseqClear(wsp, ind);
+  if (_lcIndSolveNo != NULL) {
+    const unsigned int no = _lcIndSolveNo(ind);
+    if (no == 0) return false;
+    if (no != wsp.solveNo) {
+      wsp.solveNo = no;
+      linCmtBseqClear(wsp, ind);
+    }
   }
-  return true;
+  return IND(ind, idx) >= 0 || IND(ind, doSS);
 }
 
 // With an rxode2 that does not number the solves: has it started a new one since the last call?  It marks
@@ -4470,8 +4472,19 @@ static inline bool linCmtBmemoHit(const linB_t &lcb, const linCmtBind &wsp,
     linCmtBmemoArgs(wsp, p1, v1, p2, p3, p4, p5, ka);
 }
 
-// A call that is no step of the solve changes nothing: rxode2 looks at the rates around an added steady state
-// (ssRateAt()), or evaluates them at a dose it pushed itself, which has no record (idx < 0).  A read of the row
+static inline void linCmtBsawThread(int _tid) {
+  // Diagnostic only (linCmtBThreads()).  The plain read in front of the
+  // atomic matters: this is on the entry of a function a FOCEi fit calls
+  // upwards of a million times per objective evaluation, and the only
+  // transition is 0 -> 1, so a racy read costs at worst one redundant
+  // store and never a wrong answer.
+  if (_tid < RX_LINCMTB_THREAD_SEEN && !linCmtBThreadSeen[_tid]) {
+#pragma omp atomic write
+    linCmtBThreadSeen[_tid] = 1;
+  }
+}
+
+// A call that is no step of the solve (linCmtBsolveNo()) changes nothing.  A read of the row
 // standing in the thread slot is answered from it, anything else with the concentration of the amounts just solved.
 static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, rx_solve *rx, rx_solving_options_ind *ind, int ncmt, int oral0,
                                           int which1, int which2, int trans, double p1, double v1, double p2,
@@ -4508,19 +4521,11 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   }
   int _tid = lcIndThread(ind, (int)__linCmtB.size());
   linB_t &lcb = __linCmtB[_tid];
-  if (!step || (IND(ind, idx) < 0 && !IND(ind, doSS))) {
+  if (!step) {
     return linCmtBlook(lcb, rx, ind, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   }
   lcb.lc.off_ = linCmtOffMask(ind, RXS(rx, op), oral0);
-  // Diagnostic only (linCmtBThreads()).  The plain read in front of the
-  // atomic matters: this is on the entry of a function a FOCEi fit calls
-  // upwards of a million times per objective evaluation, and the only
-  // transition is 0 -> 1, so a racy read costs at worst one redundant
-  // store and never a wrong answer.
-  if (_tid < RX_LINCMTB_THREAD_SEEN && !linCmtBThreadSeen[_tid]) {
-#pragma omp atomic write
-    linCmtBThreadSeen[_tid] = 1;
-  }
+  linCmtBsawThread(_tid);
   if (which1 <= -30 && which1 >= -39) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
                               p1, v1, p2, p3, p4, p5, ka);

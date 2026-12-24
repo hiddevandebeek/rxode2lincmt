@@ -494,3 +494,29 @@ test_that("the rates at a dose rxode2 pushed itself read no row", {
     }
   }
 })
+
+test_that("the second derivatives of a linCmt() beside ODEs continue from the end of an infusion's phase", {
+  .drSkip()
+  # rxode2 evaluates the rates at the start and stop of the infusion too, from amounts the last advance ended in
+  ex <- "d/dt(eff)=cp-eff"
+  lm <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-21, 8)), ex), collapse = "\n"))
+  om <- rxode2::rxode2(paste(c("d/dt(central)=-cl/v*central", "cp=central/v", ex), collapse = "\n"))
+  p <- c(cl = 0.3, v = 2)
+  h <- 1e-3
+  for (e in list(
+    rbind(.drDose(0, 100, 25, ss = 1, ii = 12), .drObs(1, 6, 9)),
+    rbind(.drDose(0, 80), .drDose(5, 100, 25, ss = 2, ii = 12), .drObs(6, 9, 17)),
+    # the interval after the steady state has the times of its last cycle
+    rbind(.drDose(4, 100, 25, ss = 1, ii = 8), .drDose(4, 30, 10), .drDose(4, 20), .drObs(8, 12, 13))
+  )) {
+    f <- vapply(
+      -2:2 * h,
+      function(d) {
+        .drRun(om, p + c(0, d), e, ssAtol = 1e-13, ssRtol = 1e-13, maxSS = 5000)$cp
+      },
+      numeric(3)
+    )
+    fd <- (16 * (f[, 4] + f[, 2]) - 30 * f[, 3] - f[, 5] - f[, 1]) / (12 * h^2)
+    expect_equal(.drRun(lm, p, e)$h, fd, tolerance = 1e-5)
+  }
+})

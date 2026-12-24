@@ -1853,11 +1853,13 @@ static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double 
 // The records that changed the amounts since record `from`, in order: f(c, keep)
 // for a replace (keep 0, after its own row), turn off (keep 0) or multiply of
 // compartment c, among records from .. last, and f(-1, 0) for a reset (before its row), up to idx.
-// Returns false for a multiply with a modeled input on the compartment, whose
-// factor F*amt is not known here.
+// A record that was cancelled does nothing, and the factor of a multiply is F*amt
+// (linCmtApplied()).  Returns false where a modeled input on the compartment
+// leaves that open: with an rxode2 that does not tell, and for a multiply when
+// the caller differentiates in that input (own).
 template <class F>
 static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_options *op,
-                                    int from, int last, int idx, int m, F f) {
+                                    int from, int last, int idx, int m, bool own, F f) {
   for (int j = from; j <= idx; ++j) {
     if (j > from && getEvid(ind, IND(ind, ix)[j]) == 3) f(-1, 0.0);
     if (j > last) continue;
@@ -1865,8 +1867,11 @@ static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_opti
     const linCmtDose d = linCmtDoseOf(ind, k, OPT(op, linOffset));
     const bool off = d.wh0 == EVID0_OFF, mult = !off && d.whI == EVIDF_MULT;
     if ((!off && !mult && d.whI != EVIDF_REPLACE) || d.cmt < 0 || d.cmt >= m) continue;
-    if (mult && (OPT(op, linCmtOriginMask) & (1 << d.cmt))) return false;
-    f(d.cmt, mult ? getDose(ind, k) : 0.0);
+    double fd;
+    const int applied = off ? 1 : linCmtApplied(ind, j, &fd);
+    if (applied == 0) continue;
+    if ((applied < 0 || (mult && own)) && (OPT(op, linCmtOriginMask) & (1 << d.cmt))) return false;
+    f(d.cmt, mult ? (applied > 0 ? fd : 1.0)*getDose(ind, k) : 0.0);
   }
   return true;
 }
@@ -2189,7 +2194,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   if (sIn == 0) linCmtOriginPident(P);
   // a reset, replace or multiply record acts on the rows as on the amounts
   const int from = b.originFrom >= 0 ? b.originFrom : linCmtOriginStart(ind, idx);
-  if (!linCmtWalkEvents(ind, op, from, idx - 1, idx, m, [&](int c, double keep) {
+  if (!linCmtWalkEvents(ind, op, from, idx - 1, idx, m, true, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
         if (c < 0 && sIn == 2) sIn = 1;
       })) {
@@ -3147,7 +3152,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   }
   // the reset, replace and multiply records since the cached one
   const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
-  if (!linCmtWalkEvents(ind, op, start, idx, idx, m, [&](int c, double keep) {
+  if (!linCmtWalkEvents(ind, op, start, idx, idx, m, true, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
       })) {
     return 2;
@@ -3643,7 +3648,7 @@ static inline bool linCmtBhessEvents(rx_solving_options_ind *ind, rx_solving_opt
                                      int from, int last, int idx, int m, int n,
                                      const double *&H, std::vector<double> &copy,
                                      int stride) {
-  return linCmtWalkEvents(ind, op, from, last, idx, m, [&](int c, double keep) {
+  return linCmtWalkEvents(ind, op, from, last, idx, m, false, [&](int c, double keep) {
     if (H != copy.data()) {
       copy.assign(H, H + stride);
       H = copy.data();

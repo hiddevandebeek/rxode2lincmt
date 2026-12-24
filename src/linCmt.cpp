@@ -82,6 +82,15 @@ static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options 
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
 }
 
+// What wh0 of a dosing record says about a steady state: the one place that reads it.  getWh() gives ss = 3 as ss = 1.
+struct lcSsFlag {
+  bool any, adds, lagged, constant;  // adds: ss = 2, on top of what is there; lagged: the dose is a later record
+};
+static inline lcSsFlag linCmtSsFlag(int wh0) {
+  const bool adds = wh0 == EVID0_SS2 || wh0 == EVID0_SS20, lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;
+  return lcSsFlag{adds || lagged || wh0 == EVID0_SS || wh0 == EVID0_SSINF, adds, lagged, wh0 == EVID0_SSINF};
+}
+
 // What does this individual's REGIMEN look like, as far as the dose-time
 // sensitivity (linCmtB which1 = -3) is concerned?
 //
@@ -143,13 +152,12 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
     getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
     int c = cmt - OPT(op, linOffset);
     if (c < 0 || c >= nLin) continue;   // not part of the linear system
-    if ((wh0 == EVID0_SS0 || wh0 == EVID0_SS || wh0 == EVID0_SS20 ||
-         wh0 == EVID0_SS2 || wh0 == EVID0_SSINF) &&
-        whI != EVIDF_NORMAL && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
+    const lcSsFlag rec = linCmtSsFlag(wh0);
+    if (rec.any && whI != EVIDF_NORMAL && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
       ss = 1;
     }
     if (whI == EVIDF_REPLACE || whI == EVIDF_MULT) rm |= 1;
-    if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) rm |= 2;
+    if (rec.adds) rm |= 2;
     if (!(whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR &&
           getDoseNumber(ind, i) == 0.0)) {
       mask |= (1 << c);
@@ -351,15 +359,6 @@ static inline int linCmtTapeApplied(rx_solving_options_ind *ind, int j, double *
   return std::isnan(*f) ? -1 : 1;
 }
 
-// What wh0 of a dosing record says about a steady state: the one place that reads it.  getWh() gives ss = 3 as ss = 1.
-struct lcSsFlag {
-  bool any, adds, lagged, constant;  // adds: ss = 2, on top of what is there; lagged: the dose is a later record
-};
-static inline lcSsFlag linCmtSsFlag(int wh0) {
-  const bool adds = wh0 == EVID0_SS2 || wh0 == EVID0_SS20, lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;
-  return lcSsFlag{adds || lagged || wh0 == EVID0_SS || wh0 == EVID0_SSINF, adds, lagged, wh0 == EVID0_SSINF};
-}
-
 // The same of sorted record idx.  Only an encoded dose (evid >= 100) has a wh0: the start record rxode2 adds when a
 // subject's data begin after time 0 (evid 9) would read as EVID0_SS0.
 static inline lcSsFlag linCmtSsFlagAt(rx_solving_options_ind *ind, int idx) {
@@ -484,9 +483,7 @@ struct LinCmtDoseFwd {
   struct Found { int at = -1; Vec th; double rate[2] = {0.0, 0.0}; };
   std::vector<Found> found;
   int trans = 1;
-  double shift = 0.0;                     // the solve's time less that of the event table, records up to `clock` seen
-  int clock = -1;
-  double from = NAN, time = 0.0;          // the start of the last solved interval; the time of the state
+  double from = NAN;                      // the start of the last solved interval, on the solve's clock
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;

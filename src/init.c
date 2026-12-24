@@ -21,6 +21,7 @@ SEXP _rxode2lincmt_hasIndSolveThread(void);
 SEXP _rxode2lincmt_hasCarryAccessors(void);
 SEXP _rxode2lincmt_hasDoseRec(void);
 SEXP _rxode2lincmt_hasLinCmtIni(void);
+SEXP _rxode2lincmt_hasIndOn(void);
 SEXP _rxode2lincmt_hostFieldNames(void);
 // src/solComp.cpp, src/macros2micros.cpp, src/rxDerived.cpp
 SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
@@ -69,6 +70,7 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_hasCarryAccessors", (DL_FUNC) &_rxode2lincmt_hasCarryAccessors, 0},
   {"_rxode2lincmt_hasDoseRec", (DL_FUNC) &_rxode2lincmt_hasDoseRec, 0},
   {"_rxode2lincmt_hasLinCmtIni", (DL_FUNC) &_rxode2lincmt_hasLinCmtIni, 0},
+  {"_rxode2lincmt_hasIndOn", (DL_FUNC) &_rxode2lincmt_hasIndOn, 0},
   {"_rxode2lincmt_hostFieldNames", (DL_FUNC) &_rxode2lincmt_hostFieldNames, 0},
   {"_rxode2lincmt_solComp2", (DL_FUNC) &_rxode2lincmt_solComp2, 3},
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},

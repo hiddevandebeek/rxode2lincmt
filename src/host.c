@@ -134,6 +134,11 @@ SEXP _rxode2lincmt_hasDoseRec(void) {
   return Rf_ScalarInteger(rec ? 1 + (_lcDoseCovMoves != NULL) : 0);  // 2: with weighted directions too
 }
 
+// Whether rxode2's table says which compartments are turned off: one built against an older header of ours does not
+SEXP _rxode2lincmt_hasIndOn(void) {
+  return Rf_ScalarLogical(LC_HAS(ind, on));
+}
+
 // Test hook: the offsets currently held and which host functions are bound
 SEXP _rxode2lincmt_hostInfo(void) {
   SEXP off = PROTECT(Rf_allocVector(INTSXP, lcOffN));

@@ -5375,7 +5375,7 @@ static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
                          int (*run)(const void *, int, const lck::DoseRec *, int, Args *)) {
   a->why = 1;
   const int m = a->ncmt + a->oral;
-  if (m < 1 || m > lck::TAPE_N || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
+  if (a->ncmt < 1 || a->ncmt > 3 || (a->oral & ~1) != 0 || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
   linCmtBind &wsp = linCmtBindGet(ind);
   rx_solving_options *op = RXS(getRxSolve_(), op);
   if (a->nLane < 1 || !a->lane || a->lane[a->nLane - 1] < lck::LANE_DOSE) {

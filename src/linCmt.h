@@ -1440,10 +1440,10 @@ namespace stan {
         bool dose;           // it starts with the steady state's bolus (etaSs)
       };
       // A steady state: the calls seq (an infusion's closed form and what followed it), with a cycle from the periodic
-      // state of that on, or from n of them on (n > 0); its bolus is amt into cmt (-1: none).
+      // state of that on; its bolus is amt into cmt (-1: none).
       struct etaSs {
         std::vector<etaSsStage> cycle, seq;
-        int cmt = -1, n = 0;
+        int cmt = -1;
         double amt = 0.0;
       };
 
@@ -1463,21 +1463,18 @@ namespace stan {
         }
       }
 
-      // The state of ss: n cycles from nothing, or the periodic one x = cycle(x), with the bolus d.  The cycle is
-      // affine in x, so each correction by the inverse of its double part is right one derivative further: three give
-      // the value, gradient and Hessian.
+      // The periodic state x = cycle(x) with the bolus d.  The cycle is affine in x, so each correction by the inverse
+      // of its double part is right one derivative further: three give the value, gradient and Hessian.
       template <typename J>
-      void etaCycles(const lck::Disp<J>& dp, const etaSs& ss, const J& d, Eigen::Matrix<J, Eigen::Dynamic, 1>& x) {
+      void etaPeriodic(const lck::Disp<J>& dp, const etaSs& ss, const J& d, Eigen::Matrix<J, Eigen::Dynamic, 1>& x) {
         const int m = (int)x.size();
         Eigen::Matrix<J, Eigen::Dynamic, 1> y(m);
         const auto turn = [&](const Eigen::Matrix<J, Eigen::Dynamic, 1>& from) {
           y = from;
           etaStages<J>(dp, ss.cycle, ss.cmt, d, y);
         };
-        for (int i = 0; i < m; i++) x(i) = J(0.0);
-        for (int k = 0; k < ss.n; k++) { turn(x); x = y; }
-        if (ss.n > 0) return;
         Eigen::MatrixXd P(m, m);
+        for (int i = 0; i < m; i++) x(i) = J(0.0);
         turn(x);
         const Eigen::Matrix<J, Eigen::Dynamic, 1> y0 = y;
         for (int c = 0; c < m; c++) {
@@ -1513,7 +1510,7 @@ namespace stan {
             jet2t d = 1.0;
             if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
             d = d * ss.amt;
-            if (!ss.cycle.empty()) etaCycles<jet2t>(dp, ss, d, ret);
+            if (!ss.cycle.empty()) etaPeriodic<jet2t>(dp, ss, d, ret);
             etaStages<jet2t>(dp, ss.seq, ss.cmt, d, ret);
             const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
             for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);

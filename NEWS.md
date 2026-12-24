@@ -2,6 +2,11 @@
 
 ## New features
 
+* A `linCmt()` model beside ODEs that reads a second derivative (`which1 = -20`, `-21`) no longer corrupts memory (R
+  aborted) at a steady-state infusion: the rates rxode2 evaluates at a dose it pushed itself, which has no record, read
+  outside the solved rows.  Such calls, and those of rxode2's look at the rates around an added steady state, now change
+  nothing in what `linCmtB()` keeps.
+
 * A lag time far longer than the dosing interval of a steady-state dose made the `alag()` derivative list one dose per
   interval of the lag: at an infinite lag without end, until all memory was used.  A regimen is one entry now, whatever
   the lag or infusion length (a dose after the last observation finds it too), and a length that is not finite gives

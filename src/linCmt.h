@@ -1449,44 +1449,90 @@ namespace stan {
       // with the 1 + oral0 rates in force.
       struct etaSsStage {
         int type, cmt, off;  // off: off_ of the call
-        double var, tau, dt;
+        double var, tau, from, dt;  // from: where dt starts on the solve's clock
         double rate[2];
         double th[7];
       };
+      // A steady state: the calls of its closed form (seq), or with a cycle the periodic state of that, whose
+      // advances begin with the dose amt into cmt (-1: none), then after one more dose the advances seq.
+      struct etaSs {
+        std::vector<etaSsStage> cycle, seq;
+        int cmt = -1;
+        double amt = 0.0;
+      };
 
-      // The eta-space step of a steady-state record: its stages replayed with
-      // p(eta) (linCmtEtaStep's G, GG).  No prior amounts enter.  A bolus steady
-      // state is linear in its amount: R1/R2 (NULL for none) are the eta gradient
-      // and Hessian of the amount relative to the solved one (a modeled
-      // bioavailability).  With central off only the depot fills.  Leaves the
-      // kernel set up for a normal step.
+      // the calls s from the amounts ret on; r (NULL: none) scales a bolus steady state, which is linear in its amount
+      template <typename J>
+      void etaStages(const lck::Disp<J>& dp, const std::vector<etaSsStage>& s, const J *r,
+                     Eigen::Matrix<J, Eigen::Dynamic, 1>& ret) {
+        for (const etaSsStage& st : s) {
+          double rate[2] = {st.rate[0], st.rate[1]};
+          rate_ = rate;
+          dt_ = st.dt;
+          if (st.type == linCmtSsBolus) setSsBolus(st.var, st.tau, st.cmt);
+          else setSsInf(st.var, st.tau);
+          type_ = st.type;
+          const Eigen::Matrix<J, Eigen::Dynamic, 1> yp = ret;
+          linCmtKernel<J>(dp, yp, ret);
+          for (int i = 0; r != NULL && st.type == linCmtSsBolus && i < ret.size(); i++) ret(i) = ret(i) * *r;
+        }
+      }
+
+      // The periodic state x = cycle(x) with the dose d.  The cycle is affine in x, so each correction by the inverse
+      // of its double part is right one derivative further: three give the value, gradient and Hessian.
+      template <typename J>
+      void etaPeriodic(const lck::Disp<J>& dp, const etaSs& ss, const J& d, Eigen::Matrix<J, Eigen::Dynamic, 1>& x) {
+        const int m = (int)x.size();
+        Eigen::Matrix<J, Eigen::Dynamic, 1> y(m);
+        const auto turn = [&](const Eigen::Matrix<J, Eigen::Dynamic, 1>& from) {
+          y = from;
+          if (ss.cmt >= 0) y(ss.cmt) += d;
+          etaStages<J>(dp, ss.cycle, NULL, y);
+        };
+        Eigen::MatrixXd P(m, m);
+        for (int i = 0; i < m; i++) x(i) = J(0.0);
+        turn(x);
+        const Eigen::Matrix<J, Eigen::Dynamic, 1> y0 = y;
+        for (int c = 0; c < m; c++) {
+          x(c) = J(1.0);
+          turn(x);
+          x(c) = J(0.0);
+          for (int i = 0; i < m; i++) P(i, c) = (i == c) - (y(i) - y0(i)).v_;
+        }
+        // a compartment nothing leaves or enters (q = 0) stays as it is
+        for (int c = 0; c < m; c++) if (P.row(c).cwiseAbs().maxCoeff() == 0.0) P(c, c) = 1.0;
+        P = P.inverse().eval();
+        for (int k = 0; k < 3; k++) {
+          turn(x);
+          const Eigen::Matrix<J, Eigen::Dynamic, 1> x0 = x;
+          for (int i = 0; i < m; i++) for (int j = 0; j < m; j++) x(i) += P(i, j) * (y(j) - x0(j));
+        }
+      }
+
+      // The eta-space step of a steady-state record with p(eta)
+      // (linCmtEtaStep's G, GG).  No prior amounts enter.  R1/R2 (NULL for none)
+      // are the eta gradient and Hessian of the dose's amount relative to the
+      // solved one (a modeled bioavailability).  With central off only the depot
+      // fills.  Leaves the kernel set up for a normal step.
       void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                            int nE, int eMax, const double *G, const double *GG,
-                           const std::vector<etaSsStage>& st,
-                           const double *R1, const double *R2,
+                           const etaSs& ss, const double *R1, const double *R2,
                            double *Aout, double *S1out, double *S2out) {
         off_ = 0;
         etaChunks(nE, [&](auto nm, const int *dirs, int w) {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
-            Eigen::Matrix<jet2t, Eigen::Dynamic, 1> yp(ret.size());
-            for (const etaSsStage& s : st) {
-              double rate[2] = {s.rate[0], s.rate[1]};
-              rate_ = rate;
-              dt_ = s.dt;
-              type_ = s.type;
-              if (type_ == linCmtSsBolus) setSsBolus(s.var, s.tau, s.cmt);
-              else setSsInf(s.var, s.tau);
-              yp = ret;
-              linCmtKernel<jet2t>(dp, yp, ret);
-              if (R1 != NULL && type_ == linCmtSsBolus) {
-                jet2t r;
-                etaJet(1.0, R1, R2, dirs, w, eMax, r);
-                for (int i = 0; i < ret.size(); i++) ret(i) = ret(i) * r;
-              }
+            jet2t r = 1.0;
+            if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, r);
+            if (!ss.cycle.empty()) {
+              const jet2t d = r * ss.amt;
+              etaPeriodic<jet2t>(dp, ss, d, ret);
+              if (!ss.seq.empty() && ss.cmt >= 0) ret(ss.cmt) += d;
             }
-            for (int i = oral0_; st[0].off == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
+            etaStages<jet2t>(dp, ss.seq, R1 != NULL ? &r : NULL, ret);
+            const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
+            for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);
           });
         });
         type_ = linCmtNormal;

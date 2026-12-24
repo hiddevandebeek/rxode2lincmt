@@ -985,12 +985,12 @@ namespace lck {
   template <int n> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
     const int oral = d.mc.oral, a = n, z = n + oral;  // the indices of -ka and 0
     double c[n], u[n], ca = 0.0;
-    for (int i = 0; i < n; ++i) c[i] = std::exp(d.x[i] * t);
-    if (oral) p.ed = ca = std::exp(d.xa * t);
-    if (need) {
-      for (int i = 0; i < n; ++i) u[i] = (c[i] - 1.0) * d.ix[5 * i + z];
-      if (need & RATE_D) p.eu = (ca - 1.0) * d.ix[5 * a + z];
+    for (int i = 0; i < n; ++i) {
+      c[i] = std::exp(d.x[i] * t);
+      u[i] = (c[i] - 1.0) * d.ix[5 * i + z];
     }
+    if (oral) p.ed = ca = std::exp(d.xa * t);
+    if (need & RATE_D) p.eu = (ca - 1.0) * d.ix[5 * a + z];
     p.e[0] = c[0];
     for (int k = 0; k < n; ++k) {
       for (int i = 0; k > 0 && i + k < n; ++i) {

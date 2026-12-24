@@ -3834,14 +3834,17 @@ static inline bool linCmtBhessSameStep(const linCmtBind &wsp, int from, double c
 
 // An added steady state (ss = 2): rxode2 adds the amounts and the Jacobian the
 // record had before it to the steady state's.  The Hessians, linear in the
-// amounts, are kept here, so the first use after the steady state adds theirs.
+// amounts, are kept here, so the first use after the steady state adds theirs.  The concentration's then no longer
+// belong to the block's central amount: a read makes them from the amounts (linCmtBhessRestore()).
 static inline void linCmtBhessAdd(linCmtBind &wsp, rx_solving_options_ind *ind) {
   const int idx = wsp.hessAddIdx;
   if (idx < 0 || (idx == wsp.ssIdx && IND(ind, doSS))) return; // still being solved
   wsp.hessAddIdx = -1;
   if (idx >= (int)wsp.hessHave.size() || wsp.hessHave[idx] != 1) return;
+  if (wsp.hessAdd.empty()) return;
   double *slot = &wsp.hessHist[(size_t)idx*wsp.hessStride];
   for (size_t k = 0; k < wsp.hessAdd.size(); k++) slot[k] += wsp.hessAdd[k];
+  wsp.hessCen[idx] = NAN;
 }
 
 // Before the first step of an added steady state: keep the Hessians so far.

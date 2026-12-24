@@ -82,6 +82,10 @@ extern lcDoseCov_t _lcDoseCovMoves;
 /* the dose interval of a raw record, by name as well */
 typedef double (*lcIndIi_t)(rx_solving_options_ind *, int);
 extern lcIndIi_t _lcIndIi;
+/* the number of the subject's solve, by name; 0 while rxode2 only looks at the rates of a steady state (NULL: an rxode2
+   that does not tell, linCmtBsolveInfer()) */
+typedef unsigned int (*lcIndCount_t)(rx_solving_options_ind *);
+extern lcIndCount_t _lcIndSolveNo;
 // nonzero: rxode2 solves with covsInterpolation = "locf" (NULL: it does not tell)
 extern lcOpInt_t _lcOpLocf;
 

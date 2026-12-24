@@ -409,3 +409,29 @@ test_that("under locf the eta carry takes the previous record's derivatives, als
   .cs <- list(ev = .ev, theta = .hsTheta(.hsPar(1L, 0L), nrow(.ev)), ss = NULL)
   .ecExpectFd(.cs, 1L, 0L, .ecRows(.lays), 1L, locf = TRUE)
 })
+
+test_that("a steady state takes its own record's derivatives with locf", {
+  # CL = 2 + 0.1 WT eta at eta = 0: the values stay the same, the derivatives change with WT at the steady state
+  .full <- c(3L, 13L, 2L, 12L)
+  for (.type in .full) {
+    .cs <- .ecSsCase(.type, 1L, 0L)
+    .cs$theta[, 1] <- 2
+    .wt <- ifelse(.cs$ev$time >= 4, 3, 1)
+    .lay <- .ecRows(lapply(.wt, function(.w) {
+      .ecLayout(data.frame(r = 0:1, a = 0:1, g = c(0.1 * .w, 2)), data.frame(r = 1L, a = 1L, b = 1L, g = 0.5))
+    }))
+    .ecExpectFd(.cs, 1L, 0L, .lay, 2L, locf = TRUE)
+  }
+})
+
+test_that("a second-order f() alone on an infusion is refused, not dropped", {
+  .cs <- .ecSsCase(2L, 1L, 0L)
+  .lay <- .ecLayout(
+    data.frame(r = 0L, a = 0L, g = 0.3),
+    NULL,
+    NULL,
+    data.frame(r = 0L, a = 3L, b = 3L, g = 2)
+  )
+  .p <- .ecRun(.cs$ev, .cs$theta, 1L, 0L, list(.lay), .cs$ss)$passes[[1L]]
+  expect_true(all(is.na(.p$C2[.cs$ev$time > 4, 1L])))
+})

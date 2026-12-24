@@ -86,7 +86,7 @@ extern lcIndIi_t _lcIndIi;
    that does not tell, linCmtBsolveInfer()) */
 typedef unsigned int (*lcIndCount_t)(rx_solving_options_ind *);
 extern lcIndCount_t _lcIndSolveNo;
-// nonzero: rxode2 solves with covsInterpolation = "locf" (NULL: it does not tell)
+// the covariates an interval is solved with (linCmtCovKind(); NULL: an rxode2 that does not tell)
 extern lcOpInt_t _lcOpLocf;
 
 /* The subject's thread slot for a pool of mx: the one rxode2 recorded at its

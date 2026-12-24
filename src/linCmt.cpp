@@ -3903,12 +3903,13 @@ static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, 
   return !same;
 }
 
-// Does the model's right-hand side run outside an advance?  rxode2 evaluates it at a dose's own record too (the
+// Does the model's right-hand side (or its Jacobian) run outside an advance?  rxode2 evaluates it at a dose's own record too (the
 // jumps of its event sensitivities, an infusion's phases of a steady state): the advance before is
 // complete then, the amounts it started from replaced by those it ended in, and preSolve() has started no other.
 static inline bool linCmtBnoAdvance(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int m) {
   const bool ss = IND(ind, doSS);
-  if (IND(ind, _rxFlag) != 1 || (!ss && IND(ind, solvedIdx) >= idx)) return false;
+  const int flag = IND(ind, _rxFlag);
+  if ((flag != 1 && flag != 2) || (!ss && IND(ind, solvedIdx) >= idx)) return false;
   const double *a = IND(ind, linCmtAlast);
   if (a == NULL) return true; // before the solve's first
   if (ss ? wsp.seqNew : (a != wsp.seqAt || !linCmtSameBits(IND(ind, tprior), wsp.seqPrior) ||
@@ -4770,20 +4771,32 @@ struct lcEtaModel {
   const double *G, *GG;
 };
 
-// rxode2 solves an interval with the covariates of the record before it (covsInterpolation = "locf")
-static inline bool linCmtLocf(rx_solving_options *op) { return _lcOpLocf != NULL && _lcOpLocf(op) != 0; }
+// The covariates rxode2 solves an interval with (_lcOpLocf): those of the record at its end (nocb), of the
+// one before it (locf), a mean of the two (linear, midpoint), or not told.
+enum { linCmtCovNext = 0, linCmtCovLast = 1, linCmtCovMean = 2, linCmtCovUnknown = 3 };
+static inline int linCmtCovKind(rx_solving_options *op) { return _lcOpLocf != NULL ? _lcOpLocf(op) : linCmtCovUnknown; }
 
-// The local model of a kernel call that used the parameters sth (NULL: this
-// row's): this row's, or under locf the previous row's; invalid for others.
-static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur, bool locf) {
+// The previous row's local model, and is it this row's too?  Equal parameters can have other derivatives
+// (cl = tv + eta * WT at eta = 0).
+static inline bool linCmtBetaPrevIsCur(const linCmtBind &wsp, const lcEtaModel &cur) {
+  const size_t E = wsp.etaE;
+  return linCmtSameBitsN(cur.th.data(), wsp.etaPprev, (int)cur.th.size()) &&
+    std::equal(cur.G, cur.G + 7*E, wsp.etaGprev.begin()) && std::equal(cur.GG, cur.GG + 7*E*E, wsp.etaGGprev.begin());
+}
+
+// The local model of a kernel call that used the parameters sth (NULL: this row's) with the covariates kind:
+// this row's or the previous row's; invalid when it is neither's or, of rows that differ, not known to be one's.
+static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur, int kind) {
   const int n = (int)cur.th.size();
-  // equal values can have other derivatives (cl = tv + eta * WT at eta = 0)
-  locf = locf && sth != NULL && wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
-  if (sth == NULL || (!locf && linCmtSameBitsN(sth, cur.th.data(), n))) return cur;
-  if (wsp.etaHavePrev == 0 || !linCmtSameBitsN(sth, wsp.etaPprev, n)) {
+  if (sth == NULL) return cur;
+  const bool isCur = linCmtSameBitsN(sth, cur.th.data(), n);
+  const bool isPrev = wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
+  const bool moves = wsp.etaHavePrev != 0 && !linCmtBetaPrevIsCur(wsp, cur);
+  if ((!isCur && !isPrev) || (moves && (kind == linCmtCovMean || (kind == linCmtCovUnknown && isCur && isPrev)))) {
     wsp.etaValid = 0; // parameters the carry cannot attribute
     return cur;
   }
+  if (isCur && !(isPrev && kind == linCmtCovLast)) return cur;
   lcEtaModel prev = {cur.th, wsp.etaGprev.data(), wsp.etaGGprev.data()};
   for (int i = 0; i < n; i++) prev.th(i) = wsp.etaPprev[i];
   return prev;
@@ -4864,7 +4877,7 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
                                       int idx, int from, double dt, int nE,
                                       const linCmtBind::ssRec_s *prior, const lcEtaModel &cur,
                                       double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
-  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtLocf(op));
+  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtCovKind(op));
   if (!wsp.etaValid) return;
   // turned off as the solve had it: the output pass comes after the last record's
   const int have = prior != NULL ? prior->havePrior : idx < (int)wsp.solveThHave.size() ? wsp.solveThHave[idx] : 0;
@@ -4958,7 +4971,7 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
     return;
   }
   std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
-  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, false);  // the record's own, also with locf
+  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, linCmtCovNext);  // the record's own, whatever the interpolation
   for (const stan::math::linCmtStan::etaSsStage &s : rec.seq) {
     if (!linCmtSameBitsN(s.th, md.th.data(), (int)md.th.size())) wsp.etaValid = 0;
   }

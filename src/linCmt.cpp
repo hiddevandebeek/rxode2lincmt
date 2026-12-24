@@ -1866,10 +1866,10 @@ static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_opti
     int wh, cmt, wh100, whI, wh0;
     getWh(getEvid(ind, k), &wh, &cmt, &wh100, &whI, &wh0);
     int c = cmt - OPT(op, linOffset);
-    const bool off = wh0 == EVID0_OFF;
-    if ((!off && whI != EVIDF_REPLACE && whI != EVIDF_MULT) || c < 0 || c >= m) continue;
-    if (!off && whI == EVIDF_MULT && (OPT(op, linCmtOriginMask) & (1 << c))) return false;
-    f(c, (!off && whI == EVIDF_MULT) ? getDose(ind, k) : 0.0);
+    const bool off = wh0 == EVID0_OFF, mult = !off && whI == EVIDF_MULT;
+    if ((!off && !mult && whI != EVIDF_REPLACE) || c < 0 || c >= m) continue;
+    if (mult && (OPT(op, linCmtOriginMask) & (1 << c))) return false;
+    f(c, mult ? getDose(ind, k) : 0.0);
   }
   return true;
 }

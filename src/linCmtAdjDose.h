@@ -202,6 +202,11 @@ namespace lck {
       else if (r.type == DoseRec::RESET) held = 0;              // rxode2 turns every compartment on at a reset
       else if (r.type != DoseRec::STOP) held &= ~bit(r.cmt);    // and a dose its own
     }
+    void zeroDur(DoseEv& e, const double *wc, const double *d1) const {
+      static const double none[4] = {0.0, 0.0, 0.0, 0.0};
+      const double half[4] = {0.0, 1.0, 0.0, relative ? 0.0 : 0.5};
+      lanes(e, wc, half, nullptr, d1, none);
+    }
     // the end of the infusion r.on started
     void stopOf(const DoseRec& r, DoseEv& e) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
@@ -279,11 +284,7 @@ namespace lck {
         // fall through
       case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = one * r.amt; lanes(e, wc, lag, nullptr, d1, m1); break;
       // an infusion of length D -> 0 is, to first order, a bolus D / 2 later
-      case DoseRec::ZERO_DUR: {
-        const double half[4] = {0.0, 1.0, 0.0, relative ? 0.0 : 0.5};
-        e.d = F * r.amt; d1[DOSE_F] = one * r.amt; lanes(e, wc, half, nullptr, d1, m1);
-        break;
-      }
+      case DoseRec::ZERO_DUR: e.d = F * r.amt; d1[DOSE_F] = one * r.amt; zeroDur(e, wc, d1); break;
       case DoseRec::MULT:
         e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = one * r.amt;
         lanes(e, wc, lag, nullptr, d1, m1);

@@ -329,6 +329,12 @@ static inline lcSsFlag linCmtSsFlagAt(rx_solving_options_ind *ind, int idx) {
   return linCmtSsFlag(wh0);
 }
 
+// did a reset or a steady-state dose cancel the dosing record at sorted position at, as rxode2 tells it?
+static inline bool linCmtCancelled(rx_solving_options_ind *ind, int at, int wh0) {
+  double f;
+  return wh0 != EVID0_ONDOSE && _lcDoseRec != NULL && _lcDoseRec(ind, at, &f) == -2;
+}
+
 // The dosing records of the solve as the event list of linCmtAdjDose.h
 struct LinCmtDoseList {
   rx_solving_options_ind *ind;
@@ -377,6 +383,8 @@ struct LinCmtDoseList {
     const int c = cmt - off;
     const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM;
     if (other) return true;
+    // the record does nothing, as in the solve
+    if (linCmtCancelled(ind, at, wh0)) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
     if (wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
     else if (wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;

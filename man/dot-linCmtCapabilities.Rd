@@ -27,6 +27,10 @@ kernels with \code{"adjEvents"} applied a multiply record without it, so the gra
 \item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{alag()} and to the logarithm of
 every modeled \code{f()}, \code{rate()} and \code{dur()} of a linear compartment (listed only with an rxode2 that tells the
 \code{f()} and the interval of a dosing record).
+\item \code{"doseDirs"}: the same when the derivative of a dose parameter differs between the doses (a covariate or an
+occasion on \code{alag()}, an additive term).  On each record \code{linCmtB(which1 = -37)} with \code{which2 = -1 - ((4 * c + kind) * 16 + a)} gives, as the value, d parameter / d direction \code{a} (\code{kind} 0 \code{f()}, 1 \code{alag()}, 2 \code{rate()},
+3 \code{dur()} of linear compartment \code{c}); \code{which1 = -16} with \code{which2 = (16 + a) * 8 + out} then reads direction
+\code{a}.  At most 16 directions; every modeled dose parameter has to be given.
 }
 }
 \examples{

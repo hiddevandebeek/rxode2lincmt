@@ -35,7 +35,9 @@
   hostIni = TRUE,
   tape = FALSE,
   adj = list(),
-  steps = matrix(0, 0, 11)
+  steps = matrix(0, 0, 11),
+  before = NULL,
+  between = NULL
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -71,7 +73,9 @@
     hostIni,
     tape,
     adj,
-    matrix(as.double(steps), ncol = 11)
+    matrix(as.double(steps), ncol = 11),
+    if (!is.null(before)) .hsTheta(before, .n),
+    if (!is.null(between)) as.integer(between)
   )
 }
 

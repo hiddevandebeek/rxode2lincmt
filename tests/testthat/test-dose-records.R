@@ -496,7 +496,10 @@ test_that("second derivatives at a steady state, alone and beside ODEs", {
       e <- rbind(.drDose(0, 80), .drDose(5, 100, rate, ss = ss, ii = 12), .drObs(6, 9, 17))
       tight(e, nc = 2)
       tight(e, nc = 2, ssMethod = "iterate")
-      .drHess(e, nc = 2, minSS = 4, maxSS = 4)
+      .drHess(e, nc = 2, minSS = 40, maxSS = 40)
+      # too few to be a steady state: refused
+      m <- .drPair(2, NULL, list(h = c(-21, 0)), "d/dt(eff)=cp-eff")
+      expect_true(all(is.na(.drRun(m$lin, .drOralP, e, minSS = 4, maxSS = 4)$h)))
     }
   }
 })

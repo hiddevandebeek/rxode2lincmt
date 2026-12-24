@@ -483,7 +483,7 @@ struct LinCmtDoseFwd {
   struct Found { int at = -1; Vec th; double rate[2] = {0.0, 0.0}; };
   std::vector<Found> found;
   int trans = 1;
-  double from = NAN;                      // the start of the last solved interval, on the solve's clock
+  double from = NAN, end = NAN;           // the last solved interval, on the solve's clock
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;

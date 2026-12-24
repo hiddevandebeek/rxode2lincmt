@@ -56,7 +56,8 @@
 - `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every modeled `f()`, `alag()`, `rate()` and
   `dur()` at every kind of dosing record: bolus, infusions, overlapping infusions, replace, multiply, reset and steady
   state (`ss = 1`, `2`, `3` and constant infusions).  Those of `rate()` and `dur()` did not exist, and that of `f()` was
-  wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()`; see
+  wrong for infusions given by their rate.  It needs an rxode2 that has `rxode2LinCmtDoseRec()` and
+  `rxode2IndSolveNo()`, the number of the subject's solve, so that nothing kept from one solve is read in the next; see
   `.linCmtCapabilities()`.
 
 - The derivative of a dose parameter may differ between the doses of a subject (a covariate or an occasion on `alag()`,
@@ -111,8 +112,10 @@
   a modeled bioavailability on a steady-state bolus.  A steady-state bolus
   used to be stepped over from the previous record, which gave wrong
   derivatives, and a steady-state infusion and `ss = 2` read `NA`.  A steady
-  state solved without the closed form and a modeled bioavailability on a
-  steady-state infusion still read `NA` (#19, #42).
+  state that rxode2 found by iteration is replayed as the closed form of its
+  last cycle, with an rxode2 that has `rxode2IndSolveNo()`; one that had not
+  converged, an infusion longer than its interval and a modeled
+  bioavailability on a steady-state infusion read `NA` (#19, #42).
 
 - `linCmtB()` `which1 = -11` reads the sensitivity to the initial amounts,
   d (output) / d A0_j (`which2 = j*8 + out`, as `-9`/`-10`), from a

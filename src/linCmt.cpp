@@ -442,13 +442,14 @@ struct LinCmtDoseList {
     const int c = cmt - off;
     const bool other = c < 0 || c >= n || wh0 == EVID0_PHANTOM;
     if (other) return true;
+    // a record that was cancelled does nothing, as in the solve; the forward rule takes f() from the model
     double f = NA_REAL;
-    const int applied = solved && wh0 != EVID0_ONDOSE ? linCmtTapeApplied(ind, at, &f) : 1;
+    const int applied = wh0 != EVID0_ONDOSE ? linCmtTapeApplied(ind, at, &f) : 1;
     if (applied == 0) return true;
     lck::DoseRec r{at, lck::DoseRec::BOLUS, c, getDose(ind, raw), 0.0, -1};
-    r.f = f;
+    r.f = solved ? f : NA_REAL;
     if (!kind(raw, wh0, whI, cmt, r)) return false;
-    if (r.type <= lck::DoseRec::MULT && applied < 0) return false;
+    if (solved && r.type <= lck::DoseRec::MULT && applied < 0) return false;
     rec.push_back(r);
     return true;
   }
@@ -575,7 +576,8 @@ typedef struct linCmtBind_s {
   // This call repeats the advance the one before started (linCmtBseqStep()), for example
   // the value read again after a sentinel: the histories of the steps (ssRec) have it.
   bool sameStep = false;
-  double seqPrior = NAN, seqA[RX_LINCMT_ORIGIN_MAX] = {0};
+  // what it started from: the amounts and the infusion rates (depot, central)
+  double seqPrior = NAN, seqA[RX_LINCMT_ORIGIN_MAX] = {0}, seqRate[2] = {0, 0};
   // rxode2's preSolve() starts an advance: it sets ind->linCmtAlast, ind->tprior and ind->tout, and in a
   // steady state calls linCmtBindFree().  The first and last of the running one, and whether that call
   // came since (linCmtBnoAdvance())
@@ -747,6 +749,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.seqPrior = IND(ind, tprior); keep.seqTout = IND(ind, tout);
       keep.seqAt = b->seqAt;
       memcpy(keep.seqA, b->seqA, sizeof(keep.seqA));
+      memcpy(keep.seqRate, b->seqRate, sizeof(keep.seqRate));
       keep.rateAfter.swap(b->rateAfter); keep.rateAfterHave.swap(b->rateAfterHave);
       keep.hessUnsupported = b->hessUnsupported;
       keep.hessAdd.swap(b->hessAdd);
@@ -4087,6 +4090,7 @@ static inline bool linCmtBsolveNo(linCmtBind &wsp, rx_solving_options_ind *ind) 
     if (no != wsp.solveNo) {
       wsp.solveNo = no;
       linCmtBseqClear(wsp, ind);
+      linCmtBpubHess(wsp);
     }
   }
   return IND(ind, idx) >= 0 || IND(ind, doSS);
@@ -4110,16 +4114,25 @@ static inline bool linCmtBnewSolve(const linCmtBind &wsp, rx_solving_options_ind
   return true;
 }
 
+// Are the amounts a and the infusion rates r those the running advance started from?  The rates tell an infusion
+// started into empty compartments, which leaves the amounts as they are.
+static inline bool linCmtBseqFrom(const linCmtBind &wsp, const double *a, const double *r, int m, int oral0) {
+  for (int j = 0; j < m; ++j) {
+    if (!linCmtSameBits(a[j], wsp.seqA[j])) return false;
+  }
+  return linCmtSameBits(r[0], wsp.seqRate[0]) && (!oral0 || linCmtSameBits(r[1], wsp.seqRate[1]));
+}
+
 // Does this call start a new advance?  One is known by its record, its
 // steady-state stage and its start time; steady-state passes all start on the
-// 0..ii clock, so there by the amounts it starts from too.  An interval's
+// 0..ii clock, so there by what it starts from too.  An interval's
 // advance and the steady state after it can agree in all of these.
 static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, int rec,
-                                  const double *a, int m) {
+                                  const double *a, const double *r, int m, int oral0) {
   const bool ss = IND(ind, doSS);
   bool same = !(ss && wsp.seqNew) && rec == wsp.seqRec && IND(ind, linSS) == wsp.seqSs &&
     (int)IND(ind, doSS) == wsp.seqDoSS && linCmtSameBits(IND(ind, tprior), wsp.seqPrior);
-  for (int j = 0; same && IND(ind, doSS) && j < m; ++j) same = linCmtSameBits(a[j], wsp.seqA[j]);
+  if (same && ss) same = linCmtBseqFrom(wsp, a, r, m, oral0);
   wsp.seqRec = rec;
   wsp.seqSs = IND(ind, linSS);
   wsp.seqDoSS = (int)IND(ind, doSS);
@@ -4128,7 +4141,13 @@ static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, 
   wsp.seqAt = IND(ind, linCmtAlast);
   wsp.seqNew = false;
   std::copy(a, a + m, wsp.seqA);
+  std::copy(r, r + 1 + oral0, wsp.seqRate);
   return !same;
+}
+
+// Is the model evaluated for an advance (its right-hand side or the Jacobian of that), not for its outputs?
+static inline bool linCmtInRhs(rx_solving_options_ind *ind) {
+  return IND(ind, _rxFlag) == 1 || IND(ind, _rxFlag) == 2;
 }
 
 // Has preSolve() started an advance since the last one noted here?
@@ -4140,20 +4159,16 @@ static inline bool linCmtBadvanceNew(const linCmtBind &wsp, rx_solving_options_i
 
 // Does the model's right-hand side (or its Jacobian) run outside an advance?  rxode2 evaluates it at a dose's own
 // record too (the jumps of its event sensitivities, an infusion's phases of a steady state): the advance before is
-// complete then, the amounts it started from replaced by those it ended in, and preSolve() has started no other.
-static inline bool linCmtBnoAdvance(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int m) {
+// complete then, what it started from replaced by what it ended in, and preSolve() has started no other.
+static inline bool linCmtBnoAdvance(const linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
+                                    int idx, int m, int oral0) {
   const bool ss = IND(ind, doSS);
-  const int flag = IND(ind, _rxFlag);
-  if ((flag != 1 && flag != 2) || (!ss && IND(ind, solvedIdx) >= idx)) return false;
+  if (!linCmtInRhs(ind) || (!ss && IND(ind, solvedIdx) >= idx)) return false;
   const double *a = IND(ind, linCmtAlast);
   if (a == NULL) return true; // before the solve's first
   if (_lcIndSolveNo == NULL && IND(ind, linCmtOriginIdx) == -1) return false; // linCmtBsolveInfer() sees it first
   if (linCmtBadvanceNew(wsp, ind, ss)) return false;
-  if (ss && !wsp.seqDoSS) return true;
-  for (int j = 0; j < m; ++j) {
-    if (!linCmtSameBits(a[j], wsp.seqA[j])) return true;
-  }
-  return false;
+  return (ss && !wsp.seqDoSS) || !linCmtBseqFrom(wsp, a, getLinRate, m, oral0);
 }
 
 static inline void linCmtBrateAfterSet(linCmtBind &wsp, rx_solving_options_ind *ind,
@@ -4211,7 +4226,7 @@ static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int 
 // events (_rxFlag 11), whose rates the lag reads need later.  A record without
 // that pass has the rates the next one's first advance sees.
 static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
-                                  rx_solving_options *op, int idx, int m) {
+                                  rx_solving_options *op, int idx, int m, int oral0) {
   const int solved = max2(IND(ind, solvedIdx), 0);
   const bool lhs = IND(ind, _rxFlag) == 11;
   const bool first = linCmtBseqFirst(wsp, ind, idx, solved, lhs);
@@ -4223,7 +4238,7 @@ static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
     return;
   }
   const double *a = IND(ind, linCmtAlast) == NULL ? getAdvan(solved) : IND(ind, linCmtAlast);
-  wsp.sameStep = !linCmtBseqStep(wsp, ind, linCmtBrecord(wsp, ind, idx), a, m);
+  wsp.sameStep = !linCmtBseqStep(wsp, ind, linCmtBrecord(wsp, ind, idx), a, getLinRate, m, oral0);
   if (!wsp.sameStep && !IND(ind, doSS) &&
       !(solved < (int)wsp.rateAfterHave.size() && wsp.rateAfterHave[solved])) {
     linCmtBrateAfterSet(wsp, ind, op, solved);
@@ -4887,12 +4902,14 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 }
 
 // A call that is no step of the solve (linCmtBsolveNo(), linCmtBnoAdvance()) changes nothing.  A read of the row
-// standing in the thread slot is answered from it, anything else with the concentration of the amounts just solved.
+// standing in the thread slot is answered from it, the value with the concentration of the amounts just solved, and
+// any other read, which would need a step, with NA.
 static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, rx_solve *rx, rx_solving_options_ind *ind, int ncmt, int oral0,
                                           int which1, int which2, int trans, double p1, double v1, double p2,
                                           double p3, double p4, double p5, double ka) {
   double out;
   if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) && linCmtBread(lcb, which1, which2, &out)) return out;
+  if (which1 != -1 || which2 != -1) return NA_REAL;
   stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
@@ -4924,10 +4941,10 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
     // linCmtB() already missed the value memo
     lcb.lc.setSsType(IND(ind, linSS));
   }
-  if (linCmtBnoAdvance(wsp, ind, idx, ncmt + oral0)) {
+  if (linCmtBnoAdvance(wsp, ind, op, idx, ncmt + oral0, oral0)) {
     return linCmtBlook(lcb, rx, ind, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   }
-  linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
+  linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0, oral0);
   if (which1 == -1 && which2 == -1 && linCmtBliteOk(ind, op, idx)) {
     return linCmtBlite(lcb, wsp, rx, ind, op, id, idx, _t, ncmt, oral0,
                        p1, v1, p2, p3, p4, p5, ka);
@@ -5033,7 +5050,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
       // the calc_lhs pass of the record just advanced: its events may have changed the rates
       if (IND(ind, _rxFlag) == 11 && wsp.memoFlag != 11) {
         rx_solving_options *op = RXS(rx, op);
-        if (OPT(op, linCmtOriginMask) != 0) linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
+        if (OPT(op, linCmtOriginMask) != 0) linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0, oral0);
       }
       return wsp.memoVal;
     }
@@ -5093,6 +5110,9 @@ static double linCmtBhessRead(linCmtBind &wsp, int ncmt, int oral0,
 //   which1 = -37, which2 = c*16 + a          set dF_c/deta_a        (value: p2)
 //   which1 = -38, which2 = (c*16 + a)*16 + b set d2F_c/deta_a deta_b (value: p2)
 //   which1 = -39, which2 = E                 use stride E in place of 16
+//
+// The reads are for the model's output: in an ODE's right-hand side, which runs many times between two records, they
+// are NA.
 //
 // 16 is the default stride, so at most 16 directions.  A model with more
 // emits -39 with its direction count E (1 .. RX_LINCMT_ETA_STRIDE_MAX) on
@@ -5633,6 +5653,8 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   case -37: linCmtBetaSet1(wsp, wsp.etaF1, 4, which2, p2); return 0.0;
   case -38: linCmtBetaSet2(wsp, wsp.etaF2, 4, which2, p2); return 0.0;
   case -33: case -34: case -35: case -36:
+    // the carry takes one step per record: no read for an ODE's right-hand side
+    if (linCmtInRhs(ind)) return NA_REAL;
     return linCmtBetaRead(wsp, ncmt + oral0, which1, which2);
   case -32:
     linCmtBetaAdvance(ind, RXS(rx, op), wsp, _t, ncmt, oral0, trans,

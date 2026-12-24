@@ -172,6 +172,10 @@
 * The rate probe of a steady state added (`ss = 2`) on a subject's first record no longer changes the second-order
   reads.  Under `covsInterpolation = "locf"` the eta-space carry takes the previous record's derivatives also when
   the parameter values are equal, with an `rxode2` that tells the interpolation (`rxode2LinCmtLocf`).
+* Second derivatives (`which1 = -20`, `-21`) beside ODEs no longer count the right-hand side that rxode2 evaluates at
+  the start of an infusion into empty compartments as a step (an `ss = 2` dose at that time was about 1 % off).
+* The eta-space carry (`which1 = -33` to `-36`) reads `NA` in the right-hand side of an ODE, which it cannot follow
+  between records; it gave a wrong value there.
 * `.linCmtHostSim()` refuses extra steps that name no compartment of the model.
 
 - The lag reads (`linCmtB()` `which1 = -3`, `-12`, `-13`, `-14`) now serve a

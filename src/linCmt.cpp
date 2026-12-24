@@ -4798,6 +4798,7 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     int idx, int m, int nE, const lcEtaModel &cur,
                                     double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
+  for (auto &q : seq) fprintf(stderr, "st idx %d type %d off %d var %g tau %g dt %g cmt %d th %g %g %g rate %g %g valid %d\n", idx, q.type, q.off, q.var, q.tau, q.dt, q.cmt, q.th[0], q.th[1], q.th[2], q.rate[0], q.rate[1], wsp.etaValid);
   std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
   const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, false);  // the record's own, also with locf
   for (const stan::math::linCmtStan::etaSsStage &s : seq) {
@@ -4809,6 +4810,7 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
   lc.linCmtEtaSsStep(md.th, nE, wsp.etaE, md.G, md.GG, seq,
                      R1.empty() ? NULL : R1.data(), R2.empty() ? NULL : R2.data(),
                      As, S1s.data(), S2s.data());
+  fprintf(stderr, "As %g %g S1 %g %g valid %d\n", As[0], As[1], S1s[0], S1s[wsp.etaE], wsp.etaValid);
   for (int i = 0; i < m; i++) An[i] += As[i];
   for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
   for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];

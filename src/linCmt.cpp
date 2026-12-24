@@ -4199,6 +4199,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, wsp.seqRec, dt, r, oral0, lcb.lc.off_, theta);
   if (!probe) linCmtBsolveThSet(wsp, ind, idx, lcb.lc.off_, theta);
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
+  if (getenv("LCT")) Rprintf("doSS %d idx %d rec %d same %d linSS %d flag %d tprior %.6f tout %.6f _t %.6f dt %.6f a %.10g rate %g last %d from %d\n", (int)IND(ind,doSS), idx, wsp.seqRec, wsp.sameStep, IND(ind,linSS), IND(ind,_rxFlag), IND(ind,tprior), IND(ind,tout), _t, dt, a[oral0], r[0], wsp.hessLast, wsp.hessFrom);
   const bool hessDone = !probe && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow) {
     linCmtBjac(lcb, wsp, rx, ind, RXS(rx, sensType), id, idx, theta, thetaSens, hessDone);

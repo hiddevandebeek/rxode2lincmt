@@ -975,10 +975,10 @@ namespace lck {
       y[m.oral] = y0[m.oral];
       for (int i = 1; i < m.ncmt; ++i) {
         const T& k = i == 1 ? m.k21 : m.k31;
-        const T h = (i == 1 ? m.h12 : m.h13) * y0[m.oral];
-        // h int_0^t e^{-k u} du; at k = 0 (nothing returns) its series, which carries the first two derivatives
-        if (val(k) == 0.0) y[m.oral + i] += h * (t * (T(1.0) - k * (0.5 * t) + k * k * (t * t / 6.0)));
-        else y[m.oral + i] += h * (T(1.0) - exp(-k * t)) / k;
+        // (1 - exp(-k t)) / k, by its series for k t -> 0 (q = 0: k = 0)
+        const T kt = k * t;
+        const T w = std::fabs(val(kt)) < 1e-5 ? T(t * (T(1.0) - kt * (T(0.5) - kt / 6.0))) : T(-expm1T(T(-kt)) / k);
+        y[m.oral + i] += (i == 1 ? m.h12 : m.h13) * y0[m.oral] * w;
       }
     }
   }

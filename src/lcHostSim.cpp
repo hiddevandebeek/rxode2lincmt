@@ -6,6 +6,7 @@
 #define R_NO_REMAP
 #include <Rcpp.h>
 #include <algorithm>
+#include <functional>
 #include <vector>
 #include <cstring>
 #include "lcHost.h"
@@ -47,6 +48,7 @@ struct lcSimRx {
 struct lcSimOp {
   RXLC_HOST_FIELDS(LCSIM_FLD_)
   int numLinCarry; // read through the carry accessor, not an offset
+  int locf;        // read through the interpolation accessor
 };
 #undef LCSIM_op
 #undef LCSIM_ind
@@ -76,6 +78,9 @@ static int lcSimNAll(rx_solving_options_ind *ind) {
 static int lcSimNumLinCarry(rx_solving_options *op) {
   return ((lcSimOp*)op)->numLinCarry;
 }
+static int lcSimLocf(rx_solving_options *op) {
+  return ((lcSimOp*)op)->locf;
+}
 static int *lcSimCarryRow(rx_solving_options_ind *ind) {
   return &((lcSimInd*)ind)->linCmtCarryRow;
 }
@@ -92,9 +97,12 @@ static double lcSimGetTime(int idx, rx_solving_options_ind *ind) {
   return (idx >= 0 && idx < (int)lcSimTimes.size()) ? lcSimTimes[idx] : NA_REAL;
 }
 
-// rxode2's encoded evid for a bolus or rate infusion into linCmt state cmt
-static int lcSimEvid(int cmt, int infusion) {
-  return (infusion ? 10000 : 0) + 100*(cmt + 1) + 1;
+// rxode2's encoded evid for a bolus or rate infusion into linCmt state cmt,
+// at steady state for ss != 0 (1 an infinite infusion, 2 and 3 ss = 1 with ii,
+// 12 and 13 an added one, ss = 2)
+static int lcSimEvid(int cmt, int infusion, int ss) {
+  int wh0 = ss == 0 ? EVID0_REGULAR : (ss == 1 ? EVID0_SSINF : (ss > 10 ? EVID0_SS2 : EVID0_SS));
+  return (infusion ? 10000 : 0) + 100*(cmt + 1) + wh0;
 }
 
 // The records, the per-record call arguments and the stand-in structs with
@@ -118,6 +126,10 @@ struct lcSim {
   // rxode2's extra advances (see `steps`), and the end of the one being taken
   NumericMatrix steps;
   double tStep = NA_REAL;
+  // which1 of the sentinels between repeated value calls of one solver step
+  std::vector<int> between;
+  // what that pass runs at row i; empty for the value call alone
+  std::function<void(int)> lhsRow;
   std::vector<int> ix, evid, idose;
   double scale[7] = {0, 0, 0, 0, 0, 0, 0};
   int extraEvid = 0;
@@ -130,21 +142,34 @@ struct lcSim {
   lcIndIntP_t savedRow;
   lcIndSolveThread_t savedThread;
   lcIndDblP_t savedIni;
-  lcDoseRec_t savedRec;
+  lcDoseRec_t savedDoseRec;
+  lcIndIi_t savedIi;
+  lcDoseCov_t savedCovMoves;
+  lcOpInt_t savedLocf;
 
   // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
   double call(int i, int which1, int which2, double p2In = NA_REAL) {
+    return callAt(i, ISNAN(tStep) ? t[i] : tStep, which1, which2, p2In);
+  }
+
+  // the call at solver time tt (rxode2 passes the time it solves to)
+  // last observation carried forward: a record's interval is solved with the
+  // previous record's parameters (trans = 1 only: the solve rescales by v1)
+  bool locf = false;
+
+  // which1/which2 at record i, with record j's parameters (its own if j < 0)
+  double callAt(int i, double tt, int which1, int which2, double p2In = NA_REAL, int j = -1) {
+    if (j < 0) j = i;
     rx_solve *prx = (rx_solve*)&rx;
-    const double ti = ISNAN(tStep) ? t[i] : tStep;
     if (useB) {
-      double p2 = ISNAN(p2In) ? theta(i, 2) : p2In;
-      return linCmtB(prx, 0, ti, 0, ncmt, oral0, which1, which2, trans,
-                     theta(i, 0), theta(i, 1), p2, theta(i, 3),
-                     theta(i, 4), theta(i, 5), theta(i, 6));
+      double p2 = ISNAN(p2In) ? theta(j, 2) : p2In;
+      return linCmtB(prx, 0, tt, 0, ncmt, oral0, which1, which2, trans,
+                     theta(j, 0), theta(j, 1), p2, theta(j, 3),
+                     theta(j, 4), theta(j, 5), theta(j, 6));
     }
-    return linCmtA(prx, 0, ti, 0, ncmt, oral0, which1, trans,
-                   theta(i, 0), theta(i, 1), theta(i, 2), theta(i, 3),
-                   theta(i, 4), theta(i, 5), theta(i, 6));
+    return linCmtA(prx, 0, tt, 0, ncmt, oral0, which1, trans,
+                   theta(j, 0), theta(j, 1), theta(j, 2), theta(j, 3),
+                   theta(j, 4), theta(j, 5), theta(j, 6));
   }
 
   // the record's dose, as rxode2's handle_evid() applies it
@@ -166,9 +191,7 @@ struct lcSim {
       if (doseCmt[i] == -3 || doseCmt[i] == -9) evid[i] = -doseCmt[i];
       if (doseCmt[i] >= 0) {
         int inf = doseRate[i] != 0.0;
-        // an ss record carries rxode2's EVID0_SS flag, as the regimen scan reads it
-        const int flag = ss[i] > 10 ? EVID0_SS2 : ss[i] != 0 ? EVID0_SS : EVID0_REGULAR;
-        evid[i] = lcSimEvid(doseCmt[i], inf) + flag - EVID0_REGULAR;
+        evid[i] = lcSimEvid(doseCmt[i], inf, ss[i]);
         dose[i] = inf ? doseRate[i] : doseAmt[i];
         idose.push_back(i);
       }
@@ -199,6 +222,7 @@ struct lcSim {
     rx.linCmtSuspect = 1e-6;
     rx.linCmtForwardMax = forwardMax;
     op.neq = neq;
+    op.locf = locf;
     op.inits = opInits.data();
     std::copy(ini0.begin(), ini0.end(), ind.linCmtIni);
     op.numLin = m;
@@ -237,8 +261,10 @@ struct lcSim {
     savedRow = _lcIndLinCmtCarryRow;
     savedThread = _lcIndSolveThread;
     savedIni = _lcIndLinCmtIni;
-    savedRec = _lcDoseRec;
-    _lcDoseRec = NULL;  // it reads rxode2's own structs
+    savedDoseRec = _lcDoseRec;
+    savedIi = _lcIndIi;
+    savedCovMoves = _lcDoseCovMoves;
+    savedLocf = _lcOpLocf;
     bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
@@ -254,6 +280,11 @@ struct lcSim {
     _lcIndLinCmtIni = hostIni ? &lcSimLinCmtIni : NULL;
     // rxode2's thread-slot accessor would read past the stand-in subject
     _lcIndSolveThread = NULL;
+    // and so would the accessors of the dosing records
+    _lcDoseRec = NULL;
+    _lcIndIi = NULL;
+    _lcDoseCovMoves = NULL;
+    _lcOpLocf = &lcSimLocf;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
   }
@@ -279,7 +310,10 @@ struct lcSim {
     _lcIndLinCmtCarryRow = savedRow;
     _lcIndSolveThread = savedThread;
     _lcIndLinCmtIni = savedIni;
-    _lcDoseRec = savedRec;
+    _lcDoseRec = savedDoseRec;
+    _lcIndIi = savedIi;
+    _lcDoseCovMoves = savedCovMoves;
+    _lcOpLocf = savedLocf;
     lcSimRxCur = NULL;
   }
 
@@ -299,14 +333,27 @@ struct lcSim {
 
   // the model's value call advancing record i from the previous record
   void advance(int i, double xp, double *yp, NumericVector &val) {
+    advanceTo(i, xp, t[i], yp, val);
+  }
+
+  void advanceTo(int i, double xp, double xout, double *yp, NumericVector &val) {
     ind.linCmtAlast = yp;
     ind.tprior = xp;
-    ind.tout = t[i];
+    ind.tout = xout;
+    // rxode2 drops the row memo before every solve of a steady state
+    if (ind.doSS) linCmtBindFree((rx_solving_options_ind*)&ind);
     if (hPar >= 0) {
       ind.linCmtHparIndex = hPar;
       ind.linCmtH = hStep;
     }
-    val[i] = call(i, -1, useB ? -1 : 0);
+    const int j = locf && !ind.doSS && i > 0 ? i - 1 : i;
+    val[i] = callAt(i, xout, -1, useB ? -1 : 0, NA_REAL, j);
+    for (int w : between) {
+      callAt(i, xout, w, 0, NA_REAL, j);
+      val[i] = callAt(i, xout, -1, -1, NA_REAL, j);
+    }
+    // the record's concentration is over its own volume
+    if (j != i) val[i] *= theta(j, 1)/theta(i, 1);
     ind.linCmtHparIndex = -2;
     ind.linCmtH = NA_REAL;
     std::copy(save.begin(), save.begin() + neq, yp);
@@ -351,16 +398,79 @@ struct lcSim {
     ind.linCmtOriginIdx = -1;
   }
 
-  // a type above 10 is rxode2's ss = 2: the steady state is added to what the record finds, returned here (empty for
-  // every other record) with xp moved to the record
-  std::vector<double> superposed(int i, bool ssDone, double &xp, double *yp, NumericVector &val) {
-    if (ssDone || ss[i] <= 10) return std::vector<double>();
-    if (t[i] != xp) advance(i, xp, yp, val);
-    xp = t[i];
-    return std::vector<double>(yp, yp + neq);
+  // rxode2 iterates a steady state with an interval a few times, on a 0..ii
+  // clock, before it uses the closed form, which starts over; an infusion's
+  // second part is solved at its stop record
+  void iterateSs(int i, const double *yp) {
+    NumericVector v(n);
+    const int linSS = ind.linSS;
+    ind.linSS = linCmtNormal;
+    const double dur = linSS == linCmtSsInf ? ssVar[i] : ssTau[i];
+    int off = i;
+    for (int j = i + 1; j < n && off == i && linSS == linCmtSsInf; j++) {
+      if (doseCmt[j] == doseCmt[i] && doseRate[j] < 0) off = j;
+    }
+    std::vector<double> y(yp, yp + neq);
+    for (int k = 0; k < 2; k++) {
+      ind.idx = i;
+      advanceTo(i, 0.0, dur, y.data(), v);
+      if (dur >= ssTau[i]) continue;
+      ind.idx = off;
+      advanceTo(off, dur, ssTau[i], y.data(), v);
+    }
+    ind.idx = i;
+    ind.linSS = linSS;
+  }
+
+  // rxode2's ssSavedToAdd(): the rates at an added steady state's record,
+  // evaluated with rxSsAdvance 1 and 0 once it is solved; nothing is kept
+  void probeRates(int i, const double *yp) {
+    NumericVector v(n);
+    const int linSS = ind.linSS;
+    ind.linSS = linCmtNormal;
+    for (int adv = 1; adv >= 0; adv--) {
+      std::vector<double> y(yp, yp + neq);
+      ind.doSS = adv;
+      advanceTo(i, t[i] + ssTau[i], t[i], y.data(), v);
+    }
+    ind.doSS = 1;
+    ind.linSS = linSS;
   }
 
   // one record of the solve loop, entered from the previous record's time xp
+  // the record's interval and steady state, before its dose; true for a
+  // steady-state infusion, whose dose the steady state applied
+  bool solveDose(int i, double xp, double *yp, NumericVector &val) {
+    const bool added = ss[i] > 10; // ss = 2: on top of the solved interval
+    std::vector<double> prior, priorRate;
+    if (added) {
+      if (t[i] != xp) advance(i, xp, yp, val);
+      prior.assign(yp, yp + neq);
+      priorRate = infRate;
+      std::fill(yp, yp + neq, 0.0);
+      std::fill(infRate.begin(), infRate.end(), 0.0);
+    }
+    const bool ssInf = setupSs(i, yp);
+    if (ss[i] % 10 > linCmtSsInf8) iterateSs(i, yp);
+    if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
+    if (ss[i] % 10 == linCmtSsBolus) {
+      // rxode2's handleSSbolus(): the closed form is the state just after
+      // the dose; advancing it one interval gives the trough the record's
+      // own dose then goes into
+      ind.linSS = linCmtNormal;
+      advanceTo(i, t[i], t[i] + ssTau[i], yp, val);
+    }
+    if (added) {
+      probeRates(i, yp);
+      // the record's value is over the summed amounts
+      const double ssOnly = yp[oral0];
+      for (int k = 0; k < neq; k++) yp[k] += prior[k];
+      val[i] *= yp[oral0]/ssOnly;
+    }
+    for (size_t k = 0; k < priorRate.size(); k++) infRate[k] += priorRate[k];
+    return ssInf;
+  }
+
   void solveRecord(int i, double xp, NumericVector &val) {
     double *yp = solve.data() + (size_t)i*neq;
     if (i > 0) std::copy(yp - neq, yp, yp);
@@ -373,15 +483,15 @@ struct lcSim {
       originReset();
       xp = t[i];
     }
-    const std::vector<double> found = superposed(i, ssDone, xp, yp, val);
-    bool ssInf = ssDone || setupSs(i, yp);
-    if (!ssDone && (t[i] != xp || ss[i] != 0)) advance(i, xp, yp, val);
-    for (size_t j = 0; j < found.size(); j++) yp[j] += found[j];
-    // a closed-form ss record already leaves the peak as the state (rxode2 does not dose again)
-    if (!ssInf && ss[i] == 0) applyDose(i, yp, false);
+    const bool ssInf = ssDone ? true : solveDose(i, xp, yp, val);
+    if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;
-      call(i, -1, useB ? -1 : 0);
+      if (lhsRow) {
+        lhsRow(i);
+      } else {
+        call(i, -1, useB ? -1 : 0);
+      }
       ind._rxFlag = 1;
     }
     ind.doSS = 0;
@@ -534,6 +644,23 @@ struct lcSimTapeRun {
   List tapeList(const lcSim& sim) const { return on ? sim.tapeList(copy) : List(); }
   List adjList() const { return adj ? lcSimAdjList(res) : List(); }
 };
+// steps: the record, the solve's record index and the linCmt state an extra advance names
+static void lcSimCheckSteps(const NumericMatrix &steps, int n, int m) {
+  for (int k = 0; k < steps.nrow(); k++) {
+    const double cmt = steps(k, 9);
+    const bool rec = steps(k, 0) >= 0 && steps(k, 0) < n && steps(k, 1) >= 0 && steps(k, 1) < n;
+    if (!rec || !(cmt >= -1 && cmt < m) || (steps(k, 8) != 0.0 && !(cmt >= 0))) {
+      Rcpp::stop("linCmtHostSim: step %d out of range", k + 1);
+    }
+  }
+}
+
+// thetaBefore (NULL: theta itself), of theta's shape
+static NumericMatrix lcSimBefore(const Nullable<NumericMatrix> &thetaBefore, const NumericMatrix &theta) {
+  NumericMatrix before = thetaBefore.isNull() ? theta : NumericMatrix(thetaBefore.get());
+  if (before.nrow() != theta.nrow() || before.ncol() != 7) Rcpp::stop("linCmtHostSim: inconsistent inputs");
+  return before;
+}
 
 //' Solve one synthetic subject through linCmtA()/linCmtB() (test hook)
 //'
@@ -564,7 +691,8 @@ struct lcSimTapeRun {
 //'   passes (`NA` for the record's own); a 0 x 0 matrix for none
 //' @param linH finite-difference steps (length 7) for the FD methods
 //' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
-//'   repeated infusion, 3 repeated bolus) evaluated at that record
+//'   repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
+//'   solved state, `ss = 2`) evaluated at that record
 //' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 //'   amount per record
 //' @param ssCmt steady-state bolus compartment per record
@@ -589,6 +717,11 @@ struct lcSimTapeRun {
 //'   that ends it: rate change, compartment (-1 none), bolus amount.  Record
 //'   and index are 0-based; a 0 x 11 matrix for none
 //' @param adj list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty
+//' @param thetaBefore `theta` of a whole pass (solve and output) made first on
+//'   the same subject, as a fit's earlier evaluation, or `NULL` for none
+//' @param between `which1` of the sentinels (with `which2` 0) a model calls in
+//'   each solver step after its value call, each followed by the value call
+//'   again (`useB` only), or `NULL` for none
 //' @return list with `val` (solve pass value per record), `lhs` (output pass
 //'   value), `state` (solve buffer, one row per record) and `calls` (output
 //'   pass results of `calls`, one row per record)
@@ -602,7 +735,9 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
                    IntegerVector ss, NumericVector ssTau, NumericVector ssVar,
                    IntegerVector ssCmt, int lagMask, int originMask, int hPar,
                    double hStep, int forwardMax, NumericVector inits,
-                   NumericVector opInits, bool hostIni, bool tape, List adj, NumericMatrix steps) {
+                   NumericVector opInits, bool hostIni, bool tape, List adj, NumericMatrix steps,
+                   Nullable<NumericMatrix> thetaBefore = R_NilValue,
+                   Nullable<IntegerVector> between = R_NilValue) {
   int n = t.size();
   int m = ncmt + oral0;
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
@@ -611,11 +746,14 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
       (opInits.size() != 0 && opInits.size() != m) || steps.ncol() != 11) {
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
+  lcSimCheckSteps(steps, n, m);
+  const NumericMatrix before = lcSimBefore(thetaBefore, theta);
   lcSim sim;
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
   sim.useB = useB; sim.hPar = hPar; sim.hStep = hStep;
+  if (useB && !between.isNull()) sim.between = as<std::vector<int> >(between.get());
   sim.forwardMax = forwardMax;
   // the state width: amounts, then (linCmtB) their sensitivities
   sim.neq = useB ? (m + ncmt*(2*ncmt + oral0) + oral0) : m;
@@ -639,6 +777,12 @@ List linCmtHostSim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt
     sim.solvePass(val);
     sim.h = hKeep;
     sim.freeInd();
+  }
+  if (!thetaBefore.isNull()) {
+    sim.theta = before;
+    sim.solvePass(val);
+    sim.outputPass(calls, callVal, lhs, callOut);
+    sim.theta = theta;
   }
   tr.start(sim);
   sim.solvePass(val);
@@ -798,20 +942,39 @@ static void lcSimEtaRow(lcSim &sim, int i, const lcSimEtaPass &ps,
 //'   d2p_k/deta_a deta_b; only `a <= b` is read) and optionally `F` (4 * 16)
 //'   and `FF` (4 * 16 * 16), the same for each compartment's bioavailability.
 //'   Each may instead hold one such block per record, record-major.
+//'   `advances` (default 1) is how often an added steady state's record is
+//'   evaluated.
+//' @param ssIn,ssTauIn,ssVarIn per-record steady-state type, interval and
+//'   infusion duration or bolus amount as for `.linCmtHostSim()` (`NULL`:
+//'   none), into the record's dose compartment
+//' @param locf solve each record's interval with the previous record's
+//'   parameters, as rxode2 does with `covsInterpolation = "locf"` (needs
+//'   `trans` 1); `val` stays over the record's own volume
+//' @param between as for `.linCmtHostSim()`
 //' @return list with `val` (solve pass value per record) and `passes`, per
 //'   pass a list of `C1` (records x 16, dC/deta_a) and `C2` (records x 256,
-//'   column `a*16 + b` is d2C/deta_a deta_b)
+//'   column `a*16 + b` is d2C/deta_a deta_b); `inSolve` is the same list for
+//'   the first layout, driven by the solve's own calc_lhs pass
 //' @keywords internal
 //' @export
 // [[Rcpp::export(.linCmtEtaCarrySim)]]
 List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector doseAmt,
                        NumericVector doseRate, NumericMatrix theta, int ncmt, int oral0,
-                       int trans, List passes) {
+                       int trans, List passes,
+                       Nullable<IntegerVector> ssIn = R_NilValue,
+                       Nullable<NumericVector> ssTauIn = R_NilValue,
+                       Nullable<NumericVector> ssVarIn = R_NilValue,
+                       bool locf = false,
+                       Nullable<IntegerVector> between = R_NilValue) {
   const int E = LCSIM_ETA_MAX;
   int n = t.size();
   int m = ncmt + oral0;
-  IntegerVector ss(n), ssCmt(n);
-  NumericVector ssTau(n), ssVar(n), linH(7);
+  IntegerVector ss = ssIn.isNull() ? IntegerVector(n) : IntegerVector(ssIn.get());
+  NumericVector ssTau = ssTauIn.isNull() ? NumericVector(n) : NumericVector(ssTauIn.get());
+  NumericVector ssVar = ssVarIn.isNull() ? NumericVector(n) : NumericVector(ssVarIn.get());
+  IntegerVector ssCmt(n);
+  NumericVector linH(7);
+  for (int i = 0; i < n && i < doseCmt.size(); i++) ssCmt[i] = doseCmt[i] < 0 ? 0 : doseCmt[i];
   IntegerMatrix calls(0, 2);
   lcSimCheck(n, m, ncmt, oral0, doseCmt, doseAmt, doseRate, theta, calls, linH,
              ss, ssTau, ssVar, ssCmt, NumericVector(0));
@@ -823,7 +986,10 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
   sim.t = t; sim.doseCmt = doseCmt; sim.doseAmt = doseAmt; sim.doseRate = doseRate;
   sim.theta = theta; sim.ss = ss; sim.ssTau = ssTau; sim.ssVar = ssVar; sim.ssCmt = ssCmt;
   sim.n = n; sim.ncmt = ncmt; sim.oral0 = oral0; sim.trans = trans; sim.m = m;
+  sim.locf = locf;
   sim.useB = true; sim.hPar = -1; sim.hStep = 0.0;
+  if (!between.isNull()) sim.between = as<std::vector<int> >(between.get());
+  sim.lhsInSolve = true;
   sim.forwardMax = 2;
   sim.neq = m + ncmt*(2*ncmt + oral0) + oral0;
   sim.h.assign(7, 0.0);
@@ -837,6 +1003,12 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
     C2s.push_back(NumericMatrix(n, E*E));
     out[p] = List::create(_["C1"] = C1s[p], _["C2"] = C2s[p]);
   }
+  // the solve's own calc_lhs pass drives the first layout (its reads are what
+  // rxode2's lhs store keeps)
+  NumericMatrix C1in(n, E), C2in(n, E*E);
+  if (!layouts.empty()) {
+    sim.lhsRow = [&](int i) { lcSimEtaRow(sim, i, layouts[0], C1in, C2in); };
+  }
   sim.bind();
   sim.solvePass(val);
   sim.ind._rxFlag = 11;
@@ -847,5 +1019,6 @@ List linCmtEtaCarrySim(NumericVector t, IntegerVector doseCmt, NumericVector dos
     }
   }
   sim.unbind();
-  return List::create(_["val"] = val, _["passes"] = out);
+  return List::create(_["val"] = val, _["passes"] = out,
+                      _["inSolve"] = List::create(_["C1"] = C1in, _["C2"] = C2in));
 }

@@ -330,10 +330,13 @@ static const double *linCmtNaBlock() {
   return blk;
 }
 
-// did a reset or a steady-state dose cancel the dosing record at sorted position at, as rxode2 tells it?
-static inline bool linCmtCancelled(rx_solving_options_ind *ind, int at, int wh0) {
-  double f;
-  return wh0 != EVID0_ONDOSE && _lcDoseRec != NULL && _lcDoseRec(ind, at, &f) == -2;
+// What the solve did with the dosing record at sorted position at, as rxode2 tells it: 1 applied, *f its f(); 0 not
+// applied (a reset or a steady-state dose cancelled it); -1 not known (or an rxode2 that does not tell).
+static inline int linCmtApplied(rx_solving_options_ind *ind, int at, double *f) {
+  *f = NA_REAL;
+  if (_lcDoseRec == NULL) return -1;
+  if (_lcDoseRec(ind, at, f) == -2) return 0;
+  return std::isnan(*f) ? -1 : 1;
 }
 
 // the kind of record the evid flag whI starts; -1: none
@@ -385,17 +388,24 @@ struct LinCmtDoseList {
     open.push_back(std::make_pair((int)rec.size(), raw));
   }
   // the record d at sorted position at; false: a kind the list does not follow (a steady-state dose)
-  bool add(int at, const linCmtDose& d, int n) {
+  bool add(int at, const linCmtDose& d, rx_solving_options *op, int n) {
     if (d.evid == 3) rec.push_back(lck::DoseRec{at, lck::DoseRec::RESET, 0, 0.0, 0.0, -1});
     if (d.cmt < 0 || d.cmt >= n || d.wh0 == EVID0_PHANTOM) return true;
-    // the record does nothing, as in the solve
-    if (linCmtCancelled(ind, at, d.wh0)) return true;
+    double f;
+    if (d.wh0 != EVID0_ONDOSE && linCmtApplied(ind, at, &f) == 0) return true;  // it does nothing, as in the solve
     const int raw = IND(ind, ix)[at];
     lck::DoseRec r{at, linCmtStarts(d.whI), d.cmt, getDose(ind, raw), 0.0, -1};
-    if (d.wh0 == EVID0_ONDOSE) r.type = lck::DoseRec::ON;
-    else if (d.wh0 == EVID0_OFF) r.type = lck::DoseRec::OFF;
-    else if (d.wh0 != EVID0_REGULAR) return false;
-    else if (r.type < 0 || r.type >= lck::DoseRec::FIXED_RATE) infusion(at, raw, r);
+    if (d.wh0 == EVID0_ONDOSE) {
+      r.type = lck::DoseRec::ON;
+      r.amt = 0.0;
+    } else if (d.wh0 == EVID0_OFF) {  // rxode2 holds a turned-off compartment at op->inits (not cmt(0))
+      r.type = lck::DoseRec::OFF;
+      r.amt = OPT(op, inits) != NULL ? OPT(op, inits)[OPT(op, linOffset) + d.cmt] : 0.0;
+    } else if (d.wh0 != EVID0_REGULAR) {
+      return false;
+    } else if (r.type < 0 || r.type >= lck::DoseRec::FIXED_RATE) {
+      infusion(at, raw, r);
+    }
     rec.push_back(r);
     return true;
   }

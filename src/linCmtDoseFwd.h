@@ -483,8 +483,8 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
                             const LinCmtAmtOps &o) {
   if (j < 0) return;
   LinCmtDoseFwd &d = b.fwd;
-  const int raw = IND(ind, ix)[j], off = OPT(op, linOffset);
-  const linCmtDose rec = linCmtDoseOf(ind, raw, off);
+  const int raw = IND(ind, ix)[j];
+  const linCmtDose rec = linCmtDoseOf(ind, raw, OPT(op, linOffset));
   if ((rec.evid == 3) != own) return;
   // the records rxode2 pushed for a steady state, and those of the table they replace: linCmtFwdDue() has them
   if ((raw < 0 && d.ss) || std::find(d.skip.begin(), d.skip.end(), raw) != d.skip.end()) return;
@@ -492,11 +492,10 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   if (rec.evid >= 100) linCmtFwdMode(d);
   LinCmtDoseFwd::Seq &s = *d.s;
   const size_t n0 = s.list.rec.size();
-  if (!s.list.add(j, rec, d.m)) { d.bad = true; return; }
+  if (!s.list.add(j, rec, op, d.m)) { d.bad = true; return; }
   if (s.list.rec.size() == n0) return;
   const lck::DoseRec r = s.list.rec.back();
   linCmtFwdJump(d, s, r, d.x, d.T, o);
-  if (r.type == lck::DoseRec::OFF) d.x(r.cmt) = OPT(op, inits)[off + r.cmt];  // where rxode2 holds it (not cmt(0))
   if (!own) return;
   d.due.clear();
   for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);

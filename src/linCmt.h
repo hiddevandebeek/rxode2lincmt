@@ -827,21 +827,7 @@ namespace stan {
       }
       template <typename T>
       lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka, int off) const {
-        lck::Micro<T> mc;
-        mc.ncmt = ncmt_;
-        mc.oral = oral0_;
-        mc.ka = ka;
-        mc.k10 = g(0, 1);
-        mc.k12 = ncmt_ > 1 ? g(1, 0) : T(0.0);
-        mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
-        mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
-        mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
-        mc.off = off;
-        if (off & 2) {
-          mc.h12 = mc.k12; mc.h13 = mc.k13;
-          mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0);
-        }
-        return mc;
+        return lck::microOf<T>(ncmt_, oral0_, g, ka, off);
       }
 
       // Everything the kernel needs of theta, built once per subject and theta.

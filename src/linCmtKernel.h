@@ -70,6 +70,24 @@ namespace lck {
     int off = 0;               // OFF_SS, or turned-off compartments (bit 0 depot, bit 1 central), their amounts held
     T h12 = T(0.0), h13 = T(0.0);  // central off: k12, k13 of the held amount (the ones above are then 0)
   };
+  // from the matrix macros2micros() gives
+  template <class T, class G> Micro<T> microOf(int ncmt, int oral, const G& g, const T& ka, int off) {
+    Micro<T> mc;
+    mc.ncmt = ncmt;
+    mc.oral = oral;
+    mc.ka = ka;
+    mc.k10 = g(0, 1);
+    mc.k12 = ncmt > 1 ? g(1, 0) : T(0.0);
+    mc.k21 = ncmt > 1 ? g(1, 1) : T(0.0);
+    mc.k13 = ncmt > 2 ? g(2, 0) : T(0.0);
+    mc.k31 = ncmt > 2 ? g(2, 1) : T(0.0);
+    mc.off = off;
+    if (off & 2) {
+      mc.h12 = mc.k12; mc.h13 = mc.k13;
+      mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0);
+    }
+    return mc;
+  }
 
   // double-double arithmetic for the cubic: near-confluent rates are roots of
   // a nearly double root, so the coefficients and p(x) must carry more than

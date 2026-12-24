@@ -11,7 +11,8 @@ character vector of capability names
 }
 \description{
 \itemize{
-\item \code{"compOff"}: a turned-off depot or central compartment is held empty, in the solve and every derivative.
+\item \code{"compOff"}: a turned-off depot or central compartment is held empty, in the solve and every derivative
+(listed only with an rxode2 that was built to tell which compartments are off).
 \item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{alag()} and to the logarithm of
 every modeled \code{f()}, \code{rate()} and \code{dur()} of a linear compartment (listed only with an rxode2 that tells the
 \code{f()} and the interval of a dosing record and numbers the solves).

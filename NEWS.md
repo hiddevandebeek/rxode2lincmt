@@ -2,6 +2,13 @@
 
 ## New features
 
+* A lag time far longer than the dosing interval of a steady-state dose made the `alag()` derivative list one dose per
+  interval of the lag: at an infinite lag without end, until all memory was used.  Only the doses that act before the
+  subject's last observation are listed now (infusions that never stop before it as one), and a lag or infusion length
+  that is not finite gives `NA`.
+* A steady-state dose given while central is turned off (`ss = 1`, `2`) filled central from the closed form (the same
+  model written as ODEs: empty).  Only the depot fills now.
+
 * A per-dose derivative of `f()`, `alag()`, `rate()` or `dur()` is `NA` when the row where the dose acts
   reads other covariates than the dose record (for instance a covariate that changes inside the lag
   window); it was a wrong number.  Likewise while a modeled `rate()` or `dur()` infusion runs over a data record

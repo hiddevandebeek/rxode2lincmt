@@ -1444,7 +1444,7 @@ namespace stan {
       // over dt that followed it (type linCmtNormal), from the parameters th
       // with the 1 + oral0 rates in force.
       struct etaSsStage {
-        int type, cmt;
+        int type, cmt, off;  // off: off_ of the call
         double var, tau, dt;
         double rate[2];
         double th[7];
@@ -1454,15 +1454,14 @@ namespace stan {
       // p(eta) (linCmtEtaStep's G, GG).  No prior amounts enter.  A bolus steady
       // state is linear in its amount: R1/R2 (NULL for none) are the eta gradient
       // and Hessian of the amount relative to the solved one (a modeled
-      // bioavailability).  With central off (off_, as for the record's row) only
-      // the depot fills.  Leaves the kernel set up for a normal step.
+      // bioavailability).  With central off only the depot fills.  Leaves the
+      // kernel set up for a normal step.
       void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                            int nE, int eMax, const double *G, const double *GG,
                            const std::vector<etaSsStage>& st,
                            const double *R1, const double *R2,
                            double *Aout, double *S1out, double *S2out) {
-        const int off = off_;
-        off_ = (off & 2) ? lck::OFF_SS : 0;
+        off_ = st[0].off;    // of the closed form: 0 or OFF_SS
         etaChunks(nE, [&](auto nm, const int *dirs, int w) {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
@@ -1486,7 +1485,7 @@ namespace stan {
             for (int i = oral0_; off_ == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
           });
         });
-        off_ = off;
+        off_ = 0;
         type_ = linCmtNormal;
         rate_ = NULL;
       }

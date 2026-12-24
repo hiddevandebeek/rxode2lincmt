@@ -1029,13 +1029,15 @@ namespace lck {
 
   // the number of compartments fixed, so the loops unroll
   template <int n> bool propModalN(Prop<double>& p, const Disp<double>& d, int need, double t) {
-    if (t > 0.0 && t * (need ? d.gap0 : d.gap) >= ZTH) {
+    // a depot infusion is one difference more than the other inputs: wider gaps
+    const double lim = need & RATE_D ? 5.0 * ZTH : ZTH;
+    if (t > 0.0 && t * (need ? d.gap0 : d.gap) >= lim) {
       propSepN<n>(p, d, need, t);  // cheaper than the series
       return true;
     }
     if (!(t >= 0.0 && d.fastD * t <= 1.0)) return false;
     // -ka far from the rates: the series over the rates only, so as short as they are slow
-    const bool far = d.mc.oral && d.gapA * t >= ZTH;
+    const bool far = d.mc.oral && d.gapA * t >= lim;
     if (!far && d.mc.oral && !(d.fast * t <= 1.0)) return false;
     propSeries<n>(p, d, need, t, d.mc.oral && !far);
     if (far) kaNodes<n>(p, d, need, t);

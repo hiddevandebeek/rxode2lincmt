@@ -856,6 +856,7 @@ namespace lck {
       reverse(row(dt, b[0], b[1]), y, u);
     }
     void forwardSeg(const DoseSeg& a, St& y) {
+      if (a.dt == 0.0) return;
       if (a.off == 0) { stepForward(a.dt, q.rate(a.b), y); return; }
       ObsSweep& h = system(a.off);
       St z = states(h.fromMain, y);
@@ -863,6 +864,7 @@ namespace lck {
       y = states(h.toMain, z);
     }
     void reverseSeg(const DoseSeg& a, const St& y, Cs& u) {
+      if (a.dt == 0.0) return;
       if (a.off == 0) { stepReverse(a.dt, q.rate(a.b), y, u); return; }
       ObsSweep& h = system(a.off);
       costates(h.toMain, u);

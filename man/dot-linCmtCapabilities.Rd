@@ -24,6 +24,7 @@ own, is seeded on the last row at or before it.
 compartment.
 \item \code{"adjApplied"}: the sweep scales a record by the \code{f()} the solve applied, multiply records included (the first
 kernels with \code{"adjEvents"} applied a multiply record without it, so the gradient was silently wrong).
+\item \code{"compOff"}: a turned-off depot or central compartment is held empty, in the solve and every derivative.
 \item \code{"doseSens"}: \code{linCmtB(which1 = -16)} gives the sensitivity to every modeled \code{alag()} and to the logarithm of
 every modeled \code{f()}, \code{rate()} and \code{dur()} of a linear compartment (listed only with an rxode2 that tells the
 \code{f()} and the interval of a dosing record and numbers the solves).

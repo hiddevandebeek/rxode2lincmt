@@ -31,7 +31,7 @@
   .wA <- matrix(rnorm(.no * .m), .m)
   .o <- .run(.x, .wH, .wA)
   .g <- matrix(0, .no, .m)
-  .H <- matrix(0, .m, .m)
+  .hess <- matrix(0, .m, .m)
   .p <- numeric(.m)
   for (.i in seq_len(.m)) {
     # points and weights of a difference of the fourth order
@@ -43,11 +43,11 @@
     .sum <- function(what) Reduce(`+`, Map(function(u, w) u[[what]] * w, .u, .w)) / .h
     .g[, .i] <- .sum("y")
     .dg <- .sum("g")
-    .H[, .i] <- colSums(.wH * .dg)
+    .hess[, .i] <- colSums(.wH * .dg)
     .p[.i] <- sum(t(.wA) * .dg)
   }
   .rel <- function(a, b) max(abs(a - b)) / max(abs(b))
-  c(g = .rel(.o$g, .g), H = .rel(.o$H, .H), p = .rel(.o$p, .p), sym = .rel(.o$H, t(.o$H)))
+  c(g = .rel(.o$g, .g), H = .rel(.o$H, .hess), p = .rel(.o$p, .p), sym = .rel(.o$H, t(.o$H)))
 }
 
 test_that("estimated f(), alag(), rate() and dur(): derivatives equal central differences", {

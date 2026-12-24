@@ -58,6 +58,10 @@
   It is taken on the row where the dose acts: a covariate in it must not change between a lagged dose's data time
   and the time it is given.
 
+* Solves of `linCmt()` without sensitivities are much faster than after the one-kernel change: the value
+  rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
+  where the rates are well apart.
+
 ## Performance
 
 - The lag reads of `linCmtB()` (`which1 = -3`, `-9`, `-12` to `-14`) are no

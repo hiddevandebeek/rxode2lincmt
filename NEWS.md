@@ -3,11 +3,18 @@
 ## New features
 
 * A lag time far longer than the dosing interval of a steady-state dose made the `alag()` derivative list one dose per
-  interval of the lag: at an infinite lag without end, until all memory was used.  Only the doses that act before the
-  subject's last observation are listed now (infusions that never stop before it as one), and a lag or infusion length
-  that is not finite gives `NA`.
+  interval of the lag: at an infinite lag without end, until all memory was used.  A regimen is one entry now, whatever
+  the lag or infusion length (a dose after the last observation finds it too), and a length that is not finite gives
+  `NA`.
 * A steady-state dose given while central is turned off (`ss = 1`, `2`) filled central from the closed form (the same
-  model written as ODEs: empty).  Only the depot fills now.
+  model written as ODEs: empty).  Only the depot fills now, in the values, the derivatives and the eta carry.
+* The dose derivatives (`which1 = -16`) of a subject solved a second time, as a fit does, start again: they could be
+  `NA` or those of the solve before.  They are also right after a reset that sets the time back (a second period), and
+  for two steady states at one time.
+* The eta carry (`which1 = -30` to `-38`): a compartment turned off starts again from 0; `ss = 2` as the subject's
+  first record no longer counts a modeled `f()` twice; a steady state takes its own record's derivatives with
+  `covsInterpolation = "locf"`; a second-order `f()` on an infusion gives `NA`, not 0.
+* The second derivatives (`-20`, `-21`) of an oral model after `ss = 2` as the first record had a step too many.
 
 * A per-dose derivative of `f()`, `alag()`, `rate()` or `dur()` is `NA` when the row where the dose acts
   reads other covariates than the dose record (for instance a covariate that changes inside the lag

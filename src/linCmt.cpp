@@ -4395,6 +4395,14 @@ static inline void linCmtBoffAdvance(linCmtBind &wsp, rx_solving_options_ind *in
   wsp.offAt[idx] = (unsigned char)(1 + lc.off_);
 }
 
+// What the reads after the advance to record idx go by: the turned-off compartments and the parameters.
+static inline void linCmtBadvanceKeep(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
+                                      stan::math::linCmtStan &lc, int idx, int oral0,
+                                      const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
+  linCmtBoffAdvance(wsp, ind, op, lc, idx, oral0);
+  linCmtBsolveThSet(wsp, ind, idx, lc.off_, theta);
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -4418,10 +4426,9 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcBump(linCmtValCompN);
   const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
   lcb.lc.setDt(dt);
-  if (!probe) linCmtBoffAdvance(wsp, ind, op, lcb.lc, idx, oral0);
   // a repeated read of this step is recorded already
   if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, wsp.seqRec, dt, r, oral0, lcb.lc.off_, theta);
-  if (!probe) linCmtBsolveThSet(wsp, ind, idx, lcb.lc.off_, theta);
+  if (!probe) linCmtBadvanceKeep(wsp, ind, op, lcb.lc, idx, oral0, theta);
   bool adRow = RXS(rx, ndiff) != 0 && IND(ind, linCmtHparIndex) < -1;
   const bool hessDone = !probe && linCmtBhessStep(lcb, wsp, rx, ind, op, idx, ncmt, oral0, adRow, theta);
   if (adRow) {

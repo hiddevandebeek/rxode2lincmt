@@ -540,7 +540,7 @@ typedef struct linCmtBind_s {
   } etaEntry;
   // carry to replay (linCmtBssRecord): state 0 none, 1 recorded, 2 solved
   // without a closed form (iterated): seq has its last two advances, end the
-  // amounts it ended in (linCmtBssPeriodic).  An added
+  // amounts it ended in (linCmtBssStages).  An added
   // steady state (ss = 2) also needs the interval before it: its parameters
   // and rates, which the steady-state calls overwrite in solveTh and the rate
   // cache (linCmtBssPrior).
@@ -4829,11 +4829,17 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
 
 typedef std::vector<stan::math::linCmtStan::etaSsStage> lcSsSeq;
 
-// The closed form of the steady state that rxode2 iterated at record idx, from its last cycle: a bolus and one interval,
-// or an infusion for part of the interval on top of a constant rate (`base`, from infusions longer than the interval).
-// false: another kind of cycle, or an rxode2 that does not tell the record's f() and interval.
-static bool linCmtBssPeriodic(const linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind, rx_solving_options *op,
-                              int idx, lcSsSeq &seq, lcSsSeq &base) {
+// The stages of record idx's steady state: those recorded, or of one that rxode2 iterated (state 2) the closed form,
+// from its last cycle: a bolus and one interval,
+// or an infusion for part of the interval.  false: another kind of cycle (an infusion longer than the interval: those
+// before the record stop between the records the carry is called at), or an rxode2 that does not tell the record's f()
+// and interval.
+static bool linCmtBssStages(const linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind, rx_solving_options *op,
+                              int idx, lcSsSeq &seq) {
+  if (rec.state != 2) {
+    seq = rec.seq;
+    return true;
+  }
   if (_lcIndSolveNo == NULL || _lcDoseRec == NULL || _lcIndIi == NULL || rec.seq.empty()) return false;
   int wh, cmt, wh100, whI, wh0;
   const int raw = IND(ind, ix)[idx];
@@ -4843,8 +4849,9 @@ static bool linCmtBssPeriodic(const linCmtBind::ssRec_s &rec, rx_solving_options
   stan::math::linCmtStan::etaSsStage a = rec.seq[0], b = rec.seq.back();
   a.tau = b.tau = ii;
   a.off = b.off = (b.off & 2) ? lck::OFF_SS : 0;
+  if (b.rate[0] != 0.0 || b.rate[1] != 0.0) return false;
   if (whI == EVIDF_NORMAL) {
-    if (!whole(b.dt) || b.rate[0] != 0.0 || b.rate[1] != 0.0) return false;
+    if (!whole(b.dt)) return false;
     double f = 1.0;
     _lcDoseRec(ind, idx, &f);
     a = b;
@@ -4857,10 +4864,7 @@ static bool linCmtBssPeriodic(const linCmtBind::ssRec_s &rec, rx_solving_options
   if (rec.seq.size() != 2 || !whole(a.dt + b.dt)) return false;
   a.type = linCmtSsInf;
   a.var = a.dt;
-  for (int i = 0; i < 2; i++) a.rate[i] -= b.rate[i];
   seq = {a};
-  b.type = linCmtSsInf8;
-  if (b.rate[0] != 0.0 || b.rate[1] != 0.0) base = {b};
   return true;
 }
 
@@ -4896,31 +4900,27 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     int idx, int m, int nE, const lcEtaModel &cur,
                                     double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
-  const bool iterated = rec.state == 2;
-  lcSsSeq seq, base;
-  if (!iterated) seq = rec.seq;
-  else if (!linCmtBssPeriodic(rec, ind, op, idx, seq, base)) { wsp.etaValid = 0; return; }
+  lcSsSeq seq;
+  if (!linCmtBssStages(rec, ind, op, idx, seq)) {
+    wsp.etaValid = 0;
+    return;
+  }
+  std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
   const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, false);  // the record's own, also with locf
   for (const stan::math::linCmtStan::etaSsStage &s : rec.seq) {
     if (!linCmtSameBitsN(s.th, md.th.data(), (int)md.th.size())) wsp.etaValid = 0;
   }
-  std::vector<double> R1, R2;
   linCmtBetaSsRatio(wsp, ind, op, idx, m, nE, seq[0], R1, R2);
   if (!wsp.etaValid) return;
-  LinCmtDoseFwd::Vec found = LinCmtDoseFwd::Vec::Zero(m);
-  for (const lcSsSeq *q : {&seq, &base}) {
-    if (q->empty()) continue;
-    double As[4] = {0, 0, 0, 0};
-    std::vector<double> S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
-    lc.linCmtEtaSsStep(md.th, nE, wsp.etaE, md.G, md.GG, *q,
-                       R1.empty() ? NULL : R1.data(), R2.empty() ? NULL : R2.data(),
-                       As, S1s.data(), S2s.data());
-    for (int i = 0; i < m; i++) found(i) += As[i];
-    for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
-    for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];
-  }
-  if (iterated && !linCmtFwdSame(found, rec.end, true)) wsp.etaValid = 0;  // stopped before it was one
-  for (int i = 0; i < m; i++) An[i] += found(i);
+  double As[4] = {0, 0, 0, 0};
+  lc.linCmtEtaSsStep(md.th, nE, wsp.etaE, md.G, md.GG, seq,
+                     R1.empty() ? NULL : R1.data(), R2.empty() ? NULL : R2.data(),
+                     As, S1s.data(), S2s.data());
+  // stopped before it was one?
+  if (rec.state == 2 && !linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(As, m), rec.end, true)) wsp.etaValid = 0;
+  for (int i = 0; i < m; i++) An[i] += As[i];
+  for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
+  for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];
 }
 
 // One step of the carry to record idx: its interval, unless a steady state

@@ -95,7 +95,8 @@ namespace lck {
     // w: the weights of the record that started the infusion
     struct Inf { bool on = false; int cmt = 0; double r = 0.0, r1[4], r2[4][4], t1[4], t2[4][4], t0 = 0.0, F = 1.0;
                  std::vector<double> w;
-                 int reread = -1; double n = 1.0; };  // a modeled infusion: DOSE_RATE or DOSE_DUR; n equal ones
+                 int reread = -1;                        // a modeled infusion: DOSE_RATE or DOSE_DUR
+                 double n = 1.0, every = 0.0; };         // n equal ones, t0 the oldest's, the next `every` later
     std::vector<Inf> inf;                               // per record: the infusion it started
     int cur = 0;                                        // the running rates
     double clock = 0.0;
@@ -211,11 +212,15 @@ namespace lck {
     void stopOf(const DoseRec& r, DoseEv& e) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
       if (r.on < 0 || !inf[r.on].on) return;
-      Inf f = inf[r.on];
-      inf[r.on].on = false;
-      if (fixedRate[r.on]) f.t1[DOSE_F] = (clock - f.t0) / (relative ? 1.0 : f.F);
-      addRate(f, -f.n);
-      lanes(e, f.w.data(), f.t1, f.t2, none, none);
+      const Inf f = inf[r.on];
+      Inf &left = inf[r.on];                            // the oldest of n equal ones stops
+      left.on = (left.n -= 1.0) > 0.0;
+      left.t0 += left.every;
+      double t1[4];
+      std::copy(f.t1, f.t1 + 4, t1);
+      if (fixedRate[r.on]) t1[DOSE_F] = (clock - f.t0) / (relative ? 1.0 : f.F);
+      addRate(f, -1.0);
+      lanes(e, f.w.data(), t1, f.t2, none, none);
     }
   public:
     // lane, value: the subject's lanes and the values of the dose parameters among them.  dirs > 0: the m = dirs
@@ -261,11 +266,12 @@ namespace lck {
     double now() const { return clock; }
     const double *rateNow() const { return q.rate(cur); }
     // an infusion that started `age` ago, in a state that holds it already (a steady state); one record, as event().
-    // n: that many equal ones as one, for those that never stop in the steps that follow
-    void running(const DoseRec& r, double age, double n = 1.0) {
+    // n: that many equal ones as one, each `every` younger than the one before; each has its stop
+    void running(const DoseRec& r, double age, double n = 1.0, double every = 0.0) {
       Inf f = start(r);
       f.t0 = clock - age;
       f.n = n;
+      f.every = every;
       addRate(f, n);
       inf.push_back(f);
       fixedRate.push_back(r.type == DoseRec::FIXED_RATE);

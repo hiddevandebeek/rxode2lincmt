@@ -6,6 +6,13 @@
   aborted) at a steady-state infusion: the rates rxode2 evaluates at a dose it pushed itself, which has no record, read
   outside the solved rows.  Such calls, and those of rxode2's look at the rates around an added steady state, now change
   nothing in what `linCmtB()` keeps.
+  The same holds for the rates it evaluates at the start and stop of an infusion's phase in a steady state: the second
+  derivatives of such a model, solved cycle by cycle, continued from those calls and were wrong.
+  They are now those of the last cycle's fixed point, as rxode2 accelerates the cycles
+  (`ssMethod = "anderson"`): `NA` when it stops before the steady state is reached.
+* The eta carry reads `NA` with `covsInterpolation = "midpoint"` where a covariate changes and only the derivatives,
+  not the values, of the parameters show it (`cl = tv + eta * WT` at `eta = 0`); it took the derivatives of one of the
+  two records.
 
 * A lag time far longer than the dosing interval of a steady-state dose made the `alag()` derivative list one dose per
   interval of the lag: at an infinite lag without end, until all memory was used.  A regimen is one entry now, whatever

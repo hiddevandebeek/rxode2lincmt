@@ -552,9 +552,19 @@ typedef struct linCmtBind_s {
   lck::TapeSs tapeSs;
   std::vector<lck::TapeRow> tape;
   // where the running advance starts from: a record's block, -1 zeros, -2 hessEntry (the block
-  // the advance itself overwrites)
+  // the advance itself overwrites), -3 not known (NA)
   int hessFrom = -1;
   std::vector<double> hessEntry;
+  // The advances of the running cycle of a steady state that rxode2 iterates, at record hessCycRec: what
+  // each starts from (amounts, then their Jacobian) and its interval (linCmtBhessCycle()).  hessCut: rxode2 went
+  // on from other amounts than those the last advance ended in, and the Hessians kept are not theirs.
+  struct hessStage_s {
+    double from, dt, rate[2], a[RX_LINCMT_ORIGIN_MAX*8];
+    int off;
+  };
+  std::vector<hessStage_s> hessCyc;
+  int hessCycRec = -1;
+  bool hessCut = false;
   // Where rxode2 is in this subject's solve (linCmtBseqNote()): ind->solvedIdx at the last call,
   // then the advance being taken.  One record can take several: the pieces between doses rxode2
   // pushed into its interval, and the passes of a steady state.
@@ -566,6 +576,12 @@ typedef struct linCmtBind_s {
   // the value read again after a sentinel: the histories of the steps (ssRec) have it.
   bool sameStep = false;
   double seqPrior = NAN, seqA[RX_LINCMT_ORIGIN_MAX] = {0};
+  // rxode2's preSolve() starts an advance: it sets ind->linCmtAlast, ind->tprior and ind->tout, and in a
+  // steady state calls linCmtBindFree().  The first and last of the running one, and whether that call
+  // came since (linCmtBnoAdvance())
+  const double *seqAt = NULL;
+  double seqTout = NAN;
+  bool seqNew = true;
   // the infusion rates in force after each record's own events (linCmtBrateAfter())
   std::vector<double> rateAfter;
   std::vector<unsigned char> rateAfterHave;
@@ -722,10 +738,12 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.hessLast = b->hessLast;
       keep.hessFrom = b->hessFrom;
       keep.hessEntry.swap(b->hessEntry);
+      keep.hessCyc.swap(b->hessCyc); keep.hessCycRec = b->hessCycRec; keep.hessCut = b->hessCut;
       keep.seqSolved = b->seqSolved; keep.seqRec = b->seqRec; keep.seqSs = b->seqSs; keep.seqDoSS = b->seqDoSS;
       keep.seqFirstDone = b->seqFirstDone;
       keep.solveNo = b->solveNo;
-      keep.seqPrior = b->seqPrior;
+      keep.seqPrior = IND(ind, tprior); keep.seqTout = IND(ind, tout);
+      keep.seqAt = b->seqAt;
       memcpy(keep.seqA, b->seqA, sizeof(keep.seqA));
       keep.rateAfter.swap(b->rateAfter); keep.rateAfterHave.swap(b->rateAfterHave);
       keep.hessUnsupported = b->hessUnsupported;
@@ -3828,6 +3846,127 @@ static inline void linCmtBhessKeep(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (Hprev != NULL) wsp.hessAdd.assign(Hprev, Hprev + wsp.hessStride);
 }
 
+// The advances of a cycle, from the amounts and Jacobian each started from (unit < 0), or from one unit of the
+// amount unit alone.  H: the Hessians the cycle starts from (NULL: zeros).  The last advance's amounts are in fx, its
+// Hessians in out.
+static void linCmtBhessCycleRun(stan::math::linCmtStan &lc, std::vector<linCmtBind::hessStage_s> cyc,
+                                const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int unit, const double *H,
+                                Eigen::Matrix<double, Eigen::Dynamic, 1> &fx, std::vector<double> &out) {
+  const int m = lc.ncmt_ + lc.oral0_, n = 2*lc.ncmt_ + lc.oral0_;
+  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
+  std::vector<double> in;
+  for (size_t i = 0; i < cyc.size(); ++i) {
+    linCmtBind::hessStage_s &st = cyc[i];
+    if (unit >= 0) {
+      std::fill(st.a, st.a + RX_LINCMT_ORIGIN_MAX*8, 0.0);
+      st.rate[0] = st.rate[1] = 0.0;
+      if (i == 0) st.a[unit] = 1.0;
+      else std::copy(fx.data(), fx.data() + m, st.a);
+    }
+    lc.off_ = st.off;
+    lc.setDt(st.dt);
+    lc.setPtr(st.a, st.rate, NULL);
+    lc.linCmtFwdHess(th, H, true, fx, J, out.data(), out.data() + (size_t)m*n*n);
+    in = out;
+    H = in.data();
+  }
+}
+
+// Does the cycle end in the Jacobian it started from?  A dose leaves the Jacobian as it is.
+static inline bool linCmtBhessClosed(const std::vector<linCmtBind::hessStage_s> &cyc, const double *end, int m,
+                                     int nJ) {
+  double big = 0.0;
+  for (int j = m; j < m + nJ; ++j) big = std::max(big, std::fabs(end[j]));
+  for (int j = m; j < m + nJ; ++j) {
+    if (!(std::fabs(cyc[0].a[j] - end[j]) <= 1e-5*std::fabs(end[j]) + 1e-6*big)) return false;
+  }
+  return true;
+}
+
+// The Hessians of an iterated steady state, once its cycle has closed: H = P H + g, with P the cycle's
+// propagator and g the Hessians a cycle from zeros ends in.  rxode2 accelerates the iteration (ssMethod = "anderson"):
+// it moves the amounts and their Jacobian between cycles, and the Hessians, which it does not know, do not follow.
+static void linCmtBhessCycle(linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int ncmt, int oral0,
+                             int trans) {
+  std::vector<linCmtBind::hessStage_s> cyc;
+  cyc.swap(wsp.hessCyc);
+  const int rec = wsp.hessCycRec, m = ncmt + oral0, n = 2*ncmt + oral0;
+  // more: no cycle of a dosing interval but a constant infusion's steps
+  if (cyc.empty() || cyc.size() > 4 || rec >= (int)wsp.hessHave.size() || wsp.hessHave[rec] != 1) return;
+  const double *end = IND(ind, linCmtSave);
+  if (!linCmtSameBits(end[oral0], wsp.hessCen[rec]) || !linCmtBhessClosed(cyc, end, m, ncmt*n + oral0)) return;
+  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, RXS(rx, ndiff));
+  const Eigen::Matrix<double, Eigen::Dynamic, 1> th =
+    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> >(&wsp.hessTh[(size_t)rec*7], n);
+  Eigen::Matrix<double, Eigen::Dynamic, 1> fx;
+  std::vector<double> out(wsp.hessStride);
+  Eigen::MatrixXd P(m, m);
+  for (int c = 0; c < m; ++c) {
+    linCmtBhessCycleRun(lc, cyc, th, c, NULL, fx, out);
+    P.col(c) = -fx;
+    P(c, c) += 1.0;
+  }
+  double *slot = &wsp.hessHist[(size_t)rec*wsp.hessStride];
+  typedef Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> > rows;
+  linCmtBhessCycleRun(lc, cyc, th, -1, NULL, fx, out);
+  rows g(out.data(), m, n*n);
+  for (int c = 0; c < m; ++c) {
+    if (P.row(c).cwiseAbs().maxCoeff() != 0.0) continue;
+    P(c, c) = 1.0;  // turned off: held as it is
+    g.row(c) = rows(slot, m, n*n).row(c);
+  }
+  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> H = P.partialPivLu().solve(g);
+  if (!H.allFinite()) return;
+  linCmtBhessCycleRun(lc, cyc, th, -1, H.data(), fx, out);
+  std::copy(out.begin(), out.end(), slot);
+  wsp.hessCut = false;
+}
+
+// The steady state is complete: its last cycle, and NA when the Hessians did not follow it
+static inline void linCmtBhessCycleEnd(linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int ncmt, int oral0,
+                                       int trans) {
+  linCmtBhessCycle(wsp, rx, ind, ncmt, oral0, trans);
+  if (wsp.hessCut && wsp.hessCycRec < (int)wsp.hessHave.size()) wsp.hessHave[wsp.hessCycRec] = 2;
+  wsp.hessCut = false;
+}
+
+// Is this an advance of a steady state that rxode2 iterates, not one of its closed forms?
+static inline bool linCmtBhessIterates(rx_solving_options_ind *ind) {
+  return IND(ind, doSS) && IND(ind, linSS) == linCmtNormal;
+}
+
+// Before a new advance (record idx): the steady state before it is complete, or its clock is back at the start
+static inline void linCmtBhessCycleBefore(linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
+                                          int ncmt, int oral0, int trans) {
+  if (wsp.sameStep) return;
+  if (!linCmtBhessIterates(ind) || idx != wsp.hessCycRec) {
+    linCmtBhessCycleEnd(wsp, rx, ind, ncmt, oral0, trans);
+  } else if (!wsp.hessCyc.empty() && IND(ind, tprior) <= wsp.hessCyc.back().from) {
+    linCmtBhessCycle(wsp, rx, ind, ncmt, oral0, trans);
+  }
+}
+
+// An advance of an iterated steady state, kept in its cycle.  Does a new one start from what the last one ended in
+// (ind->linCmtSave)?  Without a Jacobian it starts from nothing.
+static inline void linCmtBhessCycleNext(linCmtBind &wsp, rx_solving_options_ind *ind, int idx,
+                                        const stan::math::linCmtStan &lc) {
+  if (!wsp.sameStep) {
+    const int m = lc.ncmt_ + lc.oral0_, nJ = lc.ncmt_*(2*lc.ncmt_ + lc.oral0_) + lc.oral0_;
+    const double *a = lc.A_, *J = a + m;
+    if (std::all_of(J, J + nJ, [](double x) { return x == 0.0; })) {
+      wsp.hessFrom = -1;
+      wsp.hessCut = false;
+    } else if (!std::equal(J, J + nJ, IND(ind, linCmtSave) + m)) {
+      wsp.hessCut = true;
+    }
+    linCmtBind::hessStage_s st = {IND(ind, tprior), 0.0, {lc.rate_[0], lc.oral0_ ? lc.rate_[1] : 0.0}, {0}, lc.off_};
+    std::copy(a, a + m + nJ, st.a);
+    wsp.hessCycRec = idx;
+    if (wsp.hessCyc.size() < 5) wsp.hessCyc.push_back(st);
+  }
+  if (!wsp.hessCyc.empty()) wsp.hessCyc.back().dt = lc.dt_;
+}
+
 // A row linCmtB() restores: serve the record's Hessians.  hessHave is 1 for
 // a solved record, 2 for one marked NA; a record that inherits from an NA
 // one is NA too.  With nothing solved yet the record is still at the
@@ -3841,6 +3980,7 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
                                       int ncmt, int oral0,
                                       Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (!linCmtHessOn(lcb, rx)) return;
+  if (!IND(ind, doSS)) linCmtBhessCycleEnd(wsp, rx, ind, ncmt, oral0, lcb.lc.trans_);
   linCmtBhessAdd(wsp, ind);
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   int from = linCmtBhessFrom(wsp, ind, idx);
@@ -3903,8 +4043,11 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
   wsp.hessLast = -1;
   wsp.hessUnsupported = -1;
   wsp.hessAddIdx = -1;
+  wsp.hessCyc.clear();
+  wsp.hessCut = false;
   std::fill(wsp.solveThHave.begin(), wsp.solveThHave.end(), (unsigned char)0);
   wsp.seqSolved = wsp.seqRec = -1;
+  wsp.seqAt = NULL;
   wsp.seqFirstDone = false;
   wsp.rateIdx = -1;
   wsp.memoIdx = wsp.liteIdx = -1;
@@ -3961,15 +4104,44 @@ static inline bool linCmtBnewSolve(const linCmtBind &wsp, rx_solving_options_ind
 // advance and the steady state after it can agree in all of these.
 static inline bool linCmtBseqStep(linCmtBind &wsp, rx_solving_options_ind *ind, int rec,
                                   const double *a, int m) {
-  bool same = rec == wsp.seqRec && IND(ind, linSS) == wsp.seqSs &&
+  const bool ss = IND(ind, doSS);
+  bool same = !(ss && wsp.seqNew) && rec == wsp.seqRec && IND(ind, linSS) == wsp.seqSs &&
     (int)IND(ind, doSS) == wsp.seqDoSS && linCmtSameBits(IND(ind, tprior), wsp.seqPrior);
   for (int j = 0; same && IND(ind, doSS) && j < m; ++j) same = linCmtSameBits(a[j], wsp.seqA[j]);
   wsp.seqRec = rec;
   wsp.seqSs = IND(ind, linSS);
   wsp.seqDoSS = (int)IND(ind, doSS);
   wsp.seqPrior = IND(ind, tprior);
+  if (!ss) wsp.seqTout = IND(ind, tout);  // the model moves it in a steady state
+  wsp.seqAt = IND(ind, linCmtAlast);
+  wsp.seqNew = false;
   std::copy(a, a + m, wsp.seqA);
   return !same;
+}
+
+// Has preSolve() started an advance since the last one noted here?
+static inline bool linCmtBadvanceNew(const linCmtBind &wsp, rx_solving_options_ind *ind, bool ss) {
+  if (ss) return wsp.seqNew;
+  return IND(ind, linCmtAlast) != wsp.seqAt || !linCmtSameBits(IND(ind, tprior), wsp.seqPrior) ||
+    !linCmtSameBits(IND(ind, tout), wsp.seqTout);
+}
+
+// Does the model's right-hand side (or its Jacobian) run outside an advance?  rxode2 evaluates it at a dose's own
+// record too (the jumps of its event sensitivities, an infusion's phases of a steady state): the advance before is
+// complete then, the amounts it started from replaced by those it ended in, and preSolve() has started no other.
+static inline bool linCmtBnoAdvance(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int m) {
+  const bool ss = IND(ind, doSS);
+  const int flag = IND(ind, _rxFlag);
+  if ((flag != 1 && flag != 2) || (!ss && IND(ind, solvedIdx) >= idx)) return false;
+  const double *a = IND(ind, linCmtAlast);
+  if (a == NULL) return true; // before the solve's first
+  if (_lcIndSolveNo == NULL && IND(ind, linCmtOriginIdx) == -1) return false; // linCmtBsolveInfer() sees it first
+  if (linCmtBadvanceNew(wsp, ind, ss)) return false;
+  if (ss && !wsp.seqDoSS) return true;
+  for (int j = 0; j < m; ++j) {
+    if (!linCmtSameBits(a[j], wsp.seqA[j])) return true;
+  }
+  return false;
 }
 
 static inline void linCmtBrateAfterSet(linCmtBind &wsp, rx_solving_options_ind *ind,
@@ -4073,8 +4245,8 @@ static inline const double *linCmtBhessPrev(const linCmtBind &wsp) {
 // one advance keeps what that one started from.
 static inline void linCmtBhessFromSet(linCmtBind &wsp, const double *slot, int idx) {
   if (wsp.sameStep) return;
-  wsp.hessFrom = (wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() &&
-                  wsp.hessHave[wsp.hessLast] == 1) ? wsp.hessLast : -1;
+  const int have = wsp.hessLast >= 0 && wsp.hessLast < (int)wsp.hessHave.size() ? wsp.hessHave[wsp.hessLast] : 0;
+  wsp.hessFrom = have == 1 ? wsp.hessLast : have == 2 ? -3 : -1;
   if (wsp.hessFrom == idx) {
     wsp.hessEntry.assign(slot, slot + wsp.hessStride);
     wsp.hessFrom = -2;
@@ -4094,6 +4266,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (wsp.hessUnsupported < 0) {
     wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
   }
+  linCmtBhessCycleBefore(wsp, rx, ind, idx, ncmt, oral0, lcb.lc.trans_);
   linCmtBhessAdd(wsp, ind);
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
@@ -4113,6 +4286,14 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // record's own slot, which the step overwrites, so that is copied first; a
   // repeated call of one advance starts from the same Hessians.
   linCmtBhessFromSet(wsp, slot, idx);
+  if (linCmtBhessIterates(ind)) linCmtBhessCycleNext(wsp, ind, idx, lcb.lc);
+  if (wsp.hessFrom == -3) {
+    if (IND(ind, doSS)) wsp.hessUnsupported = 1;  // an added steady state would lose it
+    wsp.hessHave[idx] = 2;
+    wsp.hessCur = -1;
+    wsp.hessLast = idx;
+    return false;
+  }
   const double *Hprev = linCmtBhessPrev(wsp);
   std::vector<double> HprevCopy;
   if (wsp.hessFrom >= 0 &&
@@ -4658,6 +4839,19 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return val;
 }
 
+// A call that is no step of the solve (linCmtBsolveNo(), linCmtBnoAdvance()) changes nothing.  A read of the row
+// standing in the thread slot is answered from it, anything else with the concentration of the amounts just solved.
+static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, rx_solve *rx, rx_solving_options_ind *ind, int ncmt, int oral0,
+                                          int which1, int which2, int trans, double p1, double v1, double p2,
+                                          double p3, double p4, double p5, double ka) {
+  double out;
+  if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) && linCmtBread(lcb, which1, which2, &out)) return out;
+  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
+  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  return IND(ind, linCmtSave)[oral0] / lc.getVc(th);
+}
+
 // linCmtB() past the value memo: sentinels and reads, a reshape, the thin
 // value path and the row solve.  Kept out of line so the memo hit -- most of
 // the calls a fit makes -- does not pay this frame.
@@ -4682,6 +4876,9 @@ static LINCMT_NOINLINE double linCmtBbody(linB_t &lcb, linCmtBind &wsp, rx_solve
   } else {
     // linCmtB() already missed the value memo
     lcb.lc.setSsType(IND(ind, linSS));
+  }
+  if (linCmtBnoAdvance(wsp, ind, idx, ncmt + oral0)) {
+    return linCmtBlook(lcb, rx, ind, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   }
   linCmtBseqNote(wsp, ind, op, idx, ncmt + oral0);
   if (which1 == -1 && which2 == -1 && linCmtBliteOk(ind, op, idx)) {
@@ -4733,19 +4930,6 @@ static inline void linCmtBsawThread(int _tid) {
 #pragma omp atomic write
     linCmtBThreadSeen[_tid] = 1;
   }
-}
-
-// A call that is no step of the solve (linCmtBsolveNo()) changes nothing.  A read of the row
-// standing in the thread slot is answered from it, anything else with the concentration of the amounts just solved.
-static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, rx_solve *rx, rx_solving_options_ind *ind, int ncmt, int oral0,
-                                          int which1, int which2, int trans, double p1, double v1, double p2,
-                                          double p3, double p4, double p5, double ka) {
-  double out;
-  if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) && linCmtBread(lcb, which1, which2, &out)) return out;
-  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
-  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
-  if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  return IND(ind, linCmtSave)[oral0] / lc.getVc(th);
 }
 
 extern "C" double linCmtB(rx_solve *rx, int id,
@@ -4992,20 +5176,40 @@ struct lcEtaModel {
   const double *G, *GG;
 };
 
-// rxode2 solves an interval with the covariates of the record before it (covsInterpolation = "locf")
-static inline bool linCmtLocf(rx_solving_options *op) { return _lcOpLocf != NULL && _lcOpLocf(op) != 0; }
+// The covariates rxode2 solves an interval with (_lcOpLocf): those of the record at its end (nocb), of the
+// one before it (locf), a mean of the two (linear, midpoint), or not told.
+enum { linCmtCovNext = 0, linCmtCovLast = 1, linCmtCovMean = 2, linCmtCovUnknown = 3 };
+static inline int linCmtCovKind(rx_solving_options *op) {
+  return _lcOpLocf != NULL ? _lcOpLocf(op) : linCmtCovUnknown;
+}
 
-// The local model of a kernel call that used the parameters sth (NULL: this
-// row's): this row's, or under locf the previous row's; invalid for others.
-static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur, bool locf) {
+// The previous row's local model, and is it this row's too?  Equal parameters can have other derivatives
+// (cl = tv + eta * WT at eta = 0).
+static inline bool linCmtBetaPrevIsCur(const linCmtBind &wsp, const lcEtaModel &cur) {
+  const size_t E = wsp.etaE;
+  return linCmtSameBitsN(cur.th.data(), wsp.etaPprev, (int)cur.th.size()) &&
+    std::equal(cur.G, cur.G + 7*E, wsp.etaGprev.begin()) && std::equal(cur.GG, cur.GG + 7*E*E, wsp.etaGGprev.begin());
+}
+
+// Can the parameters of a kernel call be told to be this row's (isCur) or the previous one's (isPrev)?
+static inline bool linCmtBetaTold(const linCmtBind &wsp, const lcEtaModel &cur, int kind, bool isCur, bool isPrev) {
+  if (!isCur && !isPrev) return false;
+  if (kind != linCmtCovMean && !(kind == linCmtCovUnknown && isCur && isPrev)) return true;
+  return wsp.etaHavePrev == 0 || linCmtBetaPrevIsCur(wsp, cur);
+}
+
+// The local model of a kernel call that used the parameters sth (NULL: this row's) with the covariates kind:
+// this row's or the previous row's; invalid when it is not known to be one's.
+static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, const lcEtaModel &cur, int kind) {
   const int n = (int)cur.th.size();
-  // equal values can have other derivatives (cl = tv + eta * WT at eta = 0)
-  locf = locf && sth != NULL && wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
-  if (sth == NULL || (!locf && linCmtSameBitsN(sth, cur.th.data(), n))) return cur;
-  if (wsp.etaHavePrev == 0 || !linCmtSameBitsN(sth, wsp.etaPprev, n)) {
+  if (sth == NULL) return cur;
+  const bool isCur = linCmtSameBitsN(sth, cur.th.data(), n);
+  const bool isPrev = wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
+  if (!linCmtBetaTold(wsp, cur, kind, isCur, isPrev)) {
     wsp.etaValid = 0; // parameters the carry cannot attribute
     return cur;
   }
+  if (isCur && !(isPrev && kind == linCmtCovLast)) return cur;
   lcEtaModel prev = {cur.th, wsp.etaGprev.data(), wsp.etaGGprev.data()};
   for (int i = 0; i < n; i++) prev.th(i) = wsp.etaPprev[i];
   return prev;
@@ -5117,7 +5321,7 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
                                       int idx, int from, double dt, int nE,
                                       const linCmtBind::ssRec_s *prior, const lcEtaModel &cur,
                                       double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
-  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtLocf(op));
+  const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtCovKind(op));
   if (!wsp.etaValid) return;
   // turned off as the solve had it: the output pass comes after the last record's
   const int have = prior != NULL ? prior->havePrior : idx < (int)wsp.solveThHave.size() ? wsp.solveThHave[idx] : 0;
@@ -5211,7 +5415,8 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
     return;
   }
   std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
-  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, false);  // the record's own, also with locf
+  // the record's own covariates, whatever the interpolation
+  const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, linCmtCovNext);
   for (const stan::math::linCmtStan::etaSsStage &s : rec.seq) {
     if (!linCmtSameBitsN(s.th, md.th.data(), (int)md.th.size())) wsp.etaValid = 0;
   }

@@ -51,6 +51,15 @@ static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options 
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
 }
 
+// What wh0 of a dosing record says about a steady state: the one place that reads it.  getWh() gives ss = 3 as ss = 1.
+struct lcSsFlag {
+  bool any, adds, lagged, constant;  // adds: ss = 2, on top of what is there; lagged: the dose is a later record
+};
+static inline lcSsFlag linCmtSsFlag(int wh0) {
+  const bool adds = wh0 == EVID0_SS2 || wh0 == EVID0_SS20, lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;
+  return lcSsFlag{adds || lagged || wh0 == EVID0_SS || wh0 == EVID0_SSINF, adds, lagged, wh0 == EVID0_SSINF};
+}
+
 // What does this individual's REGIMEN look like, as far as the dose-time
 // sensitivity (linCmtB which1 = -3) is concerned?
 //
@@ -112,13 +121,12 @@ static inline void linCmtDoseScan(rx_solving_options_ind *ind,
     getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
     int c = cmt - OPT(op, linOffset);
     if (c < 0 || c >= nLin) continue;   // not part of the linear system
-    if ((wh0 == EVID0_SS0 || wh0 == EVID0_SS || wh0 == EVID0_SS20 ||
-         wh0 == EVID0_SS2 || wh0 == EVID0_SSINF) &&
-        whI != EVIDF_NORMAL && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
+    const lcSsFlag rec = linCmtSsFlag(wh0);
+    if (rec.any && whI != EVIDF_NORMAL && whI != EVIDF_REPLACE && whI != EVIDF_MULT) {
       ss = 1;
     }
     if (whI == EVIDF_REPLACE || whI == EVIDF_MULT) rm |= 1;
-    if (wh0 == EVID0_SS2 || wh0 == EVID0_SS20) rm |= 2;
+    if (rec.adds) rm |= 2;
     if (!(whI == EVIDF_NORMAL && wh0 == EVID0_REGULAR &&
           getDoseNumber(ind, i) == 0.0)) {
       mask |= (1 << c);
@@ -311,15 +319,6 @@ static const double *linCmtNaBlock() {
   return blk;
 }
 
-// What wh0 of a dosing record says about a steady state: the one place that reads it.  getWh() gives ss = 3 as ss = 1.
-struct lcSsFlag {
-  bool any, adds, lagged, constant;  // adds: ss = 2, on top of what is there; lagged: the dose is a later record
-};
-static inline lcSsFlag linCmtSsFlag(int wh0) {
-  const bool adds = wh0 == EVID0_SS2 || wh0 == EVID0_SS20, lagged = wh0 == EVID0_SS0 || wh0 == EVID0_SS20;
-  return lcSsFlag{adds || lagged || wh0 == EVID0_SS || wh0 == EVID0_SSINF, adds, lagged, wh0 == EVID0_SSINF};
-}
-
 // The same of sorted record idx.  Only an encoded dose (evid >= 100) has a wh0: the start record rxode2 adds when a
 // subject's data begin after time 0 (evid 9) would read as EVID0_SS0.
 static inline lcSsFlag linCmtSsFlagAt(rx_solving_options_ind *ind, int idx) {
@@ -419,9 +418,7 @@ struct LinCmtDoseFwd {
   struct Found { int at = -1; Vec th; double rate[2] = {0.0, 0.0}; };
   std::vector<Found> found;
   int trans = 1;
-  double shift = 0.0;                     // the solve's time less that of the event table, records up to `clock` seen
-  int clock = -1;
-  double from = NAN, time = 0.0;          // the start of the last solved interval; the time of the state
+  double from = NAN, end = NAN;           // the last solved interval, on the solve's clock
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;
@@ -4052,7 +4049,6 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
   const int linSS = IND(ind, linSS);
   const bool first = idx != wsp.ssRecIdx || linSS != linCmtNormal;
-  if (IND(ind, doSS)) fprintf(stderr, "rec idx %d ssRecIdx %d linSS %d dt %g off %d save %g %g A %g %g th %g %g %g\n", idx, wsp.ssRecIdx, linSS, dt, off, IND(ind, linCmtSave)[0], IND(ind, linCmtSave)[1], IND(ind, linCmtAlast)[0], IND(ind, linCmtAlast)[1], theta(0), theta(1), theta(2));
   wsp.ssRecIdx = idx;
   if ((int)wsp.ssRec.size() <= idx) {
     if (linSS == linCmtNormal && !IND(ind, doSS)) return; // the common case
@@ -4674,7 +4670,6 @@ static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, cons
   locf = locf && sth != NULL && wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
   if (sth == NULL || (!locf && linCmtSameBitsN(sth, cur.th.data(), n))) return cur;
   if (wsp.etaHavePrev == 0 || !linCmtSameBitsN(sth, wsp.etaPprev, n)) {
-    fprintf(stderr, "pick sth %g %g %g th %g %g %g\n", sth[0], sth[1], sth[2], cur.th(0), cur.th(1), cur.th(2));
     wsp.etaValid = 0; // parameters the carry cannot attribute
     return cur;
   }
@@ -4826,7 +4821,6 @@ static inline void linCmtBetaStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                   int idx, int from, double dt, int m, int nE,
                                   const lcEtaModel &cur, double *An) {
   const bool ss = idx >= 0 && idx < (int)wsp.ssRec.size() && wsp.ssRec[idx].state != 0;
-  fprintf(stderr, "step idx %d ss %d state %d from %d dt %g valid %d prior %d\n", idx, ss, ss ? wsp.ssRec[idx].state : -1, from, dt, wsp.etaValid, ss ? wsp.ssRec[idx].havePrior : -1);
   if (ss && wsp.ssRec[idx].state == 2) {
     wsp.etaValid = 0; // iterated
     return;

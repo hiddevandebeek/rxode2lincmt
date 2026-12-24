@@ -541,6 +541,8 @@ typedef struct linCmtBind_s {
   // interpolation, so the advance uses the one the solve actually used
   std::vector<double> solveTh;
   std::vector<unsigned char> solveThHave;  // 0 or 1 + the turned-off compartments (no steady state's lck::OFF_SS)
+  // 0 or 1 + the compartments turned off over the interval the solve advanced to the record (linCmtBoff())
+  std::vector<unsigned char> offAt;
   double etaPprev[7] = {0, 0, 0, 0, 0, 0, 0};
   std::vector<double> etaGprev, etaGGprev;
   int etaHavePrev = 0;
@@ -684,6 +686,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.etaC1.swap(b->etaC1); keep.etaC2.swap(b->etaC2);
       keep.etaF1.swap(b->etaF1); keep.etaF2.swap(b->etaF2);
       keep.solveTh.swap(b->solveTh); keep.solveThHave.swap(b->solveThHave);
+      keep.offAt.swap(b->offAt);
       memcpy(keep.etaPprev, b->etaPprev, sizeof(keep.etaPprev));
       keep.etaGprev.swap(b->etaGprev); keep.etaGGprev.swap(b->etaGGprev);
       keep.etaHavePrev = b->etaHavePrev;
@@ -2794,6 +2797,7 @@ static inline void linCmtBcarryEvent(rx_solving_options_ind *ind,
   int kPrev = IND(ind, ix)[idx - 1];
   int wh, cmt, wh100, whI, wh0;
   getWh(getEvid(ind, kPrev), &wh, &cmt, &wh100, &whI, &wh0);
+  if (wh0 == EVID0_OFF) whI = EVIDF_REPLACE;  // turned off: rxode2 empties the compartment
   if (whI != EVIDF_REPLACE && whI != EVIDF_MULT) return;
   int c = cmt - OPT(op, linOffset);
   if (c < 0 || c >= m) return;
@@ -3973,6 +3977,7 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
   wsp.hessCyc.clear();
   wsp.hessCut = false;
   std::fill(wsp.solveThHave.begin(), wsp.solveThHave.end(), (unsigned char)0);
+  std::fill(wsp.offAt.begin(), wsp.offAt.end(), (unsigned char)0);
   wsp.seqSolved = wsp.seqRec = -1;
   wsp.seqAt = NULL;
   wsp.seqFirstDone = false;
@@ -4368,6 +4373,28 @@ static inline void linCmtBsolveThSet(linCmtBind &wsp, rx_solving_options_ind *in
   wsp.solveThHave[idx] = (unsigned char)(1 + off);
 }
 
+// The compartments turned off over the interval that ends at ind->idx.  rxode2's ind->on is as of where the
+// solve is now: after the record's own events, or after the last record in the output passes.  So a record the
+// solve has advanced to reads what that advance had; the advance itself, and a steady state, read ind->on.
+static inline int linCmtBoff(const linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
+                             int oral0) {
+  const int idx = IND(ind, idx);
+  if (!IND(ind, doSS) && IND(ind, linSS) == linCmtNormal && idx >= 0 && idx < (int)wsp.offAt.size() &&
+      wsp.offAt[idx]) {
+    return wsp.offAt[idx] - 1;
+  }
+  return linCmtOffMask(ind, op, oral0);
+}
+
+// The advance to record idx: it has ind->on, which is kept for the reads after it.
+static inline void linCmtBoffAdvance(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
+                                     stan::math::linCmtStan &lc, int idx, int oral0) {
+  lc.off_ = linCmtOffMask(ind, op, oral0);
+  if (IND(ind, doSS) || IND(ind, linSS) != linCmtNormal || idx < 0) return;
+  if ((int)wsp.offAt.size() <= idx) wsp.offAt.resize(idx + 1, 0);
+  wsp.offAt[idx] = (unsigned char)(1 + lc.off_);
+}
+
 // Fill the row's fx/J: restore an already-solved idx (or the lhs pass),
 // otherwise advance the kernel from the previous state over dt and take
 // the Jacobian.  ind->tprior is the prior solved time, ind->tout the time
@@ -4391,6 +4418,7 @@ static inline void linCmtBsolveRow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   lcBump(linCmtValCompN);
   const double dt = IND(ind, doSS) ? (IND(ind, tout) - IND(ind, tprior)) : (_t - IND(ind, tprior));
   lcb.lc.setDt(dt);
+  if (!probe) linCmtBoffAdvance(wsp, ind, op, lcb.lc, idx, oral0);
   // a repeated read of this step is recorded already
   if (!probe && !wsp.sameStep) linCmtBssRecord(wsp, ind, wsp.seqRec, dt, r, oral0, lcb.lc.off_, theta);
   if (!probe) linCmtBsolveThSet(wsp, ind, idx, lcb.lc.off_, theta);
@@ -4723,7 +4751,7 @@ extern "C" double linCmtB(rx_solve *rx, int id,
   if (!step) {
     return linCmtBlook(lcb, rx, ind, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   }
-  lcb.lc.off_ = linCmtOffMask(ind, RXS(rx, op), oral0);
+  lcb.lc.off_ = linCmtBoff(wsp, ind, RXS(rx, op), oral0);
   linCmtBsawThread(_tid);
   if (which1 <= -30 && which1 >= -39) {
     return linCmtBetaSentinel(rx, ind, wsp, _t, ncmt, oral0, which1, which2, trans,
@@ -5054,9 +5082,8 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
                                       double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const lcEtaModel md = linCmtBetaPick(wsp, linCmtBetaSolveTh(wsp, idx, dt, nE, prior), cur, linCmtCovKind(op));
   if (!wsp.etaValid) return;
-  // turned off as the solve had it: the output pass comes after the last record's
-  const int have = prior != NULL ? prior->havePrior : idx < (int)wsp.solveThHave.size() ? wsp.solveThHave[idx] : 0;
-  lc.off_ = have > 0 ? have - 1 : 0;
+  // turned off as the solve had it over this interval (a steady state's stages set their own)
+  lc.off_ = idx < (int)wsp.offAt.size() && wsp.offAt[idx] ? wsp.offAt[idx] - 1 : 0;
   const double *A = getAdvan(from);
   const double *r = prior != NULL ? prior->priorRate : linCmtBcarryRate(ind, op, idx);
   lc.setRate(const_cast<double*>(r));

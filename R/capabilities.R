@@ -1,5 +1,6 @@
 #' What the installed rxode2lincmt kernel supports, for hosts that cannot tell from its entry points
 #'
+#' * `"compOff"`: a turned-off depot or central compartment is held empty, in the solve and every derivative.
 #' * `"doseSens"`: `linCmtB(which1 = -16)` gives the sensitivity to every modeled `alag()` and to the logarithm of
 #'   every modeled `f()`, `rate()` and `dur()` of a linear compartment (listed only with an rxode2 that tells the
 #'   `f()` and the interval of a dosing record and numbers the solves).
@@ -15,5 +16,5 @@
 #' @export
 #' @keywords internal
 .linCmtCapabilities <- function() {
-  c("doseSens", "doseDirs")[seq_len(.Call(`_rxode2lincmt_hasDoseRec`))]
+  c("compOff", c("doseSens", "doseDirs")[seq_len(.Call(`_rxode2lincmt_hasDoseRec`))])
 }

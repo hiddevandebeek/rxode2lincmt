@@ -1430,37 +1430,34 @@ namespace stan {
 
       // One kernel call of a steady-state record as linCmtB() solved it: the
       // closed form (type linCmtSsInf8/SsInf/SsBolus, with var the infusion
-      // duration or bolus amount, tau and the bolus compartment), or an advance
-      // over dt that followed it (type linCmtNormal), from the parameters th
-      // with the 1 + oral0 rates in force.
+      // duration or bolus amount and tau), or an advance over dt (type
+      // linCmtNormal), from the parameters th with the 1 + oral0 rates in force.
       struct etaSsStage {
-        int type, cmt, off;  // off: off_ of the call
+        int type, off;       // off: off_ of the call
         double var, tau, from, dt;  // from: where dt starts on the solve's clock
         double rate[2];
         double th[7];
       };
-      // A steady state: the calls of its closed form (seq), or with a cycle the periodic state of that, whose
-      // advances begin with the dose amt into cmt (-1: none), then after one more dose the advances seq.
+      // A steady state: the calls seq (an infusion's closed form and what followed it), or with a cycle first the
+      // periodic state of that, whose advances begin with the dose amt into cmt (-1: none), and one more dose.
       struct etaSs {
         std::vector<etaSsStage> cycle, seq;
         int cmt = -1;
         double amt = 0.0;
       };
 
-      // the calls s from the amounts ret on; r (NULL: none) scales a bolus steady state, which is linear in its amount
+      // the calls s from the amounts ret on
       template <typename J>
-      void etaStages(const lck::Disp<J>& dp, const std::vector<etaSsStage>& s, const J *r,
+      void etaStages(const lck::Disp<J>& dp, const std::vector<etaSsStage>& s,
                      Eigen::Matrix<J, Eigen::Dynamic, 1>& ret) {
         for (const etaSsStage& st : s) {
           double rate[2] = {st.rate[0], st.rate[1]};
           rate_ = rate;
           dt_ = st.dt;
-          if (st.type == linCmtSsBolus) setSsBolus(st.var, st.tau, st.cmt);
-          else setSsInf(st.var, st.tau);
+          setSsInf(st.var, st.tau);
           type_ = st.type;
           const Eigen::Matrix<J, Eigen::Dynamic, 1> yp = ret;
           linCmtKernel<J>(dp, yp, ret);
-          for (int i = 0; r != NULL && st.type == linCmtSsBolus && i < ret.size(); i++) ret(i) = ret(i) * *r;
         }
       }
 
@@ -1473,7 +1470,7 @@ namespace stan {
         const auto turn = [&](const Eigen::Matrix<J, Eigen::Dynamic, 1>& from) {
           y = from;
           if (ss.cmt >= 0) y(ss.cmt) += d;
-          etaStages<J>(dp, ss.cycle, NULL, y);
+          etaStages<J>(dp, ss.cycle, y);
         };
         Eigen::MatrixXd P(m, m);
         for (int i = 0; i < m; i++) x(i) = J(0.0);
@@ -1509,14 +1506,14 @@ namespace stan {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
-            jet2t r = 1.0;
-            if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, r);
             if (!ss.cycle.empty()) {
-              const jet2t d = r * ss.amt;
+              jet2t d = 1.0;
+              if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
+              d = d * ss.amt;
               etaPeriodic<jet2t>(dp, ss, d, ret);
               if (!ss.seq.empty() && ss.cmt >= 0) ret(ss.cmt) += d;
             }
-            etaStages<jet2t>(dp, ss.seq, R1 != NULL ? &r : NULL, ret);
+            etaStages<jet2t>(dp, ss.seq, ret);
             const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
             for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);
           });

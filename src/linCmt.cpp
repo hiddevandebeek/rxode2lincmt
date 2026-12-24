@@ -3693,7 +3693,6 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   wsp.ssRecIdx = idx;
   lcSsStage st;
   st.type = linSS;
-  st.cmt = IND(ind, linSSbolusCmt);
   st.var = IND(ind, linSSvar);
   st.tau = IND(ind, linSStau);
   st.from = IND(ind, tprior);
@@ -3711,10 +3710,18 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   seq.push_back(st);
 }
 
-// Complete the record of a steady state that rxode2 iterated: its last whole cycle and the dose each begins with, or
-// the closed form of a constant infusion.  false: no whole cycle, or an rxode2 that does not tell a record's f() and
-// interval.
+// Bring the record of a steady state to its one form (linCmtStan::etaSs): a repeated bolus and an iterated one as the
+// whole cycle, with the dose it begins with, and what followed; an infusion as its closed form.  false: no whole cycle,
+// or iterated with an rxode2 that does not tell a record's f() and interval.
 static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
+  if (rec.state == 1 && !rec.ss.seq.empty() && rec.ss.seq[0].type == linCmtSsBolus) {
+    // the state right after a dose, then one interval to the trough; more start with another dose
+    rec.ss.cycle.assign(1, rec.ss.seq[0]);
+    rec.ss.cycle[0].type = linCmtNormal;
+    rec.ss.cycle[0].dt = rec.ss.seq[0].tau;
+    rec.ss.cycle[0].rate[0] = rec.ss.cycle[0].rate[1] = 0.0;
+    rec.ss.seq.erase(rec.ss.seq.begin(), rec.ss.seq.begin() + std::min<size_t>(2, rec.ss.seq.size()));
+  }
   if (rec.state != 2) return rec.state == 1;
   if (!linCmtTellsDoses() || (rec.ss.seq.empty() && rec.ss.cycle.empty())) return false;
   const int raw = IND(ind, ix)[idx];

@@ -3882,13 +3882,20 @@ static void linCmtBhessCycleRun(stan::math::linCmtStan &lc, std::vector<linCmtBi
   }
 }
 
-// Does the cycle end in the Jacobian it started from?  A dose leaves the Jacobian as it is.
-static inline bool linCmtBhessClosed(const std::vector<linCmtBind::hessStage_s> &cyc, const double *end, int m,
-                                     int nJ) {
-  double big = 0.0;
-  for (int j = m; j < m + nJ; ++j) big = std::max(big, std::fabs(end[j]));
-  for (int j = m; j < m + nJ; ++j) {
-    if (!(std::fabs(cyc[0].a[j] - end[j]) <= 1e-5*std::fabs(end[j]) + 1e-6*big)) return false;
+// Does the cycle end in the Jacobian it started from?  A dose leaves the Jacobian as it is.  Both can be washed out:
+// what is negligible beside the cycle's own amounts, per parameter, is no difference.
+static inline bool linCmtBhessClosed(const std::vector<linCmtBind::hessStage_s> &cyc, const double *end,
+                                     const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int m, int nJ) {
+  const int n = (int)th.size(), last = nJ/n*n;  // whole rows, then the depot's d/dka
+  double big = 0.0, amt = 0.0;
+  for (int j = 0; j < nJ; ++j) big = std::max(big, std::fabs(end[m + j]));
+  for (const linCmtBind::hessStage_s &st : cyc) {
+    for (int j = 0; j < m; ++j) amt = std::max(amt, std::fabs(st.a[j]));
+  }
+  for (int j = 0; j < nJ; ++j) {
+    const double p = std::fabs(th(j < last ? j % n : n - 1)), own = p > 0.0 ? amt/p : 0.0;
+    const double tol = 1e-5*std::fabs(end[m + j]) + 1e-6*big + 1e-9*own;
+    if (!(std::fabs(cyc[0].a[m + j] - end[m + j]) <= tol)) return false;
   }
   return true;
 }
@@ -3904,10 +3911,10 @@ static void linCmtBhessCycle(linCmtBind &wsp, rx_solve *rx, rx_solving_options_i
   // more: no cycle of a dosing interval but a constant infusion's steps
   if (cyc.empty() || cyc.size() > 4 || rec >= (int)wsp.hessHave.size() || wsp.hessHave[rec] != 1) return;
   const double *end = IND(ind, linCmtSave);
-  if (!linCmtSameBits(end[oral0], wsp.hessCen[rec]) || !linCmtBhessClosed(cyc, end, m, ncmt*n + oral0)) return;
-  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, RXS(rx, ndiff));
   const Eigen::Matrix<double, Eigen::Dynamic, 1> th =
     Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> >(&wsp.hessTh[(size_t)rec*7], n);
+  if (!linCmtSameBits(end[oral0], wsp.hessCen[rec]) || !linCmtBhessClosed(cyc, end, th, m, ncmt*n + oral0)) return;
+  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, RXS(rx, ndiff));
   Eigen::Matrix<double, Eigen::Dynamic, 1> fx;
   std::vector<double> out(wsp.hessStride);
   Eigen::MatrixXd P(m, m);

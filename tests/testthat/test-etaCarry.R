@@ -471,13 +471,17 @@ test_that("a steady state takes its own record's derivatives with locf", {
 })
 
 test_that("a second-order f() alone on an infusion is refused, not dropped", {
-  .cs <- .ecSsCase(2L, 1L, 0L)
   .lay <- .ecLayout(
     data.frame(r = 0L, a = 0L, g = 0.3),
     NULL,
     NULL,
     data.frame(r = 0L, a = 3L, b = 3L, g = 2)
   )
-  .p <- .ecRun(.cs$ev, .cs$theta, 1L, 0L, list(.lay), .cs$ss)$passes[[1L]]
-  expect_true(all(is.na(.p$C2[.cs$ev$time > 4, 1L])))
+  # an ordinary infusion from 4 to 6; one of a steady state (type 2)
+  .cs <- .ecSsCase(2L, 1L, 0L)
+  for (.ss in list(NULL, .cs$ss)) {
+    .p <- .ecRun(.cs$ev, .cs$theta, 1L, 0L, list(.lay), .ss)$passes[[1L]]
+    expect_true(all(is.na(.p$C2[.cs$ev$time > 4, 1L])))
+    expect_true(all(is.finite(.p$C2[.cs$ev$time < 4, 1L])))
+  }
 })

@@ -77,6 +77,7 @@ lcDoseRec_t _lcDoseRec = NULL;
 lcDoseCov_t _lcDoseCovMoves = NULL;
 lcIndIi_t _lcIndIi = NULL;
 lcOpInt_t _lcOpLocf = NULL;
+lcIndCount_t _lcIndSolveNo = NULL;
 
 static DL_FUNC lcRxode2Ptr(SEXP p, int i) {
   if (TYPEOF(p) != VECSXP || Rf_length(p) <= i) return NULL;
@@ -107,6 +108,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcIndIi = (lcIndIi_t) lcRxode2PtrNamed(p, "rxode2IndIi");
   _lcOpLocf = (lcOpInt_t) lcRxode2PtrNamed(p, "rxode2LinCmtLocf");
   _lcDoseCovMoves = (lcDoseCov_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseCovMoves");
+  _lcIndSolveNo = (lcIndCount_t) lcRxode2PtrNamed(p, "rxode2IndSolveNo");
   return R_NilValue;
 }
 
@@ -126,9 +128,9 @@ SEXP _rxode2lincmt_hasLinCmtIni(void) {
   return Rf_ScalarLogical(_lcIndLinCmtIni != NULL);
 }
 
-// Whether rxode2 tells the f() and the interval of a dosing record (.linCmtCapabilities())
+// Whether rxode2 tells the f() and the interval of a dosing record and numbers the solves (.linCmtCapabilities())
 SEXP _rxode2lincmt_hasDoseRec(void) {
-  const int rec = _lcDoseRec != NULL && _lcIndIi != NULL;
+  const int rec = _lcDoseRec != NULL && _lcIndIi != NULL && _lcIndSolveNo != NULL;
   return Rf_ScalarInteger(rec ? 1 + (_lcDoseCovMoves != NULL) : 0);  // 2: with weighted directions too
 }
 

@@ -146,6 +146,7 @@ struct lcSim {
   lcIndIi_t savedIi;
   lcDoseCov_t savedCovMoves;
   lcOpInt_t savedLocf;
+  lcIndCount_t savedSolveNo;
 
   // p2In: the call's p2 (the eta-carry sentinels' value), NA for the record's
   double call(int i, int which1, int which2, double p2In = NA_REAL) {
@@ -265,6 +266,7 @@ struct lcSim {
     savedIi = _lcIndIi;
     savedCovMoves = _lcDoseCovMoves;
     savedLocf = _lcOpLocf;
+    savedSolveNo = _lcIndSolveNo;
     bound = true;
     _lcOff[lcOffIndSize] = sizeof(lcSimInd);
     _lcOff[lcOffCarryMax] = RXLC_CARRY_MAXPAIRS;
@@ -284,6 +286,7 @@ struct lcSim {
     _lcDoseRec = NULL;
     _lcIndIi = NULL;
     _lcDoseCovMoves = NULL;
+    _lcIndSolveNo = NULL;
     _lcOpLocf = &lcSimLocf;
     ensureLinCmtA(1);
     ensureLinCmtB(1);
@@ -314,6 +317,7 @@ struct lcSim {
     _lcIndIi = savedIi;
     _lcDoseCovMoves = savedCovMoves;
     _lcOpLocf = savedLocf;
+    _lcIndSolveNo = savedSolveNo;
     lcSimRxCur = NULL;
   }
 

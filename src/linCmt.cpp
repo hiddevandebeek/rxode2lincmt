@@ -4204,21 +4204,25 @@ static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, rx_solving_option
   return true;
 }
 
-// The closed form that solved record idx's steady state (linCmtBind::ssRec) as a tape record of no length, at the rates
-// it used.  false: found by iteration, also when a closed form without a positive amount (a dose or rate of zero) sent
-// rxode2 there, or one whose dose follows after a lag; the tape does not follow those.
-static inline bool linCmtTapeSsRec(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int oral0,
-                                   lck::Rec &k) {
+// Record idx's steady state (linCmtBssClose()) as a tape record of no length, at the rates its closed form used.
+// false: found by iteration, also when a closed form without a positive amount (a dose or rate of zero) sent rxode2
+// there, or one whose dose follows after a lag; the tape does not follow those.
+static inline bool linCmtTapeSsRec(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                                   int oral0, lck::Rec &k) {
   const lcSsFlag flag = linCmtDoseOf(ind, IND(ind, ix)[idx]).ss;
   if (idx >= (int)wsp.ssRec.size() || wsp.ssRec[idx].state != 1 || flag.lagged) return false;
-  const lcSsStage &s = wsp.ssRec[idx].ss.seq[0];
-  k.ss = s.type == linCmtSsInf8 ? 3 : s.type == linCmtSsInf ? 2 : 1;
-  k.tau = s.tau; k.cmt = s.cmt; k.off = s.off;
-  (k.ss == 1 ? k.amt : k.tinf) = s.var;
+  linCmtBssClose(wsp.ssRec[idx], ind, op, idx);
+  const stan::math::linCmtStan::etaSs &ss = wsp.ssRec[idx].ss;
+  const bool bolus = ss.cmt >= 0;
+  const lcSsStage &s = bolus ? ss.cycle[0] : ss.seq[0];
+  k.ss = bolus ? 1 : s.type == linCmtSsInf ? 2 : 3;
+  k.tau = s.tau; k.off = s.off;
+  k.carry = flag.adds;  // ss = 2: added to the amounts the record found
+  if (bolus) { k.cmt = ss.cmt; k.amt = ss.amt; return k.amt > 0.0; }
+  k.tinf = s.var;
   k.rd = oral0 ? s.rate[0] : 0.0;
   k.rc = s.rate[oral0];
-  k.carry = flag.adds;  // ss = 2: added to the amounts the record found
-  return k.ss == 1 ? k.amt > 0.0 : k.rd > 0.0 || k.rc > 0.0;
+  return k.rd > 0.0 || k.rc > 0.0;
 }
 
 static inline void linCmtTapeAdd(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int n,
@@ -4238,7 +4242,7 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
   lck::Rec k = lck::Rec();
   w.idx = wsp.tapeSs;
   wsp.tapeSs = -1;
-  if (!linCmtTapeSsRec(wsp, ind, w.idx, oral0, k)) { wsp.tapeBad = 1; return; }
+  if (!linCmtTapeSsRec(wsp, ind, op, w.idx, oral0, k)) { wsp.tapeBad = 1; return; }
   const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx;
   if (k.carry && !own) {  // the amounts the record found: the previous record's, the initial ones at the first record
     const double *a = w.idx > 0 ? getAdvan(w.idx - 1) : NULL;

@@ -3875,9 +3875,11 @@ static inline bool linCmtBseqFirst(const linCmtBind &wsp, rx_solving_options_ind
 // The one place that starts over for a new solve of the subject, at the first call that sees it.  The output pass
 // (every record is solved then) starts none.
 static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
-  const int solved = max2(IND(ind, solvedIdx), 0);
-  if (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx && solved >= wsp.seqSolved) return;
+  const int solved = max2(IND(ind, solvedIdx), 0), n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
   const bool start = IND(ind, linCmtOriginIdx) == -1;
+  // the model runs on record 0 before anything is solved, with ind->solvedIdx 0 as after it
+  const bool first = wsp.seqSolved < 0 || solved < wsp.seqSolved || (start && solved == 0 && n > 1);
+  if (!first && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) return;
   if (linCmtBnewSolve(wsp, ind, idx, start)) linCmtBseqClear(wsp, ind);
   if (start) {
     IND(ind, linCmtOriginIdx) = -2;

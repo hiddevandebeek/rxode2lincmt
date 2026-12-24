@@ -5379,17 +5379,21 @@ static bool linCmtObsRowsOk(rx_solving_options_ind *ind, const int *obsRow, int 
   }
   return true;
 }
-// A sweep (run, linCmtAdjHook.cpp) over the subject's tape: 1 ok, 0 with a->why set.  With a dose parameter among the
-// lanes (they are behind the slots) the dosing records come apart, up to the last observation.
+// is a dose parameter among the lanes (they are behind the slots)?
+template <class Args> static bool linCmtDoseLanes(const Args *a) {
+  return a->nLane > 0 && a->lane && a->lane[a->nLane - 1] >= lck::LANE_DOSE;
+}
+// A sweep (run, linCmtAdjHook.cpp) over the subject's tape: 1 ok, 0 with a->why set.  With dose parameters the dosing
+// records come apart, up to the last observation.
 template <class Args>
 static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
                          int (*run)(const void *, int, const lck::DoseRec *, int, Args *)) {
   a->why = 1;
   const int m = a->ncmt + a->oral;
-  if (a->ncmt < 1 || a->ncmt > 3 || (a->oral & ~1) != 0 || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
+  if (m < 1 || m > lck::TAPE_N || (a->oral & ~1) != 0 || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
   linCmtBind &wsp = linCmtBindGet(ind);
   rx_solving_options *op = RXS(getRxSolve_(), op);
-  if (a->nLane < 1 || !a->lane || a->lane[a->nLane - 1] < lck::LANE_DOSE) {
+  if (!linCmtDoseLanes(a)) {
     static thread_local std::vector<lck::TapeRow> rows;
     a->why = linCmtTapeObs(wsp, ind, op, m, a->oral, a->obsRow, a->nObs, rows);
     return a->why == 0 ? run(rows.data(), (int)rows.size(), NULL, 0, a) : 0;

@@ -3875,9 +3875,11 @@ static inline bool linCmtBseqFirst(const linCmtBind &wsp, rx_solving_options_ind
 // The one place that starts over for a new solve of the subject, at the first call that sees it.  The output pass
 // (every record is solved then) starts none.
 static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
-  const int solved = max2(IND(ind, solvedIdx), 0);
-  if (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx && solved >= wsp.seqSolved) return;
+  const int solved = max2(IND(ind, solvedIdx), 0), n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
   const bool start = IND(ind, linCmtOriginIdx) == -1;
+  // the model runs on record 0 before anything is solved, with ind->solvedIdx 0 as after it
+  const bool first = wsp.seqSolved < 0 || solved < wsp.seqSolved || (start && solved == 0 && n > 1);
+  if (!first && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) return;
   if (linCmtBnewSolve(wsp, ind, idx, start)) linCmtBseqClear(wsp, ind);
   if (start) {
     IND(ind, linCmtOriginIdx) = -2;
@@ -4671,6 +4673,7 @@ static inline lcEtaModel linCmtBetaPick(linCmtBind &wsp, const double *sth, cons
   locf = locf && sth != NULL && wsp.etaHavePrev != 0 && linCmtSameBitsN(sth, wsp.etaPprev, n);
   if (sth == NULL || (!locf && linCmtSameBitsN(sth, cur.th.data(), n))) return cur;
   if (wsp.etaHavePrev == 0 || !linCmtSameBitsN(sth, wsp.etaPprev, n)) {
+    fprintf(stderr, "pick sth %g %g %g th %g %g %g\n", sth[0], sth[1], sth[2], cur.th(0), cur.th(1), cur.th(2));
     wsp.etaValid = 0; // parameters the carry cannot attribute
     return cur;
   }
@@ -4798,7 +4801,6 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                     int idx, int m, int nE, const lcEtaModel &cur,
                                     double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
   const std::vector<stan::math::linCmtStan::etaSsStage> &seq = wsp.ssRec[idx].seq;
-  for (auto &q : seq) fprintf(stderr, "st idx %d type %d off %d var %g tau %g dt %g cmt %d th %g %g %g rate %g %g valid %d\n", idx, q.type, q.off, q.var, q.tau, q.dt, q.cmt, q.th[0], q.th[1], q.th[2], q.rate[0], q.rate[1], wsp.etaValid);
   std::vector<double> R1, R2, S1s(S1n.size(), 0.0), S2s(S2n.size(), 0.0);
   const lcEtaModel md = linCmtBetaPick(wsp, seq[0].th, cur, false);  // the record's own, also with locf
   for (const stan::math::linCmtStan::etaSsStage &s : seq) {
@@ -4810,7 +4812,6 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
   lc.linCmtEtaSsStep(md.th, nE, wsp.etaE, md.G, md.GG, seq,
                      R1.empty() ? NULL : R1.data(), R2.empty() ? NULL : R2.data(),
                      As, S1s.data(), S2s.data());
-  fprintf(stderr, "As %g %g S1 %g %g valid %d\n", As[0], As[1], S1s[0], S1s[wsp.etaE], wsp.etaValid);
   for (int i = 0; i < m; i++) An[i] += As[i];
   for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
   for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];
@@ -4824,6 +4825,7 @@ static inline void linCmtBetaStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                                   int idx, int from, double dt, int m, int nE,
                                   const lcEtaModel &cur, double *An) {
   const bool ss = idx >= 0 && idx < (int)wsp.ssRec.size() && wsp.ssRec[idx].state != 0;
+  fprintf(stderr, "step idx %d ss %d state %d from %d dt %g valid %d prior %d\n", idx, ss, ss ? wsp.ssRec[idx].state : -1, from, dt, wsp.etaValid, ss ? wsp.ssRec[idx].havePrior : -1);
   if (ss && wsp.ssRec[idx].state == 2) {
     wsp.etaValid = 0; // iterated
     return;

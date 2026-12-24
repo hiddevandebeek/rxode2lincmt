@@ -12,6 +12,7 @@
 #'   compartment.
 #' * `"adjApplied"`: the sweep scales a record by the `f()` the solve applied, multiply records included (the first
 #'   kernels with `"adjEvents"` applied a multiply record without it, so the gradient was silently wrong).
+#' * `"compOff"`: a turned-off depot or central compartment is held empty, in the solve and every derivative.
 #' * `"doseSens"`: `linCmtB(which1 = -16)` gives the sensitivity to every modeled `alag()` and to the logarithm of
 #'   every modeled `f()`, `rate()` and `dur()` of a linear compartment (listed only with an rxode2 that tells the
 #'   `f()` and the interval of a dosing record and numbers the solves).
@@ -33,6 +34,7 @@
     "adjSteadyState",
     "adjEvents",
     "adjApplied",
+    "compOff",
     c("doseSens", "doseDirs")[seq_len(.Call(`_rxode2lincmt_hasDoseRec`))]
   )
 }

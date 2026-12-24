@@ -23,6 +23,11 @@
 * The dose derivatives (`which1 = -16`) of a subject solved a second time, as a fit does, start again: they could be
   `NA` or those of the solve before.  They are also right after a reset that sets the time back (a second period), and
   for two steady states at one time.
+* The first-order eta carry (`which1 = -5` to `-7`, what a fit of a model with a time-varying parameter uses)
+  follows a turned-off compartment: the record empties it in the carry as in the amounts, and each interval is
+  propagated with the compartments that were off over it (a read after the solve took those of its last record).  With
+  the central compartment turned off (`evid = 230`) the gradient was wrong without a message.
+* `.linCmtCapabilities()` lists `"compOff"`: rxode2 turns a `linCmt()` compartment off only with it.
 * The eta carry (`which1 = -30` to `-38`): a compartment turned off starts again from 0; `ss = 2` as the subject's
   first record no longer counts a modeled `f()` twice; a steady state takes its own record's derivatives with
   `covsInterpolation = "locf"`; a second-order `f()` on an infusion gives `NA`, not 0.

@@ -1437,18 +1437,19 @@ namespace stan {
         double var, tau, from, dt;  // from: where dt starts on the solve's clock
         double rate[2];
         double th[7];
+        bool dose;           // it starts with the steady state's bolus (etaSs)
       };
-      // A steady state: the calls seq (an infusion's closed form and what followed it), or with a cycle first the
-      // periodic state of that, whose advances begin with the dose amt into cmt (-1: none), and one more dose.
+      // A steady state: the calls seq (an infusion's closed form and what followed it), with a cycle from the periodic
+      // state of that on, or from n of them on (n > 0); its bolus is amt into cmt (-1: none).
       struct etaSs {
         std::vector<etaSsStage> cycle, seq;
-        int cmt = -1;
+        int cmt = -1, n = 0;
         double amt = 0.0;
       };
 
-      // the calls s from the amounts ret on
+      // the calls s from the amounts ret on, with the bolus d into cmt (-1: none)
       template <typename J>
-      void etaStages(const lck::Disp<J>& dp, const std::vector<etaSsStage>& s,
+      void etaStages(const lck::Disp<J>& dp, const std::vector<etaSsStage>& s, int cmt, const J& d,
                      Eigen::Matrix<J, Eigen::Dynamic, 1>& ret) {
         for (const etaSsStage& st : s) {
           double rate[2] = {st.rate[0], st.rate[1]};
@@ -1456,24 +1457,27 @@ namespace stan {
           dt_ = st.dt;
           setSsInf(st.var, st.tau);
           type_ = st.type;
+          if (st.dose && cmt >= 0) ret(cmt) += d;
           const Eigen::Matrix<J, Eigen::Dynamic, 1> yp = ret;
           linCmtKernel<J>(dp, yp, ret);
         }
       }
 
-      // The periodic state x = cycle(x) with the dose d.  The cycle is affine in x, so each correction by the inverse
-      // of its double part is right one derivative further: three give the value, gradient and Hessian.
+      // The state of ss: n cycles from nothing, or the periodic one x = cycle(x), with the bolus d.  The cycle is
+      // affine in x, so each correction by the inverse of its double part is right one derivative further: three give
+      // the value, gradient and Hessian.
       template <typename J>
-      void etaPeriodic(const lck::Disp<J>& dp, const etaSs& ss, const J& d, Eigen::Matrix<J, Eigen::Dynamic, 1>& x) {
+      void etaCycles(const lck::Disp<J>& dp, const etaSs& ss, const J& d, Eigen::Matrix<J, Eigen::Dynamic, 1>& x) {
         const int m = (int)x.size();
         Eigen::Matrix<J, Eigen::Dynamic, 1> y(m);
         const auto turn = [&](const Eigen::Matrix<J, Eigen::Dynamic, 1>& from) {
           y = from;
-          if (ss.cmt >= 0) y(ss.cmt) += d;
-          etaStages<J>(dp, ss.cycle, y);
+          etaStages<J>(dp, ss.cycle, ss.cmt, d, y);
         };
-        Eigen::MatrixXd P(m, m);
         for (int i = 0; i < m; i++) x(i) = J(0.0);
+        for (int k = 0; k < ss.n; k++) { turn(x); x = y; }
+        if (ss.n > 0) return;
+        Eigen::MatrixXd P(m, m);
         turn(x);
         const Eigen::Matrix<J, Eigen::Dynamic, 1> y0 = y;
         for (int c = 0; c < m; c++) {
@@ -1506,14 +1510,11 @@ namespace stan {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
-            if (!ss.cycle.empty()) {
-              jet2t d = 1.0;
-              if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
-              d = d * ss.amt;
-              etaPeriodic<jet2t>(dp, ss, d, ret);
-              if (!ss.seq.empty() && ss.cmt >= 0) ret(ss.cmt) += d;
-            }
-            etaStages<jet2t>(dp, ss.seq, ret);
+            jet2t d = 1.0;
+            if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
+            d = d * ss.amt;
+            if (!ss.cycle.empty()) etaCycles<jet2t>(dp, ss, d, ret);
+            etaStages<jet2t>(dp, ss.seq, ss.cmt, d, ret);
             const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
             for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);
           });

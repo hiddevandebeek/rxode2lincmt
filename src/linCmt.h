@@ -823,6 +823,10 @@ namespace stan {
       // function family on the scalar type T; coinciding rates are exact there.
       template <typename T>
       lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka) const {
+        return linCmtMicro<T>(g, ka, off_);
+      }
+      template <typename T>
+      lck::Micro<T> linCmtMicro(const Eigen::Matrix<T, Eigen::Dynamic, 2>& g, T ka, int off) const {
         lck::Micro<T> mc;
         mc.ncmt = ncmt_;
         mc.oral = oral0_;
@@ -832,8 +836,8 @@ namespace stan {
         mc.k21 = ncmt_ > 1 ? g(1, 1) : T(0.0);
         mc.k13 = ncmt_ > 2 ? g(2, 0) : T(0.0);
         mc.k31 = ncmt_ > 2 ? g(2, 1) : T(0.0);
-        mc.off = off_;
-        if (off_ & 2) {
+        mc.off = off;
+        if (off & 2) {
           mc.h12 = mc.k12; mc.h13 = mc.k13;
           mc.k10 = T(0.0); mc.k12 = T(0.0); mc.k13 = T(0.0);
         }
@@ -1461,7 +1465,7 @@ namespace stan {
                            const std::vector<etaSsStage>& st,
                            const double *R1, const double *R2,
                            double *Aout, double *S1out, double *S2out) {
-        off_ = st[0].off;    // of the closed form: 0 or OFF_SS
+        off_ = 0;
         etaChunks(nE, [&](auto nm, const int *dirs, int w) {
           typedef stan::math::jet2<decltype(nm)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
@@ -1482,10 +1486,9 @@ namespace stan {
                 for (int i = 0; i < ret.size(); i++) ret(i) = ret(i) * r;
               }
             }
-            for (int i = oral0_; off_ == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
+            for (int i = oral0_; st[0].off == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
           });
         });
-        off_ = 0;
         type_ = linCmtNormal;
         rate_ = NULL;
       }

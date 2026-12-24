@@ -276,8 +276,9 @@ namespace lck {
       inf.push_back(f);
       fixedRate.push_back(r.type == DoseRec::FIXED_RATE);
     }
-    void stopAll() { off(-1); held = 0; }  // a steady state that replaces
-    void endRunning() { off(-1); }        // the infusions end, a turned-off compartment stays off (ss = 2)
+    // a steady state into cmt ends the infusions and turns on its own compartment
+    void steady(int cmt) { off(-1); held &= ~bit(cmt); }
+    int heldNow() const { return held; }
     void event(const DoseRec& r) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
       DoseEv e;

@@ -543,12 +543,12 @@ static inline void linCmtFwdTo(linCmtBind &b, rx_solving_options_ind *ind, rx_so
 }
 
 // each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which
-// rxode2 may have iterated: to 1e-6, its default ssRtol (one stopped by a looser one, 1e-2, reads NA); in: an amount
+// rxode2 may have iterated: to 1e-5, what its default ssRtol leaves (one stopped by 1e-2 reads NA); in: an amount
 // the doses bring in, beside which one that is washed out is rounding
 static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss, double in) {
   double big = std::fabs(in);
   for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
-  const double own = ss ? 1e-6 : 1e-8, all = ss ? 1e-9 : 1e-12;
+  const double own = ss ? 1e-5 : 1e-8, all = ss ? 1e-9 : 1e-12;
   for (int c = 0; c < x.size(); ++c) {
     if (!(std::fabs(x(c) - a[c]) <= own * std::fabs(a[c]) + all * big + 1e-300)) return false;
   }

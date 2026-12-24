@@ -5504,8 +5504,9 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
   lc.linCmtEtaSsStep(md.th, nE, wsp.etaE, md.G, md.GG, seq,
                      R1.empty() ? NULL : R1.data(), R2.empty() ? NULL : R2.data(),
                      As, S1s.data(), S2s.data(), wsp.etaOrder);
-  // stopped before it was one?
-  if (rec.state == 2 && !linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(As, m), rec.end, true)) wsp.etaValid = 0;
+  // stopped before it was one?  (a bolus's var is its amount, an infusion's how long it runs)
+  const double in = seq[0].type == linCmtSsBolus ? seq[0].var : (seq[0].rate[0] + seq[0].rate[1])*seq[0].var;
+  if (rec.state == 2 && !linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(As, m), rec.end, true, in)) wsp.etaValid = 0;
   for (int i = 0; i < m; i++) An[i] += As[i];
   for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
   for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];

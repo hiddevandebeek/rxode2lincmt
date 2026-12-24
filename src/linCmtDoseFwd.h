@@ -169,6 +169,16 @@ static double linCmtFwdPhase(const LinCmtSsDose &p, double tol) {
   return t >= p.ii - tol ? t - p.ii : t;
 }
 
+// The infusions of the regimen that run at the record, given every ii with the next one at `first`: their number; the
+// oldest stops *end after the record, the others ii later each
+static double linCmtFwdRunning(const LinCmtSsDose &p, double first, double tol, double *end) {
+  const double last = p.len + first - p.ii;  // the stop of the youngest
+  if (!(p.len > 0.0) || last < -tol) return 0.0;
+  *end = std::fmod(last, p.ii);
+  if (*end >= p.ii - tol) *end -= p.ii;
+  return std::floor((last - *end) / p.ii + 0.5) + 1.0;
+}
+
 // The starts and stops of one interval [0, ii), those of the infusions running at 0 included, on an own list;
 // (x, T) goes through them.
 static void linCmtFwdCycle(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck::Disp<double> &dp, const LinCmtAmtOps &o,
@@ -182,23 +192,17 @@ static void linCmtFwdCycle(LinCmtDoseFwd &d, const LinCmtSsDose &p, const lck::D
   int n = 0;
   lck::DoseRec stop = p.r;
   stop.type = lck::DoseRec::STOP;
-  // of the doses still running at 0 (ages ii - first + j ii <= len) at most one stops within the interval, `end`
-  // after 0; the others run through it
-  if (p.len > 0.0) {
-    const double young = p.ii - first;
-    double end = std::fmod(p.len - young, p.ii);
-    if (end < -tol) end += p.ii;
-    if (end >= p.ii - tol) end -= p.ii;
-    if (p.len - end >= young - tol) {   // none at all otherwise
-      const double through = std::floor((p.len - end - young) / p.ii + 0.5);
-      if (through > 0.0) {
-        s.b.running(p.r, young, through);
-        ++n;
-      }
-      s.b.running(p.r, p.len - end);
-      stop.on = n++;
-      ev.push_back(LinCmtDoseFwd::Due{std::max(end, 0.0), 0.0, stop});
-    }
+  // of the doses still running at 0 one stops within the interval; the others run through it
+  double end = 0.0;
+  const double running = linCmtFwdRunning(p, first, tol, &end);
+  if (running > 1.0) {
+    s.b.running(p.r, p.ii - first, running - 1.0);
+    ++n;
+  }
+  if (running > 0.0) {
+    s.b.running(p.r, p.len - end);
+    stop.on = n++;
+    ev.push_back(LinCmtDoseFwd::Due{std::max(end, 0.0), 0.0, stop});
   }
   ev.push_back(LinCmtDoseFwd::Due{std::max(first, 0.0), 0.0, p.r});
   stop.on = -2;                           // the start above, whose place in the list follows from the order
@@ -393,13 +397,9 @@ static void linCmtFwdSchedule(LinCmtDoseFwd &d, const LinCmtSsDose &p, double to
   // the doses at first + k ii up to the lag; the last of a lagged bolus is its own record
   const double starts = std::floor((p.lag - first) / p.ii + 0.5) + (p.lagged && !(p.len > 0.0) ? 0.0 : 1.0);
   if (starts > 0.0) d.due.push_back(LinCmtDoseFwd::Due{now + std::max(first, 0.0), p.len, p.r, p.ii, starts});
-  // those before the record, the youngest at first - ii, that still run: the oldest stops first, after `end`
-  const double last = p.len + first - p.ii;
-  if (!(p.len > 0.0) || last < -tol) return;
-  double end = std::fmod(last, p.ii);
-  if (end < -tol) end += p.ii;
-  if (end >= p.ii - tol) end -= p.ii;
-  const double n = std::floor((last - end) / p.ii + 0.5) + 1.0;
+  double end = 0.0;
+  const double n = linCmtFwdRunning(p, first, tol, &end);
+  if (!(n > 0.0)) return;
   lck::DoseRec stop = p.r;
   stop.type = lck::DoseRec::STOP; stop.on = (int)s.list.rec.size();
   s.list.rec.push_back(p.r);

@@ -607,7 +607,7 @@ typedef struct linCmtBind_s {
   // followed it, with the amounts it ended in.
   struct ssRec_s {
     stan::math::linCmtStan::etaSs ss;
-    int state = 0;
+    int state = 0, cycles = 0;  // cycles: whole ones of an iteration
     double end[4] = {0, 0, 0, 0};
     // the amounts' Jacobian before an added one (ss = 2), after the interval to its record (linCmtBssPart)
     Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> priorJ;
@@ -3732,6 +3732,7 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
   if (idx != wsp.ssRecIdx || linSS != linCmtNormal) {
     rec.ss = stan::math::linCmtStan::etaSs();
+    rec.cycles = 0;
     rec.state = linSS != linCmtNormal ? 1 : 2;
     if (linSS == linCmtSsBolus) { rec.ss.cmt = IND(ind, linSSbolusCmt); rec.ss.amt = IND(ind, linSSvar); }
   }
@@ -3750,22 +3751,24 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   // the clock is back at the start, or the steps of a constant infusion, which has no cycle
   if (rec.state == 2 && !seq.empty() && (st.from <= seq.back().from || seq.size() > 7)) {
     rec.ss.cycle.swap(seq);
+    rec.cycles++;
     seq.clear();
   }
+  st.dose = rec.state == 1 || seq.empty();
   seq.push_back(st);
 }
 
 // Bring the record of a steady state to its one form (linCmtStan::etaSs): a repeated bolus and an iterated one as the
-// whole cycle, with the dose it begins with, and what followed; an infusion as its closed form.  false: no whole cycle,
-// or iterated with an rxode2 that does not tell a record's f() and interval.
+// whole cycle and what followed, an infusion as its closed form.  false: no whole cycle, or iterated with an rxode2
+// that does not tell a record's f() and interval.
 static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
   if (rec.state == 1 && !rec.ss.seq.empty() && rec.ss.seq[0].type == linCmtSsBolus) {
-    // the state right after a dose, then one interval to the trough; more start with another dose
-    rec.ss.cycle.assign(1, rec.ss.seq[0]);
-    rec.ss.cycle[0].type = linCmtNormal;
-    rec.ss.cycle[0].dt = rec.ss.seq[0].tau;
-    rec.ss.cycle[0].rate[0] = rec.ss.cycle[0].rate[1] = 0.0;
-    rec.ss.seq.erase(rec.ss.seq.begin(), rec.ss.seq.begin() + std::min<size_t>(2, rec.ss.seq.size()));
+    lcSsStage st = rec.ss.seq[0];  // the state right after a dose, which the next advance starts with
+    st.type = linCmtNormal;
+    st.dt = st.tau;
+    st.rate[0] = st.rate[1] = 0.0;
+    rec.ss.cycle.assign(1, st);
+    rec.ss.seq.erase(rec.ss.seq.begin());
   }
   if (rec.state != 2) return rec.state == 1;
   if (!linCmtTellsDoses() || (rec.ss.seq.empty() && rec.ss.cycle.empty())) return false;
@@ -3785,6 +3788,7 @@ static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind
   };
   if (whole(rec.ss.seq)) {
     rec.ss.cycle.swap(rec.ss.seq);
+    rec.cycles++;
     rec.ss.seq.clear();
   }
   if (d.whI == EVIDF_NORMAL) {
@@ -3797,14 +3801,15 @@ static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind
 }
 
 // The steady state of record idx with its first and second derivatives in nE directions, for the carried Hessians and
-// the eta-space carry alike.  false: not known, with other parameters than p0, or stopped before it was one (the
-// amounts the solve came to are others).
+// the eta-space carry alike: of the periodic state, or where the solve stopped before it came there (minSS = maxSS asks
+// for that many doses), of its cycles one after another.  false: not known, with other parameters than p0, or neither
+// gives the amounts the solve came to (an accelerated iteration that was stopped).
 static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solving_options_ind *ind,
                            rx_solving_options *op, int idx, const Eigen::Matrix<double, Eigen::Dynamic, 1> &p0, int nE,
                            int E, const double *G, const double *GG, const double *R1, const double *R2, double *A,
                            double *S1, double *S2, int order = 2) {
   if (idx >= (int)wsp.ssRec.size() || !linCmtBssClose(wsp.ssRec[idx], ind, op, idx)) return false;
-  const linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+  linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
   double in = std::fabs(rec.ss.amt);  // what the doses bring in
   for (const lcSsSeq *c : {&rec.ss.cycle, &rec.ss.seq}) {
     for (const lcSsStage &st : *c) {
@@ -3812,8 +3817,13 @@ static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solvi
       in += (std::fabs(st.rate[0]) + std::fabs(st.rate[1]))*st.dt;
     }
   }
-  lc.linCmtEtaSsStep(p0, nE, E, G, GG, rec.ss, R1, R2, A, S1, S2, order);
-  return rec.state == 1 || linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(A, lc.ncmt_ + lc.oral0_), rec.end, true, in);
+  for (int n : {0, rec.cycles}) {
+    rec.ss.n = n;
+    lc.linCmtEtaSsStep(p0, nE, E, G, GG, rec.ss, R1, R2, A, S1, S2, order);
+    if (rec.state == 1) return true;
+    if (linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(A, lc.ncmt_ + lc.oral0_), rec.end, true, in)) return true;
+  }
+  return false;
 }
 
 // The Hessians a step to record idx starts from, NULL: zeros.
@@ -5004,12 +5014,16 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   }
 }
 
-// True when the row, time, parameters and inputs equal the last advance's.  Otherwise
-// the signature is stored for the next call.
+// True when the row, time, parameters, inputs and what is known of the row's steady state equal the last advance's.
+// Otherwise the signature is stored for the next call.
 static inline bool linCmtBetaRepeats(linCmtBind &wsp, int idx, double _t, double p1, double v1,
                                      double p2, double p3, double p4, double p5, double ka) {
   std::vector<double> &sig = wsp.etaScratch;
   sig.assign({(double)idx, _t, p1, v1, p2, p3, p4, p5, ka, (double)wsp.etaOrder, (double)wsp.etaE});
+  if (idx >= 0 && idx < (int)wsp.ssRec.size()) {
+    const linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+    sig.insert(sig.end(), {(double)rec.state, rec.end[0], rec.end[1]});
+  }
   for (const std::vector<double> *v : {&wsp.etaG, &wsp.etaGG, &wsp.etaF1, &wsp.etaF2}) {
     sig.insert(sig.end(), v->begin(), v->end());
   }

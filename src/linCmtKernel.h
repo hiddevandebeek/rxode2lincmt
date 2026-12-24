@@ -446,6 +446,36 @@ namespace lck {
     d.n2[a][b] = mul(k1a, kb); d.n2[b][a] = mul(k1b, ka);
   }
 
+  // values: every node differs from every other one by a tenth of the larger of the two, so
+  // differences of exponentials keep their digits
+  inline bool apart(const double *const *x, int n) {
+    for (int i = 0; i < n; ++i)
+      for (int j = i + 1; j < n; ++j)
+        if (!(std::fabs(*x[i] - *x[j]) > 0.1 * std::fmax(std::fabs(*x[i]), std::fabs(*x[j])))) return false;
+    return true;
+  }
+
+  // Disp::ix, and Disp::sep for values
+  template <class T> void gapTable(Disp<T>& d) {
+    constexpr bool values = std::is_same<T, double>::value;
+    if constexpr (InvDiv<T>::v || values) {
+      if (d.sgn || (values && d.close)) return;
+      using stan::math::inv;
+      const T *x[5];
+      const T zero = 0.0;
+      int n = 0;
+      for (int i = 0; i < d.mc.ncmt; ++i) x[n++] = &d.x[i];
+      if (d.mc.oral) x[n++] = &d.xa;
+      x[n++] = &zero;
+      if constexpr (values) {
+        if (!apart(x, n)) return;
+        d.sep = true;
+      }
+      for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
+    }
+  }
+
   // fix: treat all rates as close (shortStep())
   template <class T> void makeDisp(Disp<T>& d, const Micro<T>& mc, bool fix = false) {
     d.mc = mc;
@@ -457,27 +487,7 @@ namespace lck {
     else if (mc.ncmt == 2) disp2(d, fix);
     else disp3(d, fix);
     d.xa = mc.oral ? T(-mc.ka) : T(0.0);
-    constexpr bool values = std::is_same<T, double>::value;
-    if constexpr (InvDiv<T>::v || values) {
-      if (d.sgn || (values && d.close)) return;
-      using stan::math::inv;
-      const T *x[5];
-      const T zero = 0.0;
-      int n = 0;
-      for (int i = 0; i < mc.ncmt; ++i) x[n++] = &d.x[i];
-      if (mc.oral) x[n++] = &d.xa;
-      x[n++] = &zero;
-      // values: every node differs from every other one by a tenth of the larger of the two, so
-      // differences of exponentials keep their digits
-      if constexpr (values) {
-        for (int i = 0; i < n; ++i)
-          for (int j = i + 1; j < n; ++j)
-            if (!(std::fabs(*x[i] - *x[j]) > 0.1 * std::fmax(std::fabs(*x[i]), std::fabs(*x[j])))) return;
-        d.sep = true;
-      }
-      for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) d.ix[5 * i + j] = inv(*x[i] - *x[j]);
-    }
+    gapTable(d);
   }
 
   // Divided differences of exp(x t).  Small spans (span * t < ZTH): exp(x_0 t) * t^k * sum_m g_m / (m+k)!,
@@ -890,25 +900,32 @@ namespace lck {
 
   // Disp::sep: the coefficients of a record are the modal formulas, differences of the exponentials of the
   // rates over the gaps of the rates, without the tests of the table.  Short steps difference expm1
-  template <int n> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
-    const int oral = d.mc.oral, a = n, z = n + oral;  // the indices of -ka and 0
-    double fast = -d.xa;
-    for (int i = 0; i < n; ++i) fast = std::fmax(fast, -d.x[i]);
-    // the difference for a depot infusion loses (rate t)^2 digits more: the table on short steps
-    if ((need & RATE_D) && fast * t < 0.5) return propOpen(p, d, need, t);
-    const bool small = fast * t < 0.05;  // expm1 costs several exp
-    const double one = small ? 1.0 : 0.0;
-    double c[n], u[n], ca = 0.0;
+  // the differences over one node: of exp (expm1 on short steps), with 0 and with -ka.  Returns the node -ka
+  template <int n> double sepNodes(Prop<double>& p, const Disp<double>& d, int need, double t, bool small,
+                                   double *c, double *u) {
+    const int a = n, z = n + d.mc.oral;  // the indices of -ka and 0
     for (int i = 0; i < n; ++i) c[i] = small ? std::expm1(d.x[i] * t) : std::exp(d.x[i] * t);
-    if (oral) {
+    double ca = 0.0;
+    if (d.mc.oral) {
       ca = small ? std::expm1(d.xa * t) : std::exp(d.xa * t);
-      p.ed = ca + one;
+      p.ed = ca + (small ? 1.0 : 0.0);
     }
     if (need) {
       for (int i = 0; i < n; ++i) u[i] = (small ? c[i] : std::expm1(d.x[i] * t)) * d.ix[5 * i + z];
       if (need & RATE_D) p.eu = std::expm1(d.xa * t) * d.ix[5 * a + z];
     }
-    p.e[0] = c[0] + one;
+    p.e[0] = c[0] + (small ? 1.0 : 0.0);
+    return ca;
+  }
+
+  template <int n> void propSepN(Prop<double>& p, const Disp<double>& d, int need, double t) {
+    const int oral = d.mc.oral, a = n;
+    double fast = -d.xa;
+    for (int i = 0; i < n; ++i) fast = std::fmax(fast, -d.x[i]);
+    // the difference for a depot infusion loses (rate t)^2 digits more: the table on short steps
+    if ((need & RATE_D) && fast * t < 0.5) return propOpen(p, d, need, t);
+    double c[n], u[n];
+    const double ca = sepNodes<n>(p, d, need, t, fast * t < 0.05, c, u);  // expm1 costs several exp
     for (int k = 0; k < n; ++k) {
       for (int i = 0; k > 0 && i + k < n; ++i) {
         c[i] = (c[i] - c[i + 1]) * d.ix[5 * i + i + k];
@@ -917,7 +934,7 @@ namespace lck {
       if (k > 0) p.e[k] = c[0];
       if (need) p.u[k] = u[0];
       if (oral) p.g[k] = (c[0] - (k > 0 ? p.g[k - 1] : ca)) * d.ix[5 * k + a];
-      if (need & RATE_D) p.h[k] = (p.g[k] - u[0]) * d.ix[5 * a + z];
+      if (need & RATE_D) p.h[k] = (p.g[k] - u[0]) * d.ix[5 * a + n + oral];
     }
   }
 

@@ -1,6 +1,6 @@
 # rxode2lincmt (development version)
 
-* Solves of `linCmt()` without sensitivities are as fast again as before the one-kernel change: the value
+* Solves of `linCmt()` without sensitivities are much faster than after the one-kernel change: the value
   rows keep the model's rates and coefficients per parameter set, and use direct formulas in the exponentials
   where the rates are well apart.
 

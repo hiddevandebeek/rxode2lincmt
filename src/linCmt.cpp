@@ -5182,10 +5182,12 @@ static inline void linCmtBetaSet2(linCmtBind &wsp, std::vector<double> &v, int r
   if (mx + 1 > wsp.etaNrow) wsp.etaNrow = mx + 1;
 }
 
-// The carry's reads (which1 = -33 .. -36), NA once it is not valid.
-static inline double linCmtBetaRead(const linCmtBind &wsp, int m, int which1, int which2) {
+// The carry's reads (which1 = -33 .. -36), NA once it is not valid, and in a right-hand side: the carry takes one step
+// per record.
+static inline double linCmtBetaRead(const linCmtBind &wsp, rx_solving_options_ind *ind, int m, int which1,
+                                    int which2) {
   const int E = wsp.etaE;
-  if (!wsp.etaValid || which2 < 0) return NA_REAL;
+  if (!wsp.etaValid || which2 < 0 || linCmtInRhs(ind)) return NA_REAL;
   // a first-order carry never computed the second-order values
   if (wsp.etaOrder == 1 && (which1 == -34 || which1 == -36)) return NA_REAL;
   switch (which1) {
@@ -5653,9 +5655,7 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   case -37: linCmtBetaSet1(wsp, wsp.etaF1, 4, which2, p2); return 0.0;
   case -38: linCmtBetaSet2(wsp, wsp.etaF2, 4, which2, p2); return 0.0;
   case -33: case -34: case -35: case -36:
-    // the carry takes one step per record: no read for an ODE's right-hand side
-    if (linCmtInRhs(ind)) return NA_REAL;
-    return linCmtBetaRead(wsp, ncmt + oral0, which1, which2);
+    return linCmtBetaRead(wsp, ind, ncmt + oral0, which1, which2);
   case -32:
     linCmtBetaAdvance(ind, RXS(rx, op), wsp, _t, ncmt, oral0, trans,
                       p1, v1, p2, p3, p4, p5, ka);

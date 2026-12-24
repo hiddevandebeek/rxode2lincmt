@@ -3585,6 +3585,18 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 // linCmt() doses use origin redistribution (modeled F/lag/rate/dur) or
 // replace/multiply records.
 
+// Is there a lagged added steady state (ss = 2)?  The step that puts its dose on the cycle looks like a look at the
+// rates (linCmtBssDone()) when rxode2 does not tell them apart.
+static inline int linCmtAddsLagged(rx_solving_options_ind *ind) {
+  for (int i = 0; i < IND(ind, ndoses); ++i) {
+    int wh, cmt, wh100, whI, wh0;
+    getWh(getEvid(ind, IND(ind, idose)[i]), &wh, &cmt, &wh100, &whI, &wh0);
+    const lcSsFlag ss = linCmtSsFlag(wh0);
+    if (ss.adds && ss.lagged) return 1;
+  }
+  return 0;
+}
+
 // Doses whose input the second-order carries do not follow.  The parameter-space
 // carry (ssCounts = 0) follows them all: replace and multiply records by
 // linCmtBhessEvents(), an added steady state by linCmtBhessAdd(), and a modeled
@@ -3601,7 +3613,7 @@ static inline void linCmtBjac(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 static inline int linCmtSecondOrderUnsupported(rx_solving_options_ind *ind,
                                                rx_solving_options *op,
                                                int ssCounts) {
-  if (!ssCounts) return 0;
+  if (!ssCounts) return _lcIndSolveNo == NULL && linCmtAddsLagged(ind);
   if (OPT(op, linCmtLagMask) != 0) return 1;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     int wh, cmt, wh100, whI, wh0;
@@ -3992,11 +4004,6 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (wsp.hessUnsupported < 0) {
     wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, 0);
   }
-  if (_lcIndSolveNo == NULL && IND(ind, doSS)) {
-    // the step that puts a lagged added dose on its cycle looks like a look at the rates (linCmtBssDone())
-    const lcSsFlag ss = linCmtSsFlagAt(ind, idx);
-    if (ss.adds && ss.lagged) wsp.hessUnsupported = 1;
-  }
   linCmtBhessAdd(wsp, ind);
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
@@ -4052,8 +4059,10 @@ static inline bool linCmtBssDone(const linCmtBind &wsp, rx_solving_options_ind *
 
 // rxode2 evaluates the rates at an added steady state's record twice more once
 // it is solved (ssRateAt(): rxSsAdvance on, then off).  Those calls are no part
-// of the solve (linCmtBind::look).  An rxode2 that does not tell: by their order.  After an iterated one only the second can be told apart -- it
-// is not a steady-state call -- so it takes back what the first one recorded.
+// of the solve (linCmtBind::look).  With an rxode2 that does not tell they are
+// known by their order.  After an iterated one only the second can be told
+// apart -- it is not a steady-state call -- so it takes back what the first one
+// recorded.
 static inline bool linCmtBssProbe(linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
   if (_lcIndSolveNo != NULL) return wsp.look;
   if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return false;
@@ -4137,8 +4146,8 @@ static inline void linCmtBssPrior(linCmtBind &wsp, rx_solving_options_ind *ind,
   std::copy(&wsp.solveTh[(size_t)idx*7], &wsp.solveTh[(size_t)idx*7] + 7, rec.priorTh);
 }
 
-// The parameters record idx's interval is advanced with (the eta-space carry matches them); a steady state keeps its own
-// (linCmtBssRecord()).
+// The parameters record idx's interval is advanced with (the eta-space carry
+// matches them); a steady state keeps its own (linCmtBssRecord()).
 static inline void linCmtBsolveThSet(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int off,
                                      const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (IND(ind, linCmtHparIndex) >= -1 || idx < 0 || IND(ind, doSS)) return;

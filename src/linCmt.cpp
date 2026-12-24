@@ -4079,6 +4079,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
   // the pass's value and Jacobian land in the row's fx / J: the first-order pass reads them
   lcb.lc.linCmtFwdHess(th0, Hprev, true, lcb.fx, lcb.J, slot, slot + (size_t)m*n*n);
+  if (getenv("LCT")) Rprintf("T doSS %d rec %d same %d last %d from %d dt %.6f a %.10g %.10g in %.10g %.10g out %.10g %.10g C %.10g\n", (int)IND(ind,doSS), idx, wsp.sameStep, wsp.hessLast, wsp.hessFrom, IND(ind,tout)-IND(ind,tprior), IND(ind,linCmtAlast)[0], IND(ind,linCmtAlast)[1], Hprev?Hprev[0]:0., Hprev?Hprev[n*n]:0., slot[0], slot[n*n], slot[m*n*n]);
   wsp.hessHave[idx] = 1;
   wsp.hessCen[idx] = lcb.fx(oral0);
   memcpy(&wsp.hessTh[(size_t)idx*7], wsp.hessTheta, sizeof(wsp.hessTheta));

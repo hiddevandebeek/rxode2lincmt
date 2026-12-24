@@ -1791,7 +1791,8 @@ namespace stan {
 
       // The dual pass without directions: the same kernel with the scalar double, its own context.  The saved
       // Jacobian is zero.
-      void valuePass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn, Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
+      void valuePass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn,
+                     Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
         const int m = ncmt_ + oral0_;
         ThetaCtx<double>& cx = valueCtx_;
         cx.yp.resize(m);

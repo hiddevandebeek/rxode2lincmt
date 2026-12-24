@@ -952,6 +952,14 @@ namespace lck {
   }
   inline int needOf(const double rd, const double rc) { return (rc != 0.0 ? RATE_C : 0) | (rd != 0.0 ? RATE_D : 0); }
 
+  // the coefficients of a step, cached or not (the same numbers)
+  template <class T> void stepProp(Prop<T>& p, const Disp<T>& d, int need, double t) {
+    if constexpr (std::is_same<T, double>::value) {
+      if (d.sep) return propSep(p, d, need, t);
+    }
+    makeProp(p, d, need, t);
+  }
+
   // o = v[0] + N_1 v[1] + N_2 v[2]
   template <class T> void applyPow(const Disp<T>& d, const T (*v)[3], T *o) {
     const Micro<T>& m = d.mc;
@@ -1016,7 +1024,7 @@ namespace lck {
       return;
     }
     Prop<T> p;
-    makeProp(p, dp, needOf(rd, rc), t);
+    stepProp(p, dp, needOf(rd, rc), t);
     applyProp(p, dp, y0, rd, rc, y);
   }
 
@@ -1055,8 +1063,7 @@ namespace lck {
       s[1] = s[0];
       s[0].t = t;
       s[0].need = need;
-      if (dp.sep) propSep(s[0].p, dp, need, t);
-      else makeProp(s[0].p, dp, need, t);
+      stepProp(s[0].p, dp, need, t);
       return s[0].p;
     }
   };

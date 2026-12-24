@@ -4052,6 +4052,7 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (idx < 0 || IND(ind, linCmtHparIndex) >= -1) return;
   const int linSS = IND(ind, linSS);
   const bool first = idx != wsp.ssRecIdx || linSS != linCmtNormal;
+  if (IND(ind, doSS)) fprintf(stderr, "rec idx %d ssRecIdx %d linSS %d dt %g off %d save %g %g A %g %g th %g %g %g\n", idx, wsp.ssRecIdx, linSS, dt, off, IND(ind, linCmtSave)[0], IND(ind, linCmtSave)[1], IND(ind, linCmtAlast)[0], IND(ind, linCmtAlast)[1], theta(0), theta(1), theta(2));
   wsp.ssRecIdx = idx;
   if ((int)wsp.ssRec.size() <= idx) {
     if (linSS == linCmtNormal && !IND(ind, doSS)) return; // the common case

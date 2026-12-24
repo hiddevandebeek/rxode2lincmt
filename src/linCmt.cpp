@@ -4180,6 +4180,28 @@ static inline void linCmtBhessFromSet(linCmtBind &wsp, const double *slot, int i
   }
 }
 
+// The Hessians H an advance of record idx starts from (NULL: zeros), after the events before it (in copy).
+// false: not known.
+static inline bool linCmtBhessBase(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                                   const stan::math::linCmtStan &lc, const double *&H, std::vector<double> &copy) {
+  const bool added = IND(ind, doSS) && linCmtSsKind(ind, idx) == 2;
+  if (wsp.hessFrom == -3) {
+    // an added steady state adds what was there, whatever its own cycles start from
+    if (added) wsp.hessUnsupported = 1;
+    return linCmtBhessCycleStep(wsp, ind, idx, lc) && !added;
+  }
+  H = linCmtBhessPrev(wsp);
+  if (wsp.hessFrom >= 0 && !linCmtBhessEvents(ind, op, wsp.hessFrom, idx - 1, idx, lc.ncmt_ + lc.oral0_,
+                                              2*lc.ncmt_ + lc.oral0_, H, copy, wsp.hessStride)) {
+    wsp.hessUnsupported = 1;
+    return false;
+  }
+  linCmtBhessKeep(wsp, ind, idx, H);
+  if (linCmtBhessCycleStep(wsp, ind, idx, lc)) H = NULL;
+  if (added && H != NULL) wsp.hessUndo.assign(H, H + wsp.hessStride);
+  return true;
+}
+
 // A row linCmtB() solves, called with the kernel state set for the row and
 // before the Jacobian (a steady-state re-solve may overwrite the prior
 // amounts).  ad: the row takes the AD Jacobian path.
@@ -4213,30 +4235,13 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   // record's own slot, which the step overwrites, so that is copied first; a
   // repeated call of one advance starts from the same Hessians.
   linCmtBhessFromSet(wsp, slot, idx);
-  // an added steady state adds what was there, whatever its own cycles start from
-  if (wsp.hessFrom == -3 && IND(ind, doSS) && linCmtSsKind(ind, idx) == 2) wsp.hessUnsupported = 1;
-  const bool keep = wsp.hessFrom != -3;
-  if (!keep) linCmtBhessCycleStep(wsp, ind, idx, lcb.lc);
-  if (wsp.hessFrom == -3 || wsp.hessUnsupported) {
+  const double *Hprev = NULL;
+  std::vector<double> HprevCopy;
+  if (!linCmtBhessBase(wsp, ind, op, idx, lcb.lc, Hprev, HprevCopy)) {
     wsp.hessHave[idx] = 2;
     wsp.hessCur = -1;
     wsp.hessLast = idx;
     return false;
-  }
-  const double *Hprev = linCmtBhessPrev(wsp);
-  std::vector<double> HprevCopy;
-  if (wsp.hessFrom >= 0 &&
-      !linCmtBhessEvents(ind, op, wsp.hessFrom, idx - 1, idx, m, n, Hprev, HprevCopy,
-                         wsp.hessStride)) {
-    wsp.hessUnsupported = 1;
-    wsp.hessHave[idx] = 2;
-    wsp.hessCur = -1;
-    return false;
-  }
-  linCmtBhessKeep(wsp, ind, idx, Hprev);
-  if (keep && linCmtBhessCycleStep(wsp, ind, idx, lcb.lc)) Hprev = NULL;
-  if (Hprev != NULL && IND(ind, doSS) && linCmtSsKind(ind, idx) == 2) {
-    wsp.hessUndo.assign(Hprev, Hprev + wsp.hessStride);
   }
   Eigen::Matrix<double, Eigen::Dynamic, 1> th0 = theta;
   // the pass's value and Jacobian land in the row's fx / J: the first-order pass reads them

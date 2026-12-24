@@ -5323,8 +5323,8 @@ extern "C" const void *linCmtAdjTapeRows(rx_solving_options_ind *ind, int *n) {
 }
 
 // The row of an observation that reads the central amount right behind a dosing record.  Such a record is not solved
-// (no time passes), so the solve left no row; here it gets one of length 0 with the solve's amounts at the record, and the
-// events before it are read like those of any other row.  1 added to rows, 0 not needed, -1 an event is not known.
+// (no time passes), so the solve left no row; here it gets one of length 0 with the solve's amounts at the record, and
+// the events before it are read like those of any other row.  1 added to rows, 0 not needed, -1 an event is not known.
 static int linCmtTapeObsRow(rx_solving_options_ind *ind, rx_solving_options *op, int idx, int m, int central,
                             std::vector<lck::TapeRow> &rows) {
   lck::TapeRow w = lck::TapeRow();

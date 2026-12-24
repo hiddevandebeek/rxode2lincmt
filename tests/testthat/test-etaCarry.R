@@ -51,8 +51,8 @@ test_that("the eta carry hook rejects a malformed layout", {
 
 # a bolus, then a steady state at t = 4 (ss = 1 with ii = 12: type 3 a
 # bolus, 2 an infusion over 2, 1 a constant infusion; 13 and 12 the first two
-# added to what is there, ss = 2), then observations; clearance changes at
-# t = 6
+# added to what is there, ss = 2), then observations; the clearance changes at
+# time 6
 .ecSsCase <- function(type, ncmt, oral0) {
   .full <- type
   type <- type %% 10L

@@ -254,6 +254,7 @@ namespace lck {
       addRate(f, -1.0);
       lanes(e, f.w.data(), f.t1, f.t2, none, none);
     }
+
   public:
     // lane, value: the subject's lanes and the values of the dose parameters among them.  dirs > 0: the m = dirs
     // lanes are directions, every parameter moves with them by weights(), and no derivative is in the logarithm.
@@ -358,6 +359,7 @@ namespace lck {
       clock += dt - q.seg.back().dt;
       q.seg.back().dt = dt;
     }
+
   private:
     std::vector<int> kind;                              // per record: its type
   };

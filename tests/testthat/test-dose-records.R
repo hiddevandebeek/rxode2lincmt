@@ -136,8 +136,7 @@ test_that("a record that cannot be followed leaves the rows before it", {
 .drPk2 <- c(cl = 1, v = 10, q = 0, vp = 20, tF = 0)
 
 test_that("central off beside a peripheral compartment without exchange", {
-  skip_on_cran()
-  skip_if_not_installed("rxode2")
+  .drSkip("compOff")
   m <- rxode2::rxode2(paste0("cp=", .drLin(-1, -1, "q,vp,0,0", 2)))
   e <- .drEv(.drDose(0), .drRec(1, 2, cmt = "-central"), .drObs(0.5, 2))
   z <- .drRun(m, .drPk2, e)
@@ -145,8 +144,7 @@ test_that("central off beside a peripheral compartment without exchange", {
 })
 
 test_that("turning a compartment off drops its second derivatives", {
-  skip_on_cran()
-  skip_if_not_installed("rxode2")
+  .drSkip("compOff")
   m <- rxode2::rxode2(paste(c(paste0("cp=", .drLin(-1, -1)), paste0("h=", .drLin(-20, 0))), collapse = "\n"))
   z <- .drRun(m, c(cl = 0.1, v = 1), .drEv(.drDose(0), .drRec(2, 2, cmt = "-central"), .drObs(1, 3)))
   expect_equal(z$h[z$time == 3], 0)

@@ -19,6 +19,21 @@ typedef struct {
   int why;
   const double *laneVal;
 } linCmtAdjObsArgs;
+typedef struct {
+  int ncmt, oral, trans;
+  const double *th;
+  int nLane;
+  const int *lane;
+  int nObs;
+  const int *obsRow;
+  int nW;
+  const double *w;
+  double *out;
+  int why;
+  const double *laneVal;
+  int order;
+} linCmtThirdArgs;
+typedef int (*third_f)(rx_solving_options_ind *, linCmtThirdArgs *);
 typedef int (*obs_f)(rx_solving_options_ind *, linCmtAdjObsArgs *);
 static obs_f obs = NULL;
 static std::vector<double> th, val, g, H, p;
@@ -58,4 +73,35 @@ void adjHostArm(SEXP ptrs, int ncmt_, int oral_, std::vector<double> th_, std::v
 Rcpp::List adjHostDisarm() {
   rxode2LinCmtAdjArm(NULL, NULL);
   return Rcpp::List::create(Rcpp::_["why"] = why, Rcpp::_["g"] = g, Rcpp::_["H"] = H);
+}
+// linCmtThird() for the sum of the concentrations over the observations, all orders
+static third_f third = NULL;
+static std::vector<double> sums;
+static int cb3(rx_solving_options_ind *ind, int id, void *ctx) {
+  std::vector<int> row;
+  for (int at = 0; at < getIndNallTimes(ind); ++at)
+    if (getIndEvid(ind, getIndIx(ind, at)) == 0) row.push_back(at);
+  const int m = (int)lane.size();
+  const std::vector<double> w(row.size(), 1.0);
+  sums.assign(1 + m + m * (m + 1) / 2 + m * (m + 1) * (m + 2) / 6, NA_REAL);
+  linCmtThirdArgs a = linCmtThirdArgs();
+  a.ncmt = ncmt; a.oral = oral; a.trans = 1; a.th = th.data(); a.nLane = m; a.lane = lane.data();
+  a.laneVal = val.data(); a.nObs = (int)row.size(); a.obsRow = row.data();
+  a.nW = 1; a.w = w.data(); a.out = sums.data(); a.order = 3;
+  third(ind, &a);
+  why = a.why;
+  return 0;
+}
+// [[Rcpp::export]]
+void thirdHostArm(SEXP ptrs, int ncmt_, int oral_, std::vector<double> th_, std::vector<int> lane_,
+                  std::vector<double> val_) {
+  iniRxodePtrs0(ptrs);
+  third = (third_f) R_GetCCallable("rxode2lincmt", "linCmtThird");
+  ncmt = ncmt_; oral = oral_; th = th_; lane = lane_; val = val_; why = -1;
+  rxode2LinCmtAdjArm(cb3, NULL);
+}
+// [[Rcpp::export]]
+Rcpp::List thirdHostDisarm() {
+  rxode2LinCmtAdjArm(NULL, NULL);
+  return Rcpp::List::create(Rcpp::_["why"] = why, Rcpp::_["S"] = sums);
 }

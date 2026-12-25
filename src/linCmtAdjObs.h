@@ -483,9 +483,18 @@ namespace lck {
       for (int j = 0; j < n; ++j) for (int c = 0; c < n; ++c) u.w[j] -= s.V[c][j] * g[c];
     }
 
-    // ---- steady state: the fixed point of a cycle (1: a bolus every tau; 2: an infusion of tinf every tau) ----------
+    // ---- steady state: the fixed point of a cycle (1: a bolus every tau; 2: an infusion of tinf every tau; or the
+    // stages Rec::cyc) --------------------------------------------------------------------------------------------
     // x = Phi x + z:  T = (I - Phi)^-1 (Phi_s x + z_s) forward, u = (I - Phi)^-T u backward, then the cycle's own rows
-    int cycle(const Rec& k, const Row **r) {
+    int cycle(const Rec& k, const Row **r, double *d) {
+      std::fill(d, d + CYC_N, 0.0);
+      if (!k.cyc.empty()) {
+        for (size_t i = 0; i < k.cyc.size(); ++i) {
+          r[i] = &row(k.cyc[i].dt, k.cyc[i].b[0], k.cyc[i].b[1]);
+          d[i] = k.cyc[i].d;
+        }
+        return (int)k.cyc.size();
+      }
       if (k.ss == 1) { r[0] = &row(k.tau, 0.0, 0.0); return 1; }
       r[0] = &row(k.tinf, k.rd, k.rc);
       if (!(k.tau > k.tinf)) return 1;
@@ -514,7 +523,7 @@ namespace lck {
     // an infusion longer than its interval (tinf = n tau + r), as the kernel's ssInfusion() takes it: the n that always
     // overlap are an infinite infusion at n times the rate (all), the rest one of length r.  The sweep is linear
     static bool overlaps(const Rec& k, Rec& all, Rec& rest) {
-      if (!(k.ss == 2 && k.tau > 0.0 && k.tinf > k.tau)) return false;
+      if (!(k.ss == 2 && k.cyc.empty() && k.tau > 0.0 && k.tinf > k.tau)) return false;
       const double nr = std::floor(k.tinf / k.tau);
       all = rest = k;
       all.ss = 3; all.rd *= nr; all.rc *= nr;
@@ -523,7 +532,7 @@ namespace lck {
     }
     // the steady state y of record k; at[]: the state at the start of the cycle's rows
     void ssForward(const Rec& k, St& y, St *at) {
-      if (k.ss == 3) { ssInfinite(k, y); return; }
+      if (k.ss == 3 && k.cyc.empty()) { ssInfinite(k, y); return; }
       Rec all, rest;
       if (overlaps(k, all, rest)) {
         St yc;
@@ -533,19 +542,25 @@ namespace lck {
         for (int e = 0; e < m; ++e) axpy(1.0, yc.T[e], y.T[e]);
         return;
       }
-      const Row *r[2];
-      const int nr = cycle(k, r);
+      const Row *r[CYC_N];
+      double d[CYC_N];
+      const int nr = cycle(k, r, d);
+      const bool post = k.ss == 1 && k.cyc.empty();  // the state right after the bolus
       y = St();
       for (int pass = 0; pass < 3; ++pass) {  // the amounts, their derivatives, the states on the way
         St z = y;
-        if (k.ss == 1 && pass == 0) add1(k.amt, k.cmt, z.x);
-        for (int i = 0; i < nr && !(k.ss == 1 && pass == 0); ++i) { at[i] = z; forward(*r[i], z); }
+        if (post && pass == 0) add1(k.amt, k.cmt, z.x);
+        for (int i = 0; i < nr && !(post && pass == 0); ++i) {
+          if (d[i] != 0.0) add1(d[i], k.cmt, z.x);
+          at[i] = z;
+          forward(*r[i], z);
+        }
         if (pass == 0) { y.x = z.x; close(k.tau, y.x, false); }
         if (pass == 1) for (int e = 0; e < m; ++e) { y.T[e] = z.T[e]; close(k.tau, y.T[e], true); }
       }
     }
     void ssReverse(const Rec& k, const St *at, const St& y, Cs& u) {
-      if (k.ss == 3) { ssInfiniteAdj(k, y, u); return; }
+      if (k.ss == 3 && k.cyc.empty()) { ssInfiniteAdj(k, y, u); return; }
       Rec all, rest;
       if (overlaps(k, all, rest)) {  // both parts from the same costates at the record
         St yc;
@@ -555,8 +570,9 @@ namespace lck {
         ssReverse(rest, at, y, u);
         return;
       }
-      const Row *r[2];
-      const int nr = cycle(k, r);
+      const Row *r[CYC_N];
+      double d[CYC_N];
+      const int nr = cycle(k, r, d);
       closeAdj(k.tau, u.h);
       for (int e = 0; e < m; ++e) closeAdj(k.tau, u.a[e]);
       Cs v = u;  // what the a_s give mu over the cycle
@@ -778,27 +794,34 @@ namespace lck {
       for (int i = 0; i < n; ++i) x.w[i] = 0.0;
     }
     // the steady state of record k; one that is added (ss = 2, carry) keeps what the record starts from
-    std::vector<St> ss, cyc;                            // [steady state]: itself, and the starts of its cycle [2]
+    std::vector<St> ss, cyc, tailAt;  // [steady state]: itself, the starts of its cycle [CYC_N]; of the tails' stages
     void steady(const Rec& k, St& y) {
       const St z = k.carry ? y : St();
-      St a[2] = {St(), St()};
+      St a[CYC_N];
       ssForward(k, y, a);
       if (k.off == OFF_SS) {
         emptyCentral(y.x);
         for (int e = 0; e < m; ++e) emptyCentral(y.T[e]);
       }
-      ss.push_back(y); cyc.push_back(a[0]); cyc.push_back(a[1]);
+      ss.push_back(y); cyc.insert(cyc.end(), a, a + CYC_N);
+      for (const Stage& s : k.tail) {
+        if (s.d != 0.0) add1(s.d, k.cmt, y.x);
+        tailAt.push_back(y);
+        stepOff(s.dt, s.b, k.off & 3, y);
+      }
       axpy(1.0, z.x, y.x);
       for (int e = 0; e < m; ++e) axpy(1.0, z.T[e], y.T[e]);
     }
     void steadyAdj(const Rec& k, size_t i, Cs& u) {
       const Cs before = k.carry ? u : Cs();
+      for (size_t j = k.tail.size(); j-- > 0; tailAt.pop_back())
+        stepOffAdj(k.tail[j].dt, k.tail[j].b, k.off & 3, tailAt.back(), u);
       if (k.off == OFF_SS) {  // nothing but the depot comes from the steady state
         emptyCentral(u.h);
         emptyCentral(u.mu);
         for (int e = 0; e < m; ++e) emptyCentral(u.a[e]);
       }
-      ssReverse(k, &cyc[2 * i], ss[i], u);
+      ssReverse(k, &cyc[CYC_N * i], ss[i], u);
       u = before;
     }
     // ---- turned-off compartments: their steps are the steps of another system, with its own modes and integrals ----
@@ -855,20 +878,21 @@ namespace lck {
       rateReverse(dt, b, u);
       reverse(row(dt, b[0], b[1]), y, u);
     }
-    void forwardSeg(const DoseSeg& a, St& y) {
-      if (a.dt == 0.0) return;
-      if (a.off == 0) { stepForward(a.dt, q.rate(a.b), y); return; }
-      ObsSweep& h = system(a.off);
+    // a step of dt at rates b with the compartments off turned off
+    void stepOff(double dt, const double *b, int o, St& y) {
+      if (dt == 0.0) return;
+      if (o == 0) { stepForward(dt, b, y); return; }
+      ObsSweep& h = system(o);
       St z = states(h.fromMain, y);
-      h.stepForward(a.dt, q.rate(a.b), z);
+      h.stepForward(dt, b, z);
       y = states(h.toMain, z);
     }
-    void reverseSeg(const DoseSeg& a, const St& y, Cs& u) {
-      if (a.dt == 0.0) return;
-      if (a.off == 0) { stepReverse(a.dt, q.rate(a.b), y, u); return; }
-      ObsSweep& h = system(a.off);
+    void stepOffAdj(double dt, const double *b, int o, const St& y, Cs& u) {
+      if (dt == 0.0) return;
+      if (o == 0) { stepReverse(dt, b, y, u); return; }
+      ObsSweep& h = system(o);
       costates(h.toMain, u);
-      h.stepReverse(a.dt, q.rate(a.b), states(h.fromMain, y), u);
+      h.stepReverse(dt, b, states(h.fromMain, y), u);
       costates(h.fromMain, u);
     }
 
@@ -887,7 +911,7 @@ namespace lck {
         }
         if (a.ss >= 0) steady((*in.rec)[a.ss], y);
         st[k] = y;
-        forwardSeg(a, y);
+        stepOff(a.dt, q.rate(a.b), a.off, y);
         if (end) end[k] = val(central(y.x));
         for (; o < obs.size() && obs[o] <= (int)k; ++o)
           for (int e = 0; e < m; ++e) g[o * m + e] = val(central(y.T[e]));
@@ -900,7 +924,7 @@ namespace lck {
       for (size_t k = q.seg.size(); k-- > 0;) {
         const DoseSeg& a = q.seg[k];
         for (; o > 0 && obs[o - 1] == (int)k; --o) seedObs(o - 1, wH, wA, u);
-        reverseSeg(a, st[k], u);
+        stepOffAdj(a.dt, q.rate(a.b), a.off, st[k], u);
         if (a.ss >= 0) steadyAdj((*in.rec)[a.ss], --is, u);
         for (int e = a.e1; e-- > a.e0;) {
           if (q.ev[e].n > 0) { i -= 2; jumpAdj(q.ev[e], at[i], at[i + 1], u); }

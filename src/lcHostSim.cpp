@@ -106,7 +106,9 @@ static double lcSimGetTime(int idx, rx_solving_options_ind *ind) {
 // at steady state for ss != 0 (1 an infinite infusion, 2 and 3 ss = 1 with ii,
 // 12 and 13 an added one, ss = 2)
 static int lcSimEvid(int cmt, int infusion, int ss) {
-  int wh0 = ss == 0 ? EVID0_REGULAR : (ss == 1 ? EVID0_SSINF : (ss > 10 ? EVID0_SS2 : EVID0_SS));
+  // ss + 10 has its dose after a lag, ss + 20 is added to the amounts (ss = 2), ss + 30 both
+  const int flag[4] = {ss == 1 ? EVID0_SSINF : EVID0_SS, EVID0_SS0, EVID0_SS2, EVID0_SS20};
+  int wh0 = ss == 0 ? EVID0_REGULAR : flag[ss / 10];
   return (infusion ? 10000 : 0) + 100*(cmt + 1) + wh0;
 }
 
@@ -371,6 +373,7 @@ struct lcSim {
   // rxode2's extra advances at record i, from time xp; returns the time reached.
   // *ssDone: they include the record's steady state and dose.
   double runSteps(int i, double xp, double *yp, bool *ssDone) {
+    std::vector<double> found(neq, 0.0);  // the amounts a steady state is added to (ss + 20)
     for (int k = 0; k < steps.nrow(); k++) {
       if (steps(k, 0) != i) continue;
       ind.idx = (int)steps(k, 1);
@@ -379,6 +382,12 @@ struct lcSim {
       ind.linSStau = steps(k, 4);
       ind.linSSvar = steps(k, 5);
       ind.linSSbolusCmt = (int)steps(k, 9);
+      if (ss[i] >= 20 && ind.doSS && !*ssDone) {
+        std::copy(yp, yp + neq, found.begin());
+        std::fill(yp, yp + neq, 0.0);
+      }
+      // only a call of the model at the record's time (compartment -2)
+      if (steps(k, 9) == -2) call(i, -1, useB ? -1 : 0);
       if (steps(k, 7) > steps(k, 6)) {
         ind.linCmtAlast = yp;
         ind.tprior = steps(k, 6);
@@ -393,6 +402,7 @@ struct lcSim {
       if (steps(k, 8) != 0.0) infRate[(int)steps(k, 9)] += steps(k, 8);
       else if (steps(k, 9) >= 0) yp[(int)steps(k, 9)] += steps(k, 10);
     }
+    for (int j = 0; j < neq; j++) yp[j] += found[j];
     ind.idx = i;
     ind.doSS = 0;
     ind.linSS = 0;
@@ -453,7 +463,7 @@ struct lcSim {
   // the record's interval and steady state, before its dose; true for a
   // steady-state infusion, whose dose the steady state applied
   bool solveDose(int i, double xp, double *yp, NumericVector &val) {
-    const bool added = ss[i] > 10; // ss = 2: on top of the solved interval
+    const bool added = ss[i] >= 20; // ss = 2: on top of the solved interval
     std::vector<double> prior, priorRate;
     if (added) {
       if (t[i] != xp) advance(i, xp, yp, val);
@@ -616,7 +626,7 @@ static void lcSimCheck(int n, int m, int ncmt, int oral0, IntegerVector doseCmt,
     Rcpp::stop("linCmtHostSim: inconsistent inputs");
   }
   for (int i = 0; i < n; i++) {
-    if (doseCmt[i] >= m || ss[i] < 0 || (ss[i] > 3 && (ss[i] < 11 || ss[i] > 13))) {
+    if (doseCmt[i] >= m || ss[i] < 0 || (ss[i] > 0 && (ss[i] > 33 || ss[i] % 10 < 1 || ss[i] % 10 > 3))) {
       Rcpp::stop("linCmtHostSim: dose or steady state out of range at record %d", i + 1);
     }
   }
@@ -662,7 +672,7 @@ static void lcSimCheckSteps(const NumericMatrix &steps, int n, int m) {
   for (int k = 0; k < steps.nrow(); k++) {
     const double cmt = steps(k, 9);
     const bool rec = steps(k, 0) >= 0 && steps(k, 0) < n && steps(k, 1) >= 0 && steps(k, 1) < n;
-    if (!rec || !(cmt >= -1 && cmt < m) || (steps(k, 8) != 0.0 && !(cmt >= 0))) {
+    if (!rec || !(cmt >= -2 && cmt < m) || (steps(k, 8) != 0.0 && !(cmt >= 0))) {
       Rcpp::stop("linCmtHostSim: step %d out of range", k + 1);
     }
   }

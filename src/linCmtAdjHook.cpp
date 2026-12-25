@@ -107,12 +107,13 @@ extern "C" void linCmtTapeReplay(const void *tape, int nt, int ncmt, int oral, i
 }
 
 namespace {
-  // false when row k is not a valid record in order (a record has one row, or its own row then its zero-length
-  // carried steady state)
+  // false when row k is not a valid record in order (a record has the rows of its interval, one for each piece between
+  // the doses rxode2 pushed into it, then the zero-length one of its carried steady state)
   bool tapeRowOrdered(const lck::TapeRow *tr, int k) {
     if (tr[k].idx < 0) return false;
     if (k > 0 && tr[k].idx < tr[k - 1].idx) return false;
-    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 && tr[k].rec.carry && tr[k].rec.dt == 0.0))
+    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 ? tr[k].rec.carry && tr[k].rec.dt == 0.0
+                                                                 : tr[k].rec.dt > 0.0))
       return false;
     return true;
   }
@@ -128,14 +129,11 @@ namespace {
       ++nz;
     }
   }
-  // the records of the rows; 0 ok, 1 a bad record index, 4 a row that is not followed: a depot steady-state infusion
-  // next to a central rate (the forward steady state drops the central rate)
-  int tapeRecs(const lck::TapeRow *tr, int nt, int m, int oral, std::vector<lck::Rec>& rec) {
+  // the records of the rows; 0 ok, 1 a bad record index
+  int tapeRecs(const lck::TapeRow *tr, int nt, int m, std::vector<lck::Rec>& rec) {
     for (int k = 0; k < nt; ++k) {
       if (!tapeRowOrdered(tr, k)) return 1;
       rec[k] = tr[k].rec;
-      const bool ssDepotAndCentral = rec[k].ss >= 2 && oral && rec[k].rd != 0.0 && rec[k].rc != 0.0;
-      if (ssDepotAndCentral) return 4;
       if (rec[k].ss == 0) rowDose(tr, k, m, rec[k]);  // a steady state keeps the dose of its own record
     }
     return 0;
@@ -336,7 +334,7 @@ namespace {
     static thread_local lck::DoseSeq q;
     if (!lanesOk(a)) return 1;
     rec.resize(nt); row.resize(a->nObs);
-    const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, a->oral, rec);
+    const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, rec);
     if (bad != 0) return bad;
     if (!obsRows(a->obsRow, a->nObs, tr, nt, row)) return 1;
     lck::doseSeqOf(rec, a->nLane, q);

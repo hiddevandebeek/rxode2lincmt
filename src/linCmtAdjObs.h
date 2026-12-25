@@ -506,8 +506,10 @@ namespace lck {
     }
     void stages(int from, int to, bool keep, St& y) { for (int i = from; i < to; ++i) forth(q.cyc[i], keep, y); }
     void steady(const DoseSs& k, St& y) {
-      St x = St();
-      for (int pass = 0; pass < 3; ++pass) {  // the amounts, their derivatives, the states on the way
+      St x = k.reps > 0 ? y : St();
+      if (k.reps > 0) stages(k.lead, k.c0, true, x);
+      for (int i = 0; i < k.reps; ++i) stages(k.c0, k.c1, true, x);
+      for (int pass = 0; pass < 3 && k.reps == 0; ++pass) {  // the amounts, their derivatives, the states on the way
         St z = x;
         stages(k.c0, k.c1, pass == 2, z);
         if (pass == 0) { x.x = z.x; close(k.ii, x.x, false); }
@@ -519,17 +521,28 @@ namespace lck {
       }
       stages(k.c1, k.c2, true, x);
       if (k.arrive >= 0) event(q.ev[k.arrive], true, x);
+      if (k.replaces) y = St();
       axpy(1.0, x.x, y.x);
       for (int e = 0; e < m; ++e) axpy(1.0, x.T[e], y.T[e]);
     }
-    void steadyAdj(const DoseSs& k, Cs u) {
+    void backTo(int from, int to, Cs& u) { for (int i = to; i-- > from;) back(q.cyc[i], u); }
+    void steadyAdj(const DoseSs& k, Cs& y) {
+      Cs u = y;
+      if (k.replaces) y = Cs();
       if (k.arrive >= 0) eventAdj(q.ev[k.arrive], u);
-      for (int i = k.c2; i-- > k.c1;) back(q.cyc[i], u);
+      backTo(k.c1, k.c2, u);
       if (k.depot) {
         emptyCentral(u.h);
         emptyCentral(u.mu);
         for (int e = 0; e < m; ++e) emptyCentral(u.a[e]);
       }
+      if (k.reps == 0) { periodicAdj(k, u); return; }
+      for (int i = 0; i < k.reps; ++i) backTo(k.c0, k.c1, u);
+      backTo(k.lead, k.c0, u);
+      axpy(1.0, u.h, y.h); axpy(1.0, u.mu, y.mu);  // the amounts the record found
+      for (int e = 0; e < m; ++e) axpy(1.0, u.a[e], y.a[e]);
+    }
+    void periodicAdj(const DoseSs& k, Cs& u) {
       closeAdj(k.ii, u.h);
       for (int e = 0; e < m; ++e) closeAdj(k.ii, u.a[e]);
       Cs v = u;  // what the a_s give mu over the interval
@@ -540,7 +553,7 @@ namespace lck {
       }
       axpy(1.0, v.mu, u.mu);
       closeAdj(k.ii, u.mu);
-      for (int i = k.c1; i-- > k.c0;) back(q.cyc[i], u);
+      backTo(k.c0, k.c1, u);
     }
 
     // ---- the dosing events: one jump rule for all of them; lanes e >= mk (dose parameters) have K_e = 0 -------------

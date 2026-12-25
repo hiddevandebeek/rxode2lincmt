@@ -20,7 +20,11 @@ namespace lck {
     // A steady state is the periodic state of its cycle, then the stages tail (the way from there to the record: a
     // lagged dose is still to come).  cyc: the cycle when it is none of the closed forms above (a steady state rxode2
     // iterated); then ss only says it is one
-    std::vector<Stage> cyc = {}, tail = {}; };
+    std::vector<Stage> cyc = {}, tail = {};
+    // reps > 0: rxode2 stopped before it was a steady state: the stages lead, then the cycle that many times, from the
+    // amounts the record found
+    std::vector<Stage> lead = {};
+    int reps = 0; };
   inline bool hasDrop(const Rec& r) {
     return r.drop[0] != 0.0 || r.drop[1] != 0.0 || r.drop[2] != 0.0 || r.drop[3] != 0.0;
   }

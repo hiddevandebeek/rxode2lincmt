@@ -110,6 +110,7 @@ namespace lck {
       const DoseSeg& a = q.seg[k];
       if (a.ss >= 0) r.steadyAt(q, q.ss[a.ss]);
       thirdStep(r, q, a);
+      r.stepped(k);
       for (; o < nObs && at[o] == (int)k; ++o) obs(o);
     }
   }
@@ -229,6 +230,7 @@ namespace lck {
       }
       if (e.d != 0.0) dose(e.cmt, e.d);
     }
+    void stepped(size_t) const {}
     void clear() { std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0); std::fill(d, d + 4, 0.0); }
     // x = x / (1 - e), e the coefficients of e^(-x0) over a cycle
     static void cycle(const double *e, double x0, double *x, int step, int k) {
@@ -398,6 +400,7 @@ namespace lck {
     const double *val = nullptr;
     const int *lane = nullptr;
     Ser3 rate[2];
+    std::vector<double> *mid = nullptr;
     std::vector<Step> steps;               // of r.rows
     bool ok = true;
 
@@ -675,6 +678,11 @@ namespace lck {
       g.inv(q, q);
       g.mul(x, x, q);
     }
+    void stepped(size_t k) {               // the central amount after step k
+      if (mid == nullptr) return;
+      (*mid)[k] = 0.0;
+      for (int i = 0; i < n; ++i) (*mid)[k] += y[i].v[0];
+    }
     void fixedPoint(const DoseSs& k) {     // as ThirdRun::fixedPoint()
       const Step& s = stepOf(k.ii, 0.0, 0.0);
       Ser3 q;
@@ -714,8 +722,11 @@ namespace lck {
         }
       }
     }
-    // out[l][.] = sum_o w[l][o] C(o) with its derivatives; false: an amount that is not smooth here
-    bool run(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW, double *out) {
+    // out[l][.] = sum_o w[l][o] C(o) with its derivatives; false: an amount that is not smooth here.  amounts (NULL: not
+    // wanted) [step]: the central one after every step up to the last observation
+    bool run(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW, double *out,
+             std::vector<double> *amounts = nullptr) {
+      mid = amounts;
       const size_t nObs = at.size();
       std::vector<Ser3> sum(nW);
       for (Ser3& s : sum) g.constant(s, 0.0);

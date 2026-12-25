@@ -4423,13 +4423,13 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
 }
 
 // Does the steady-state pass at ind->idx belong to record 1?  It runs at the record itself, or at the start or stop of
-// its infusion.
+// its infusion.  Record 1 can also be the stop of record 0's, which has no steady state of its own (linCmtSsKind()).
 static inline bool linCmtBsecond(rx_solving_options_ind *ind) {
   const int *ix = IND(ind, ix), raw = ix[1], idx = IND(ind, idx);
+  if (linCmtSsKind(ind, 1) == 0) return false;
+  if (idx < 2) return idx == 1;
   const linCmtDose d = linCmtDoseOf(ind, raw);
-  if (!d.ss.any || idx < 2) return d.ss.any && idx == 1;
-  const int now = ix[idx];
-  const int start = d.ss.lagged ? linCmtFwdFind(ind, raw, d.cmt, d.whI, getDose(ind, raw)) : raw;
+  const int now = ix[idx], start = d.ss.lagged ? linCmtFwdFind(ind, raw, d.cmt, d.whI, getDose(ind, raw)) : raw;
   return start >= 0 && d.whI != EVIDF_NORMAL && (now == start || now == linCmtFwdStopOf(ind, 1, start, d.whI));
 }
 

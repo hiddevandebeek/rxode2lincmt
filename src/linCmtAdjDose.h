@@ -120,9 +120,13 @@ namespace lck {
     // the steady state of r and the way from there to its record; what it replaces goes first
     void steady(const Rec& r) {
       static const double all[4] = {1.0, 1.0, 1.0, 1.0};
-      const bool iterated = !r.cyc.empty();
-      if ((!r.carry && r.reps == 0) || hasDrop(r)) event(r.cmt, 0.0, r.carry || r.reps > 0 ? r.drop : all);
+      const bool iterated = !r.cyc.empty(), keeps = r.carry || r.reps > 0;
+      if (!keeps || hasDrop(r)) event(r.cmt, 0.0, keeps ? r.drop : all);
       step(0.0, 0.0, 0.0, 0, q.seg);
+      ss = cycle(r, iterated);
+    }
+    // its periodic state and the way from there
+    int cycle(const Rec& r, bool iterated) {
       DoseSs k;
       k.constant = r.ss == 3 && !iterated;
       k.ii = k.constant ? CONSTANT_II : r.tau;
@@ -138,8 +142,8 @@ namespace lck {
       for (const Stage& s : r.tail) stage(s, r.cmt, r.off, q.cyc);
       if (first < (int)q.ev.size()) step(0.0, 0.0, 0.0, 0, q.cyc);
       k.c2 = (int)q.cyc.size();
-      ss = (int)q.ss.size();
       q.ss.push_back(k);
+      return (int)q.ss.size() - 1;
     }
     int first = 0, ss = -1;
 

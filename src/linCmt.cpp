@@ -4666,6 +4666,15 @@ static bool linCmtTapeSsMade(linCmtBind &wsp, rx_solving_options_ind *ind, const
     linCmtTapeSsSame(k, th, w.before, w.after, n, oral0, wsp.tapeTrans);
 }
 
+// The amounts of the solve before and behind the steady-state record of row w.  Before: those at the end of its interval
+// (own: it has a row), else the previous record's or the initial ones
+static inline void linCmtTapeSsFound(const linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
+                                     bool own, int n, lck::TapeRow &w) {
+  const double *b = own ? wsp.tape.back().after : w.idx > 0 ? getAdvan(w.idx - 1) : NULL, *a = getAdvan(w.idx);
+  for (int i = 0; i < n; ++i) w.before[i] = b != NULL ? b[i] : linCmtOriginIni0(ind, op, i);
+  std::copy(a, a + n, w.after);
+}
+
 // The row of a steady-state record, written once the next solve starts: no interval (dt = 0), its end the
 // amounts the solve had right behind the record, so an observation at the dose's time reads it.  It replaces the
 // record's own row (the advance to the dose) for ss = 1 and follows it where the amounts the record found matter.  Records at its time
@@ -4680,10 +4689,7 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
   const double *th = NULL;
   if (!linCmtTapeSsRec(wsp, ind, op, w.idx, oral0, k, th)) { wsp.tapeBad = 1; return; }
   const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx;
-  // the amounts the record found: those at the end of its interval, the previous record's, the initial ones
-  const double *b = own ? wsp.tape.back().after : w.idx > 0 ? getAdvan(w.idx - 1) : NULL, *a = getAdvan(w.idx);
-  for (int i = 0; i < n; ++i) w.before[i] = b != NULL ? b[i] : linCmtOriginIni0(ind, op, i);
-  std::copy(a, a + n, w.after);
+  linCmtTapeSsFound(wsp, ind, op, own, n, w);
   if (!linCmtTapeSsSame(k, th, w.before, w.after, n, oral0, wsp.tapeTrans) &&
       !linCmtTapeSsMade(wsp, ind, w, th, n, oral0, k)) {
     wsp.tapeBad = 1;
@@ -5553,15 +5559,24 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
                       found ? S1n.data() : NULL, S2n.data(), wsp.etaOrder)) {
     wsp.etaValid = 0;
   }
-  if (!added) {  // in the place of what the record found
-    std::copy(As, As + 4, An);
-    S1n.swap(S1s);
-    S2n.swap(S2s);
-    return;
-  }
-  for (int i = 0; i < m; i++) An[i] += As[i];
-  for (size_t i = 0; i < S1n.size(); i++) S1n[i] += S1s[i];
-  for (size_t i = 0; i < S2n.size(); i++) S2n[i] += S2s[i];
+  const double keep = added;  // 0: in the place of what the record found
+  for (int i = 0; i < m; i++) An[i] = keep*An[i] + As[i];
+  for (size_t i = 0; i < S1n.size(); i++) S1n[i] = keep*S1n[i] + S1s[i];
+  for (size_t i = 0; i < S2n.size(); i++) S2n[i] = keep*S2n[i] + S2s[i];
+}
+
+// The amounts a steady-state record finds (An, S1n, S2n), after its interval.  false: not known, which only an added one
+// and an iteration that stopped early need
+static inline bool linCmtBetaFound(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solving_options_ind *ind,
+                                   rx_solving_options *op, int idx, int from, double dt, int nE, bool added,
+                                   const lcEtaModel &cur, double *An, std::vector<double> &S1n,
+                                   std::vector<double> &S2n) {
+  if (from == idx || (!added && wsp.ssRec[idx].state != 2)) return true;
+  const int valid = wsp.etaValid;
+  linCmtBetaInterval(lc, wsp, ind, op, idx, from, dt, nE, true, cur, An, S1n, S2n);
+  const bool found = wsp.etaValid;
+  if (!added) wsp.etaValid = valid;
+  return found;
 }
 
 // One step of the carry to record idx: its interval, unless a steady state
@@ -5575,15 +5590,12 @@ static inline void linCmtBetaStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
   const bool added = ss && linCmtSsKind(ind, idx) == 2;
   const int E = wsp.etaE;
   std::vector<double> S1n((size_t)4*E, 0.0), S2n((size_t)4*E*E, 0.0);
-  const bool before = from != idx && (added || (ss && wsp.ssRec[idx].state == 2));
-  bool found = true;
-  if (!ss || before) {
-    const int valid = wsp.etaValid;
-    linCmtBetaInterval(lc, wsp, ind, op, idx, from, dt, nE, ss, cur, An, S1n, S2n);
-    found = wsp.etaValid;
-    if (ss && !added) wsp.etaValid = valid;  // only an iteration that stops early needs what it found
+  if (!ss) {
+    linCmtBetaInterval(lc, wsp, ind, op, idx, from, dt, nE, false, cur, An, S1n, S2n);
+  } else {
+    const bool found = linCmtBetaFound(lc, wsp, ind, op, idx, from, dt, nE, added, cur, An, S1n, S2n);
+    linCmtBetaSsStep(lc, wsp, ind, op, idx, m, nE, cur, found, added, An, S1n, S2n);
   }
-  if (ss) linCmtBetaSsStep(lc, wsp, ind, op, idx, m, nE, cur, found, added, An, S1n, S2n);
   if (!wsp.etaValid) return;
   if (added && from == idx) std::copy(getAdvan(idx), getAdvan(idx) + m, An);  // a first record: its amounts have it
   wsp.etaS1.swap(S1n);

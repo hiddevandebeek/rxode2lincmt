@@ -9,7 +9,7 @@ test_that("a steady state beside estimated dose parameters, to the third order",
     .third(.tsDose(.s, 11), dose = c("F", "LAG"), par = c(LAG = 0.8))
     .third(.tsDose(.s, -2), dose = c("LAG", "DUR"), par = c(LAG = 0.8, DUR = 4.1))
   }
-  .third(.tsDose(1, -1), dose = c("F", "RATE"))
+  .third(.tsDose(1, -1), dose = c("F", "RTE"))
   .third(list(.ahRec(0, 1, 40), .ahRec(2.2, 1, 0, rate = 9, ss = 1)), dose = c("F", "LAG"))
 })
 

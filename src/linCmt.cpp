@@ -4230,7 +4230,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
 static inline bool linCmtTapeDrop(rx_solving_options_ind *ind, rx_solving_options *op, int from, int to, int n,
                                   lck::Rec &rec) {
   double keep[lck::TAPE_N] = {1.0, 1.0, 1.0, 1.0};
-  if (!linCmtWalkEvents(ind, op, from, to - 1, to, n, false, [&](int c, double k) {
+  if (!linCmtWalkEvents(ind, op, from, to - 1, to, n, evTold, [&](int c, double k) {
         if (c < 0) std::fill(keep, keep + lck::TAPE_N, 0.0);
         else keep[c] *= k;
       })) {

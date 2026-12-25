@@ -721,7 +721,7 @@ test_that("what was dosed before a compartment is turned off does not move with 
 test_that("the lag reads follow a replace after a parameter changed under the dose", {
   .drSkip()
   e <- .drEv(.drDose(0), .drRec(5, 5, 30), .drObs(1, 3, 6.5, 9, 14))
-  e$WT <- c(1, 1.3, 0.8, 1.2, 0.7, 1.1)
+  e$WT <- c(1, 1.3, 0.8, 1.2, 0.7, 1.1, 0.9)
   p <- c(TCL = 0.4, v = 3, tL = 0.7)
   l <- c("cl=TCL*WT", paste0("cp=", .drLin(-1, -1)), "alag(central)=tL")
   m <- rxode2::rxode2(paste(c(l, paste0("d3=", .drLin(-3, -3)), paste0("d9=", .drLin(-9, 7))), collapse = "\n"))

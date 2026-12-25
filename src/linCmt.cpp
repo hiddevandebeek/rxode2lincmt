@@ -3685,9 +3685,6 @@ static inline bool linCmtBhessSameStep(const linCmtBind &wsp, int from, double c
   return central == wsp.hessCen[from] && linCmtSameBitsN(theta.data(), wsp.iv[from].th, (int)theta.size());
 }
 
-// Does rxode2 number the solves and tell a dosing record's f() and interval?
-static inline bool linCmtTellsDoses() { return _lcIndSolveNo != NULL && _lcDoseRec != NULL && _lcIndIi != NULL; }
-
 // a call of a steady state's solution as linCmtStan replays it (with central off an iterated one too fills only the
 // depot)
 static inline lcSsStage linCmtSsStage(rx_solving_options_ind *ind, double dt, const double *r, int oral0, int off,
@@ -3733,9 +3730,30 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   rec.ss.seq.push_back(st);
 }
 
+static inline double linCmtSsLength(const lcSsSeq &c) {
+  double dt = 0.0;
+  for (const lcSsStage &st : c) dt += st.dt;
+  return dt;
+}
+
+// The bolus of record idx (d), as the solve gave it.  false: a modeled f() that rxode2 does not tell.
+static inline bool linCmtSsDose(stan::math::linCmtStan::etaSs &ss, rx_solving_options_ind *ind,
+                                rx_solving_options *op, int idx, const linCmtDose &d) {
+  if (d.whI != EVIDF_NORMAL) return true;
+  double f;
+  linCmtApplied(ind, idx, &f);
+  if (std::isnan(f)) {
+    if (OPT(op, linCmtOriginMask) & (1 << d.cmt)) return false;
+    f = 1.0;
+  }
+  ss.cmt = d.cmt;
+  ss.amt = f*getDose(ind, IND(ind, ix)[idx]);
+  return true;
+}
+
 // Bring the record of a steady state to its one form (linCmtStan::etaSs): a repeated bolus and an iterated one as the
-// whole cycle and what followed, an infusion as its closed form.  false: no whole cycle, or iterated with an rxode2
-// that does not tell a record's f() and interval.
+// whole cycle and what followed, an infusion as its closed form.  false: no whole cycle, or iterated with a modeled f()
+// and an rxode2 that does not tell its value.
 static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
   if (rec.state == 1 && !rec.ss.seq.empty() && rec.ss.seq[0].type == linCmtSsBolus) {
     lcSsStage st = rec.ss.seq[0];  // the state right after a dose, which the next advance starts with
@@ -3746,7 +3764,7 @@ static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind
     rec.ss.seq.erase(rec.ss.seq.begin());
   }
   if (rec.state != 2) return rec.state == 1;
-  if (!linCmtTellsDoses() || (rec.ss.seq.empty() && rec.ss.cycle.empty())) return false;
+  if (rec.ss.seq.empty() && rec.ss.cycle.empty()) return false;
   const int raw = IND(ind, ix)[idx];
   const linCmtDose d = linCmtDoseOf(ind, raw, OPT(op, linOffset));
   if (d.ss.constant) {
@@ -3755,20 +3773,10 @@ static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind
     rec.ss.cycle.clear();
     return true;
   }
-  const double ii = raw < 0 ? 0.0 : _lcIndIi(ind, raw);
-  const auto whole = [&](const lcSsSeq &c) {
-    double dt = 0.0;
-    for (const lcSsStage &st : c) dt += st.dt;
-    return ii > 0.0 && std::fabs(dt - ii) <= 1e-10*ii;
-  };
+  const double ii = raw >= 0 && _lcIndIi != NULL ? _lcIndIi(ind, raw) : linCmtSsLength(rec.ss.cycle);
+  const auto whole = [&](const lcSsSeq &c) { return ii > 0.0 && std::fabs(linCmtSsLength(c) - ii) <= 1e-10*ii; };
   if (whole(rec.ss.seq)) linCmtSsTurn(rec, -INFINITY);
-  if (d.whI == EVIDF_NORMAL) {
-    double f = 1.0;
-    _lcDoseRec(ind, idx, &f);
-    rec.ss.cmt = d.cmt;
-    rec.ss.amt = f*getDose(ind, raw);
-  }
-  return whole(rec.ss.cycle);
+  return linCmtSsDose(rec.ss, ind, op, idx, d) && whole(rec.ss.cycle);
 }
 
 // The steady state of record idx with its first and second derivatives in nE directions, for the carried Hessians and

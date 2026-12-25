@@ -39,10 +39,15 @@
   dosing record, turned-off compartments and initial amounts; `f()`, `alag()`,
   `rate()` and `dur()` can be parameters next to the kernel's.  Zero, equal and
   nearly equal rates are served in double-double arithmetic by the same sweep.
-  Refused by a reason code (`src/linCmtAdjApi.h`): a steady state found by
-  iteration, whose dose follows after a lag or beside a dose parameter, or an
-  infusion into the depot with a rate into central; a peripheral compartment that
-  is fed and returns nothing at a steady state or with central turned off (#60).
+  Every steady state is read from the solve's own record of it: closed forms, a
+  dose that follows after a fixed lag (`ss = 1` and `2`), the iterated ones (a
+  dose or rate of zero or less, an infusion longer than its interval) and a depot
+  infusion next to a central rate; the doses `rxode2` pushes between two records
+  each have their own tape row (cases and tests from #82 and #83, Matthew
+  Fidler).  Refused by a reason code (`src/linCmtAdjApi.h`): a steady state that
+  stopped before it was one, or one beside a dose parameter, and a peripheral
+  compartment that is fed and returns nothing at a steady state or with central
+  turned off (#60).
 
 - `linCmtB(which1 = -29)` sets the order of the eta-space carry; order 1 skips the
   second derivatives (#60).

@@ -4387,6 +4387,7 @@ static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
     return;
   }
   const double *a = IND(ind, linCmtAlast) == NULL ? getAdvan(solved) : IND(ind, linCmtAlast);
+  if (!IND(ind, doSS) && idx > 0) wsp.seqFirstDone = true;  // an interval behind the first record
   wsp.sameStep = !linCmtBseqStep(wsp, ind, linCmtBrecord(wsp, ind, idx), a, getLinRate, m, oral0);
   if (!wsp.sameStep && !IND(ind, doSS) &&
       !(solved < (int)wsp.rateAfterHave.size() && wsp.rateAfterHave[solved])) {

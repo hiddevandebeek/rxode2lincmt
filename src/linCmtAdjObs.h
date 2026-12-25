@@ -504,14 +504,12 @@ namespace lck {
       }
       if (in.oral) u.d = over(u.d, -Real<Num>::expm1(-s.ka * tau));
     }
-    void interval(const DoseSs& k, bool keep, St& y) {
-      for (int i = k.c0; i < k.c1; ++i) forth(q.cyc[i], keep, y);
-    }
+    void stages(int from, int to, bool keep, St& y) { for (int i = from; i < to; ++i) forth(q.cyc[i], keep, y); }
     void steady(const DoseSs& k, St& y) {
       St x = St();
       for (int pass = 0; pass < 3; ++pass) {  // the amounts, their derivatives, the states on the way
         St z = x;
-        interval(k, pass == 2, z);
+        stages(k.c0, k.c1, pass == 2, z);
         if (pass == 0) { x.x = z.x; close(k.ii, x.x, false); }
         if (pass == 1) for (int e = 0; e < m; ++e) { x.T[e] = z.T[e]; close(k.ii, x.T[e], true); }
       }
@@ -519,12 +517,14 @@ namespace lck {
         emptyCentral(x.x);
         for (int e = 0; e < m; ++e) emptyCentral(x.T[e]);
       }
+      stages(k.c1, k.c2, true, x);
       if (k.arrive >= 0) event(q.ev[k.arrive], true, x);
       axpy(1.0, x.x, y.x);
       for (int e = 0; e < m; ++e) axpy(1.0, x.T[e], y.T[e]);
     }
     void steadyAdj(const DoseSs& k, Cs u) {
       if (k.arrive >= 0) eventAdj(q.ev[k.arrive], u);
+      for (int i = k.c2; i-- > k.c1;) back(q.cyc[i], u);
       if (k.depot) {
         emptyCentral(u.h);
         emptyCentral(u.mu);

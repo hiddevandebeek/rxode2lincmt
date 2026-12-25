@@ -56,11 +56,12 @@ namespace lck {
   enum { STILL = 4 };                                   // nothing flows
   // a steady state (ss: its number, -1 without), the events [e0, e1), then a step of dt at rates b
   struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1, off = 0; };
-  // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, is added to the amounts; what
-  // it replaces has been dropped before.  arrive: the event that moves it in time (-1: none)
+  // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, taken on by the steps [c1, c2)
+  // (none in a list with dose lanes), is added to the amounts; what it replaces has been dropped before.  arrive: the
+  // event that moves it in time (-1: none)
   struct DoseSs {
     double ii = 0.0;
-    int c0 = 0, c1 = 0, arrive = -1;
+    int c0 = 0, c1 = 0, c2 = 0, arrive = -1;
     bool constant = false, depot = false;               // depot: central is off, nothing but the depot
   };
 
@@ -122,10 +123,12 @@ namespace lck {
       k.c0 = (int)q.cyc.size();
       for (const Stage& s : iterated ? r.cyc : closed(r)) stage(s, r.cmt, 0, q.cyc);
       k.c1 = (int)q.cyc.size();
+      if (r.ss == 1 && !iterated) event(r.cmt, r.amt);  // the closed form is the state right after the bolus
+      for (const Stage& s : r.tail) stage(s, r.cmt, r.off, q.cyc);
+      if (first < (int)q.ev.size()) step(0.0, 0.0, 0.0, 0, q.cyc);
+      k.c2 = (int)q.cyc.size();
       ss = (int)q.ss.size();
       q.ss.push_back(k);
-      if (r.ss == 1 && !iterated) event(r.cmt, r.amt);  // the closed form is the state right after the bolus
-      for (const Stage& s : r.tail) stage(s, r.cmt, r.off, q.seg);
     }
     int first = 0, ss = -1;
 

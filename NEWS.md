@@ -56,6 +56,18 @@
   derivatives to the third order (`order = 2`: to the second), from the same tape
   and dosing records as `linCmtAdjObs()` (#64).
 
+- `linCmtB()` `which1 = -9`, and with it the other reads by compartment, is
+  right after a steady state that rxode2 iterates (beside a `d/dt()`), and on
+  the solve's own pass over a record at the time of the one before it (#96).
+
+- `linCmtB()` gives the second derivatives by each compartment's own lag when
+  two or more compartments are lagged: `which1 = -17` with a parameter
+  (`which2 = (q*8 + out)*7 + k`) and `-18` with the lag itself
+  (`which2 = q*8 + out`, q and out as for `-9`).  They are the reads of
+  `-12` to `-14` on the doses into compartment q alone, also through steady
+  states, iterated ones included, and resets.  `NA` where `-9` is, and once a
+  parameter changes within the subject (#96).
+
 - `linCmtB(which1 = -16)` gives the sensitivity of a `linCmt()` model to every
   modeled `f()`, `alag()`, `rate()` and `dur()` at every kind of dosing record:
   bolus, infusions (also overlapping ones), replace, multiply, reset and steady

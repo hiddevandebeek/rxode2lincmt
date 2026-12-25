@@ -219,19 +219,46 @@ struct linCmtVary {
 // (ind->linCmtOrigin), keyed and grown exactly like linCmtBRateSlot() above
 // and read back for the same reason: the output pass re-queries an index the
 // live state has already moved past.  A slot is
-// RX_LINCMT_ORIGIN_SLOTW(m) wide: the m*RX_LINCMT_ORIGIN_MAX decomposition,
-// the `seeded` state that produced it, then the m*RX_LINCMT_ORIGIN_MAX
-// propagator of the initial amounts (linCmtBind::originP), then the m*7 Jacobian of the
-// lagged doses' amounts (linCmtBind::lagJ), then whether that Jacobian was carried
-// (linCmtBind::lagMixed, -1 not decided).  That state has to travel
-// WITH the row rather than be read off ind->linCmtOriginSeeded, because the
-// output pass runs after iniSubject() has cleared the live flag -- which is
-// the very reason this cache exists.  Last comes the row's linCmtVary.
-#define RX_LINCMT_ORIGIN_SLOTW(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 2 + 7*(m) + RX_LINCMT_VARY_N)
-#define RX_LINCMT_ORIGIN_SLOTV(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 2 + 7*(m))
-#define RX_LINCMT_ORIGIN_SLOTP(m) ((m)*RX_LINCMT_ORIGIN_MAX + 1)
-#define RX_LINCMT_ORIGIN_SLOTJ(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1)
-#define RX_LINCMT_ORIGIN_SLOTF(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1 + 7*(m))
+// RX_LINCMT_ORIGIN_SLOTW(m, nj) wide: the m*RX_LINCMT_ORIGIN_MAX decomposition,
+// the m*RX_LINCMT_ORIGIN_MAX propagator of the initial amounts
+// (linCmtBind::originP), whether the lag Jacobians were decided
+// (linCmtBind::lagMixed, -1 not decided), the row's linCmtVary, the nj Jacobians
+// (m*7 each) of the lagged doses' amounts (linCmtBind::lagJ, linCmtLagBlocks()),
+// and last the `seeded` state that produced it all (0: never written; a new
+// solve clears it).  That state has to travel WITH the row rather than be read
+// off ind->linCmtOriginSeeded, because the output pass runs after iniSubject()
+// has cleared the live flag -- which is the very reason this cache exists.
+#define RX_LINCMT_ORIGIN_SLOTP(m) ((m)*RX_LINCMT_ORIGIN_MAX)
+#define RX_LINCMT_ORIGIN_SLOTF(m) (2*(m)*RX_LINCMT_ORIGIN_MAX)
+#define RX_LINCMT_ORIGIN_SLOTV(m) (2*(m)*RX_LINCMT_ORIGIN_MAX + 1)
+#define RX_LINCMT_ORIGIN_SLOTJ(m) (RX_LINCMT_ORIGIN_SLOTV(m) + RX_LINCMT_VARY_N)
+#define RX_LINCMT_ORIGIN_SLOTW(m, nj) (RX_LINCMT_ORIGIN_SLOTJ(m) + 7*(m)*(nj) + 1)
+#define RX_LINCMT_LAGJ_MAX (RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX*7)
+
+// The lag Jacobians carried: one for each lagged compartment once two or more
+// are lagged (their sum is the lagged doses'; which1 = -17 / -18 read one), else
+// one for the lagged compartment.
+static inline int linCmtLagBlocks(int lagMask, int m) {
+  int n = 0;
+  for (int q = 0; q < m; ++q) n += (lagMask >> q) & 1;
+  return n < 2 ? 1 : n;
+}
+
+// The compartments whose doses Jacobian `b` follows.
+static inline int linCmtLagBlockMask(int lagMask, int m, int b) {
+  if (linCmtLagBlocks(lagMask, m) == 1) return lagMask;
+  for (int q = 0; q < m; ++q) if ((lagMask & (1 << q)) && b-- == 0) return 1 << q;
+  return 0;
+}
+
+// The Jacobian that follows compartment q alone, -1 without.
+static inline int linCmtLagBlockOf(int lagMask, int m, int q) {
+  for (int b = 0; b < linCmtLagBlocks(lagMask, m); ++b) {
+    if (linCmtLagBlockMask(lagMask, m, b) == (1 << q)) return b;
+  }
+  return -1;
+}
+
 static inline double *linCmtOriginSlot(rx_solving_options_ind *ind, int idx, int width, int grow) {
   if (idx < 0 || width <= 0) return NULL;
   if (IND(ind, linCmtOriginHistW) != width) {
@@ -649,11 +676,12 @@ typedef struct linCmtBind_s {
   // originP, for a regimen that doses a lagged compartment beside an unlagged one or nonzero
   // initial amounts (the lag reads use it); lagMixed: -1 not decided yet, 0 no (nothing is
   // carried), 1 yes, decided again at the first advance of each solve.
-  double lagJ[RX_LINCMT_ORIGIN_MAX*7] = {0};
-  double lagJOut[RX_LINCMT_ORIGIN_MAX*7] = {0};
+  double lagJ[RX_LINCMT_LAGJ_MAX] = {0};
+  double lagJOut[RX_LINCMT_LAGJ_MAX] = {0};
   int lagMixed = -1;
   linCmtVary vary, varyOut;
   int originFrom = -1; // record the decomposition is advanced from
+  int originSs = -1;   // record whose steady state the decomposition is in (linCmtOriginSsDone())
   LinCmtDoseFwd fwd;
 } linCmtBind;
 // rxode2's generated models read it at offset 0
@@ -1889,15 +1917,16 @@ static inline double linCmtOriginIniAmt(rx_solving_options_ind *ind,
 // yet", which the first real advance needs.
 static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, int m,
                                        const double *O, const double *P, int seeded,
-                                       const double *lj, int lagMixed, const linCmtVary &vary) {
+                                       const double *lj, int nj, int lagMixed,
+                                       const linCmtVary &vary) {
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
-  double *slot = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m), 1);
+  double *slot = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m, nj), 1);
   if (slot == NULL) return;
-  std::copy(lj, lj + m*7, slot + RX_LINCMT_ORIGIN_SLOTJ(m));
+  std::copy(lj, lj + m*7*nj, slot + RX_LINCMT_ORIGIN_SLOTJ(m));
   slot[RX_LINCMT_ORIGIN_SLOTF(m)] = (double)lagMixed;
   memcpy(slot + RX_LINCMT_ORIGIN_SLOTV(m), &vary, sizeof(vary));
   std::copy(O, O + m*RX_LINCMT_ORIGIN_MAX, slot);
-  slot[m*RX_LINCMT_ORIGIN_MAX] = (seeded == 2) ? 2.0 : 1.0;
+  slot[RX_LINCMT_ORIGIN_SLOTW(m, nj) - 1] = (seeded == 2) ? 2.0 : 1.0;
   std::copy(P, P + m*RX_LINCMT_ORIGIN_MAX, slot + RX_LINCMT_ORIGIN_SLOTP(m));
 }
 
@@ -2080,18 +2109,19 @@ static inline int linCmtOriginSeedSs(stan::math::linCmtStan &lc,
   std::fill(P, P + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, 0.0);
   if (q0 < 0 || q0 >= m || (int)fx.size() != m) return 2;
   for (int j = 0; j < m; ++j) O[q0*RX_LINCMT_ORIGIN_MAX + j] = fx(j, 0);
-  if (lj != NULL) {
+  const int lm = OPT(op, linCmtLagMask);
+  for (int b = 0; lj != NULL && b < linCmtLagBlocks(lm, m); ++b) {
     // the steady state's Jacobian is the whole state's: it belongs to the lagged doses or not
     // (from the kernel on jets: the row's J is not computed on every row, nor in every direction)
-    const bool lagged = (OPT(op, linCmtLagMask) & (1 << q0)) != 0;
-    std::fill(lj, lj + m*7, 0.0);
-    if (lagged) linCmtOriginSsJac(lc, th, trans, fx, m, lj);
+    const int mask = linCmtLagBlockMask(lm, m, b);
+    const bool lagged = (mask & (1 << q0)) != 0;
+    double *l = lj + b*m*7;
+    std::fill(l, l + m*7, 0.0);
+    if (lagged) linCmtOriginSsJac(lc, th, trans, fx, m, l);
     // An infusion running through the reset restarts with it: an unlagged one after a lagged
     // reset then adds what moves with the lag, a lagged one after an unlagged reset what does
     // not (the reset time is fixed), and the lagged rows hold neither: the reads are NA from here.
-    if (linCmtLagRateRunning(rate, OPT(op, linCmtLagMask), m, oral0, !lagged)) {
-      lj[0] = NA_REAL;
-    }
+    if (linCmtLagRateRunning(rate, mask, m, oral0, !lagged)) l[0] = NA_REAL;
   }
   return 1;
 }
@@ -2219,7 +2249,7 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   if (sIn == 0) {
     // the first advance of a solve: no lagged dose has entered yet, so the carried Jacobian
     // starts at zero (a kept linCmtBind still holds the previous solve's final one)
-    if (lj != NULL) std::fill(lj, lj + m*7, 0.0);
+    if (lj != NULL) std::fill(lj, lj + m*7*linCmtLagBlocks(OPT(op, linCmtLagMask), m), 0.0);
     vary = linCmtVary();
   }
   // before the doses are booked: one at the change is delayed under the new parameters.  The
@@ -2233,7 +2263,10 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
     O[j*st + j] += aPrev[j] - sum;
   }
   if ((int)th.size() != 2*ncmt + oral0) return 2;
-  if (lj != NULL) linCmtOriginLagStep(lc, O, OPT(op, linCmtLagMask), rate, th, trans, m, lj);
+  for (int b = 0; lj != NULL && b < linCmtLagBlocks(OPT(op, linCmtLagMask), m); ++b) {
+    linCmtOriginLagStep(lc, O, linCmtLagBlockMask(OPT(op, linCmtLagMask), m, b), rate, th, trans, m,
+                        lj + b*m*7);
+  }
   double ka = oral0 ? th(2*ncmt, 0) : 0.0;
   Eigen::Matrix<double, Eigen::Dynamic, 2> g =
     stan::math::macros2micros(th, ncmt, trans);
@@ -2250,6 +2283,17 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   return 1;
 }
 
+// Are the lag Jacobians carried?  For a mixed regimen (lagged doses beside others), and, for a model that asks for
+// derivatives, once two compartments are lagged: each one's own.
+static inline bool linCmtLagCarried(int lagMixed, int nj, int ndiff) {
+  return lagMixed == 1 || (nj > 1 && ndiff != 0);
+}
+
+// An advance of a steady state's solve: the decomposition is in it from here (linCmtOriginSsDone())
+static inline void linCmtOriginSsNote(rx_solving_options_ind *ind, linCmtBind &b, int idx) {
+  if (IND(ind, doSS)) b.originSs = idx;
+}
+
 static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        rx_solving_options_ind *ind,
                                        rx_solving_options *op,
@@ -2257,15 +2301,16 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &fx,
                                        const double *rate,
                                        const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
-                                       int ncmt, int oral0, int trans) {
+                                       int ncmt, int oral0, int trans, int ndiff) {
   const int m = ncmt + oral0;
   if (m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
+  const int nj = linCmtLagBlocks(OPT(op, linCmtLagMask), m);
   linCmtBind &b = linCmtBindGet(ind);
   const int idx = b.seqRec;  // the record, which a steady-state pass's ind->idx need not be
   linCmtOriginRollForward(ind, b, idx);
   // decided again at the first advance of each solve: the initial amounts can change with theta
   if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
-  double *lj = b.lagMixed == 1 ? b.lagJOut : NULL;
+  double *lj = linCmtLagCarried(b.lagMixed, nj, ndiff) ? b.lagJOut : NULL;
   memcpy(b.lagJOut, b.lagJ, sizeof(b.lagJOut));
   double *O = IND(ind, linCmtOriginOut);
   memcpy(O, IND(ind, linCmtOrigin), sizeof(IND(ind, linCmtOriginOut)));
@@ -2296,7 +2341,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
                             b.varyOut);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
-  linCmtOriginCacheRow(ind, idx, m, O, P, sOut, b.lagJOut, b.lagMixed, b.varyOut);
+  linCmtOriginCacheRow(ind, idx, m, O, P, sOut, b.lagJOut, nj, b.lagMixed, b.varyOut);
+  linCmtOriginSsNote(ind, b, idx);
 }
 
 // linCmtB's which1 = -9 / -10 cases: the PER-COMPARTMENT dose-time and
@@ -2530,6 +2576,11 @@ static inline double linCmtBoriginIni(stan::math::linCmtStan &lc,
  *  When which1 is -11, the sensitivity to the initial amounts is returned:
  *  d (output) / d A0_j, which2 = j*8 + out as for -9/-10, with the same
  *  requirement.  See linCmtBoriginIni() below.
+ *
+ *  When which1 is -17 or -18, the second derivatives by one compartment's own
+ *  lag are returned, for a model that lags several linCmt() compartments:
+ *  -17 with a parameter (which2 = (q*8 + out)*7 + k), -18 with the lag itself
+ *  (which2 = q*8 + out).  See linCmtBoriginLag2() below.
  *
  *  The parameter order is as follows:
  *
@@ -3223,23 +3274,24 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
                                        int idx, int m, double *O, double *P,
                                        double *LJ, int *lagMixed, const double **base) {
   const int st = RX_LINCMT_ORIGIN_MAX;
-  const int w = RX_LINCMT_ORIGIN_SLOTW(m);
+  const int nj = linCmtLagBlocks(OPT(op, linCmtLagMask), m);
+  const int w = RX_LINCMT_ORIGIN_SLOTW(m, nj);
   *lagMixed = -1;
   *base = NULL;
   if (OPT(op, linCmtOriginMask) == 0) return 0;
   bool reset;
-  const int from = linCmtOriginCached(ind, idx, w, m*st, &reset);
+  const int from = linCmtOriginCached(ind, idx, w, w - 1, &reset);
   const double *slot = linCmtOriginSlot(ind, from, w, 0);
   *base = slot;
   const bool first = reset || getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
   if (slot == NULL && !first) return 0;
-  if (slot != NULL && slot[m*st] == 2.0) return 2;
+  if (slot != NULL && slot[w - 1] == 2.0) return 2;
   std::fill(O, O + st*st, 0.0);
-  std::fill(LJ, LJ + st*7, 0.0);
+  std::fill(LJ, LJ + RX_LINCMT_LAGJ_MAX, 0.0);
   linCmtOriginPident(P);
   if (slot != NULL) {
     std::copy(slot, slot + m*st, O);
-    std::copy(slot + RX_LINCMT_ORIGIN_SLOTJ(m), slot + RX_LINCMT_ORIGIN_SLOTJ(m) + m*7, LJ);
+    std::copy(slot + RX_LINCMT_ORIGIN_SLOTJ(m), slot + RX_LINCMT_ORIGIN_SLOTJ(m) + m*7*nj, LJ);
     *lagMixed = (int)slot[RX_LINCMT_ORIGIN_SLOTF(m)];
     std::fill(P, P + st*st, 0.0);
     std::copy(slot + RX_LINCMT_ORIGIN_SLOTP(m), slot + RX_LINCMT_ORIGIN_SLOTP(m) + m*st, P);
@@ -3248,6 +3300,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
   if (!linCmtWalkEvents(ind, op, start, idx, idx, m, evOwn, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
+        if (c < 0) std::fill(LJ, LJ + RX_LINCMT_LAGJ_MAX, 0.0);  // nothing lagged is left
       })) {
     return 2;
   }
@@ -3296,14 +3349,16 @@ struct linCmtOriginView {
   linCmtVary vary;       // as of that advance
   double uO[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double uP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
-  double uJ[RX_LINCMT_ORIGIN_MAX*7];
+  double uJ[RX_LINCMT_LAGJ_MAX];
 };
 
 // A re-queried row: the per-idx caches, or the record built from the last advanced one.
 static inline void linCmtOriginViewCached(rx_solving_options_ind *ind, rx_solving_options *op,
                                           int idx, int m, linCmtOriginView &v) {
-  v.O = linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(m), 0);
-  v.seeded = (v.O == NULL) ? 0 : (int)v.O[m*RX_LINCMT_ORIGIN_MAX];
+  v.O = linCmtOriginSlot(ind, idx,
+                         RX_LINCMT_ORIGIN_SLOTW(m, linCmtLagBlocks(OPT(op, linCmtLagMask), m)), 0);
+  v.seeded = (v.O == NULL) ? 0 :
+    (int)v.O[RX_LINCMT_ORIGIN_SLOTW(m, linCmtLagBlocks(OPT(op, linCmtLagMask), m)) - 1];
   v.P = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTP(m);
   v.LJ = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTJ(m);
   v.lagMixed = v.O == NULL ? -1 : (int)v.O[RX_LINCMT_ORIGIN_SLOTF(m)];
@@ -3318,8 +3373,12 @@ static inline void linCmtOriginViewCached(rx_solving_options_ind *ind, rx_solvin
 static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_options *op,
                                         int idx, int ncmt, int oral0, linCmtOriginView &v) {
   const bool reQuery = (!IND(ind, doSS) && IND(ind, solvedIdx) >= idx);
+  // the solve's own calc_lhs pass at a record it did not advance (one at the
+  // time of the record before it): the live rows lack the doses since
+  const bool tied = !reQuery && !IND(ind, doSS) && IND(ind, _rxFlag) == 11 &&
+    IND(ind, linCmtOriginIdx) != idx;
   v.rate = linCmtBlagRate(ind, op, idx);
-  if (reQuery) {
+  if (reQuery || tied) {
     const int m = ncmt + oral0;
     linCmtOriginViewCached(ind, op, idx, m, v);
     if (v.base != NULL) memcpy((void*)&v.vary, v.base + RX_LINCMT_ORIGIN_SLOTV(m), sizeof(v.vary));
@@ -3400,11 +3459,16 @@ static inline const linCmtLagView *linCmtLagViewGet(linB_t &lcb, rx_solving_opti
   if (lm != 1) return NULL;
   lv.ok = m > 0 && m <= RX_LINCMT_ORIGIN_MAX && v.seeded == 1 && v.LJ != NULL &&
     linCmtOriginFollows(ind, op, true);
-  for (int i = 0; lv.ok && i < m*7; ++i) lv.ok = std::isfinite(v.LJ[i]);
+  if (!lv.ok) return &lv;
+  const int nj = linCmtLagBlocks(OPT(op, linCmtLagMask), m);
+  for (int i = 0; i < m*7; ++i) {
+    lv.lj[i] = 0.0;
+    for (int b = 0; b < nj; ++b) lv.lj[i] += v.LJ[b*m*7 + i];
+    lv.ok = lv.ok && std::isfinite(lv.lj[i]);
+  }
   if (!lv.ok) return &lv;
   linCmtLagAmounts(v.O, OPT(op, linCmtLagMask), m, lv.a);
   linCmtLagRate(v.rate, OPT(op, linCmtLagMask), m, oral0, lv.rl);
-  std::copy(v.LJ, v.LJ + m*7, lv.lj);
   return &lv;
 }
 
@@ -3416,6 +3480,84 @@ static inline bool linCmtBlagSlotDiffed(int nd, int ncmt, int oral0, int which1,
   if (k < 0) return true;  // out of range: linCmtBdoseTime() answers NA
   if (k < 2*ncmt) return (nd & (diffP1 << k)) != 0;
   return !(oral0 && k == 2*ncmt) || (nd & diffKa) != 0;
+}
+
+// Can -17 / -18 be asked of this model: two lagged compartments, derivatives, and for -17 a parameter `k` the kernel
+// differentiates.
+static inline bool linCmtBlag2Served(stan::math::linCmtStan &lc, rx_solving_options *op, int ndiff, int ncmt,
+                                     int oral0, int which1, int k) {
+  const int m = ncmt + oral0;
+  return ndiff != 0 && m <= RX_LINCMT_ORIGIN_MAX && linCmtLagBlocks(OPT(op, linCmtLagMask), m) > 1 &&
+    k < 2*ncmt + oral0 && linCmtBlagSlotDiffed(lc.effDiff(), ncmt, oral0, which1 == -17 ? -12 : -14, k);
+}
+
+// The read of one compartment's doses: row q of the decomposition (`row`), its Jacobian `lj` (m rows of 7) and its own
+// rate, through the reads of -12 / -13 / -14.
+static double linCmtBlag2Row(stan::math::linCmtStan &lc, const double *row, const double *lj, const double *rate,
+                             const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, int q, int which1,
+                             int out, int k) {
+  const int m = lc.ncmt_ + lc.oral0_;
+  typedef Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> RowJ;
+  const Eigen::VectorXd a = Eigen::Map<const Eigen::VectorXd>(row, m);
+  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J = Eigen::Map<const RowJ>(lj, m, 7);
+  if (!J.allFinite()) return NA_REAL;
+  double rl[RX_LINCMT_ORIGIN_MAX];
+  linCmtLagRate(rate, 1 << q, m, lc.oral0_, rl);
+  const bool conc = out == RX_LINCMT_ORIGIN_CONC;
+  if (which1 == -18) {
+    return linCmtBlagSecond(lc, a, th, trans, rl, lc.oral0_ ? th(2*lc.ncmt_) : 0.0, conc ? -3 : out);
+  }
+  return linCmtBlagMixed(lc, a, J, th, trans, rl, conc ? -12 : -13, conc ? k : out*7 + k);
+}
+
+// which1 = -17 / -18: the second derivatives by the lag L_q of compartment q's
+// own doses, in a model that lags two or more linCmt() compartments:
+//
+//   which1 = -17, which2 = (q*8 + out)*7 + k   d2 (output) / dL_q dtheta_k
+//   which1 = -18, which2 = q*8 + out           d2 (output) / dL_q^2
+//
+// q and out as for -9, k the parameter's slot as for -12; d2 / dL_q dL_r is 0 for
+// q != r.  These are the reads -12 / -13 / -14 of compartment q's doses alone:
+// their amounts are row q of the decomposition and their Jacobian is carried
+// beside it.  NA where -9 is, for a q that is not lagged, without a second lagged
+// compartment or derivatives, and once a parameter changed while row q held an amount.
+static double linCmtBoriginLag2(linB_t &lcb, rx_solving_options_ind *ind, rx_solving_options *op, int ndiff,
+                                int idx, int ncmt, int oral0, int which1, int which2, int trans,
+                                double p1, double v1, double p2, double p3, double p4, double p5, double ka) {
+  const int m = ncmt + oral0;
+  const bool mixed = which1 == -17 && which2 >= 0;
+  const int k = mixed ? which2 % 7 : 0;
+  if (!linCmtBlag2Served(lcb.lc, op, ndiff, ncmt, oral0, which1, k)) return NA_REAL;
+  linCmtOriginView v;
+  linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
+  int q, out;
+  if (v.rate == NULL || v.LJ == NULL ||
+      !linCmtOriginDecode(lcb.lc, v.O, v.seeded, ncmt, oral0, mixed ? which2/7 : which2, trans, &q, &out) ||
+      !linCmtOriginFollows(ind, op, true)) {
+    return NA_REAL;
+  }
+  const int b = linCmtLagBlockOf(OPT(op, linCmtLagMask), m, q);
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
+  if (b < 0 || !linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  const double val = linCmtBlag2Row(lcb.lc, v.O + q*RX_LINCMT_ORIGIN_MAX, v.LJ + b*m*7, v.rate, th, trans,
+                                    q, which1, out, k);
+  return val + linCmtVaryRead(lcb.lc, v, m, 1 << q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, trans, true,
+                              p1, v1, p2, p3, p4, p5, ka);
+}
+
+// The reads by compartment: which1 = -9 .. -11, and -17 / -18.
+static inline bool linCmtBisOriginRead(int which1) {
+  return (which1 <= -9 && which1 >= -11) || which1 == -17 || which1 == -18;
+}
+
+static inline double linCmtBoriginDispatch(linB_t &lcb, rx_solving_options_ind *ind, rx_solving_options *op,
+                                           int ndiff, int idx, int ncmt, int oral0, int which1, int which2, int trans,
+                                           double p1, double v1, double p2, double p3, double p4, double p5,
+                                           double ka) {
+  if (which1 >= -11) {
+    return linCmtBoriginQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
+  }
+  return linCmtBoriginLag2(lcb, ind, op, ndiff, idx, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
 #include "linCmtDoseFwd.h"
@@ -3523,9 +3665,9 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
-  } else if (which1 == -9 || which1 == -10 || which1 == -11) {
-    *out = linCmtBoriginQuery(lcb, ind, op, idx, ncmt, oral0, which1, which2,
-                              trans, p1, v1, p2, p3, p4, p5, ka);
+  } else if (linCmtBisOriginRead(which1)) {
+    *out = linCmtBoriginDispatch(lcb, ind, op, RXS(rx, ndiff), idx, ncmt, oral0, which1, which2, trans,
+                                 p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -16) {
     *out = linCmtBdoseSens(lcb, wsp, rx, ind, idx, ncmt, oral0, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   } else if (which1 == -15) {
@@ -3897,6 +4039,73 @@ static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solvi
   return same();
 }
 
+// The lag Jacobian `lj` (m rows of 7) of the periodic state of iterated steady-state record idx, by the parameters the
+// solve had there (linCmtBssSolve()); NaN in lj[0]: not known.
+static void linCmtOriginSsPeriodicJac(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
+                                      int ncmt, int oral0, int trans, int nd, double *lj) {
+  const stan::math::linCmtStan::etaSs &ss = b.ssRec[idx].ss;
+  const int m = ncmt + oral0, n = 2*ncmt + oral0;
+  if (ss.seq.empty() && ss.cycle.empty()) {
+    lj[0] = NA_REAL;
+    return;
+  }
+  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, nd);
+  const Eigen::Matrix<double, Eigen::Dynamic, 1> th =
+    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, 1> >((ss.seq.empty() ? ss.cycle : ss.seq)[0].th, n);
+  std::vector<double> G((size_t)n*n, 0.0), GG((size_t)n*n*n, 0.0), S1((size_t)m*n), S2((size_t)m*n*n);
+  for (int i = 0; i < n; ++i) G[(size_t)i*(n + 1)] = 1.0;
+  double A[4];
+  if (!linCmtBssSolve(lc, b, ind, op, idx, th, n, n, G.data(), GG.data(), NULL, NULL, A, S1.data(), S2.data())) {
+    lj[0] = NA_REAL;
+    return;
+  }
+  for (int j = 0; j < m; ++j) std::copy(&S1[(size_t)j*n], &S1[(size_t)j*n] + n, lj + j*7);
+}
+
+// Move every row of the decomposition into row q0.
+static inline void linCmtOriginGather(double *O, int q0, int m) {
+  for (int q = 0; q < m; ++q) {
+    if (q == q0) continue;
+    for (int j = 0; j < m; ++j) {
+      O[q0*RX_LINCMT_ORIGIN_MAX + j] += O[q*RX_LINCMT_ORIGIN_MAX + j];
+      O[q*RX_LINCMT_ORIGIN_MAX + j] = 0.0;
+    }
+  }
+}
+
+// The lag Jacobians after the iterated steady state of record idx, whose doses went into q0.
+static void linCmtOriginSsLag(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_options *op, int idx, int q0,
+                              int ncmt, int oral0, int trans, int nd) {
+  const int m = ncmt + oral0, lm = OPT(op, linCmtLagMask), nj = linCmtLagBlocks(lm, m);
+  if (!linCmtLagCarried(b.lagMixed, nj, nd) || idx >= (int)b.ssRec.size() || b.ssRec[idx].state != 2) return;
+  std::fill(b.lagJOut, b.lagJOut + nj*m*7, 0.0);
+  for (int k = 0; k < nj; ++k) {
+    if (linCmtLagBlockMask(lm, m, k) & (1 << q0)) {
+      linCmtOriginSsPeriodicJac(b, ind, op, idx, ncmt, oral0, trans, nd, b.lagJOut + k*m*7);
+    }
+  }
+}
+
+// The decomposition after the steady state of a record that replaces the state, once that is solved: everything came
+// through the record's compartment q0, whatever the passes of an iteration booked where (rxode2 jumps between them),
+// and the lag Jacobians are those of the periodic state.
+static void linCmtOriginSsDone(rx_solving_options_ind *ind, rx_solving_options *op, int ncmt, int oral0, int trans,
+                               int nd) {
+  linCmtBind &b = linCmtBindGet(ind);
+  const int idx = b.originSs, m = ncmt + oral0;
+  if (idx < 0) return;
+  b.originSs = -1;
+  if (linCmtSsKind(ind, idx) != 1 || IND(ind, linCmtOriginOutSeeded) != 1) return;
+  const int q0 = linCmtDoseOf(ind, IND(ind, ix)[idx], OPT(op, linOffset)).cmt;
+  if (q0 < 0 || q0 >= m) return;
+  double *O = IND(ind, linCmtOriginOut);
+  linCmtOriginGather(O, q0, m);
+  std::fill(b.originPOut, b.originPOut + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, 0.0);
+  linCmtOriginSsLag(b, ind, op, idx, q0, ncmt, oral0, trans, nd);
+  linCmtOriginCacheRow(ind, idx, m, O, b.originPOut, 1, b.lagJOut, linCmtLagBlocks(OPT(op, linCmtLagMask), m),
+                       b.lagMixed, b.varyOut);
+}
+
 // The Hessians a step to record idx starts from, NULL: zeros.
 static inline const double *linCmtBhessPrev(const linCmtBind &wsp) {
   if (wsp.hessFrom == -2) return wsp.hessEntry.data();
@@ -4034,11 +4243,11 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
   wsp.ssRecIdx = -1;
   for (linCmtBind::ssRec_s &r : wsp.ssRec) r.state = 0;
   linCmtFwdForget(wsp.fwd);
+  wsp.originSs = -1;
   const int w = IND(ind, linCmtOriginHistW);
   if (w <= 0) return;
-  const int m = (w - 2 - RX_LINCMT_VARY_N)/(2*RX_LINCMT_ORIGIN_MAX + 7);
   for (int i = 0; i < IND(ind, linCmtOriginHistCap); ++i) {
-    IND(ind, linCmtOriginHist)[(size_t)i*w + m*RX_LINCMT_ORIGIN_MAX] = 0.0;
+    IND(ind, linCmtOriginHist)[(size_t)i*w + w - 1] = 0.0;
   }
 }
 
@@ -4631,7 +4840,8 @@ static inline bool linCmtBeforeReset(rx_solving_options_ind *ind, int idx) {
 static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
                              rx_solving_options *op, int idx, double *a, double *r,
                              Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &thetaSens,
-                             int ncmt, int oral0, int trans, double dt, bool origins) {
+                             int ncmt, int oral0, int trans, double dt, bool origins, int ndiff) {
+  if (!IND(ind, doSS)) linCmtOriginSsDone(ind, op, ncmt, oral0, lcb.lc.trans_, ndiff);
   if (IND(ind, doSS) || IND(ind, solvedIdx) < idx) {
     if (linCmtBeforeReset(ind, idx)) return;
     // trueTheta(thetaSens) is what linCmtBsolveRow() just advanced the
@@ -4647,7 +4857,7 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
       if (!origins) { IND(ind, linCmtOriginIdx) = idx; return; }
     }
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
-                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans);
+                        lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, ndiff);
   } else {
     // A restored row advances nothing, but the FIRST record of a subject
     // only ever restores -- its amounts are still the initial conditions --
@@ -4656,11 +4866,13 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // solve has already moved past must not overwrite what it recorded.
     int mOrig = ncmt + oral0;
     double *slot = (mOrig > 0 && mOrig <= RX_LINCMT_ORIGIN_MAX) ?
-      linCmtOriginSlot(ind, idx, RX_LINCMT_ORIGIN_SLOTW(mOrig), 1) : NULL;
-    if (slot != NULL && slot[mOrig*RX_LINCMT_ORIGIN_MAX] == 0.0) {
+      linCmtOriginSlot(ind, idx,
+                       RX_LINCMT_ORIGIN_SLOTW(mOrig, linCmtLagBlocks(OPT(op, linCmtLagMask), mOrig)), 1) : NULL;
+    if (slot != NULL &&
+        slot[RX_LINCMT_ORIGIN_SLOTW(mOrig, linCmtLagBlocks(OPT(op, linCmtLagMask), mOrig)) - 1] == 0.0) {
       // the entry state, as the rows: the identity before any advance
       const linCmtBind &b = linCmtBindGet(ind);
-      double P[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX], lj[RX_LINCMT_ORIGIN_MAX*7] = {0};
+      double P[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX], lj[RX_LINCMT_LAGJ_MAX] = {0};
       if (IND(ind, linCmtOriginSeeded) == 0) {
         linCmtOriginPident(P);
       } else {
@@ -4670,7 +4882,8 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
       // lagMixed -1: this slot is written once and kept across solves, so the read decides
       // from the initial amounts then
       linCmtOriginCacheRow(ind, idx, mOrig, IND(ind, linCmtOrigin), P,
-                           IND(ind, linCmtOriginSeeded), lj, -1, b.vary);
+                           IND(ind, linCmtOriginSeeded), lj,
+                           linCmtLagBlocks(OPT(op, linCmtLagMask), mOrig), -1, b.vary);
     }
   }
 }
@@ -4697,7 +4910,7 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
     // the per-origin rows are for a model that reads them or the lag; one without any derivative flag may
     const int nd = RXS(rx, ndiff);
     linCmtBoriginRow(lcb, ind, op, idx, a, r, thetaSens, ncmt, oral0, trans, _t - IND(ind, tprior),
-                     (nd & diffOrigin) != 0 || (nd & (diffHess - 1)) == 0);
+                     (nd & diffOrigin) != 0 || (nd & (diffHess - 1)) == 0, RXS(rx, ndiff));
   }
   lcb.jgStale = true;
   double val = lcb.lc.adjustF(lcb.fx, theta, IND(ind, linCmtHV));

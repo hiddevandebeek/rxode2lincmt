@@ -96,10 +96,13 @@ namespace lck {
     const double *b = q.rate(a.b);
     if (a.dt != 0.0) r.step(a.dt, b[0], b[1], a.off);
   }
-  // From nothing: the periodic state of k, taken on to its record
+  // From nothing the periodic state of k, or from what the record found the intervals that were made; then on to the
+  // record.  With central off nothing but the depot is left
   template <class Run> void thirdSteady(Run& r, const DoseSeq& q, const DoseSs& k) {
-    for (int i = k.c0; i < k.c1; ++i) thirdStep(r, q, q.cyc[i]);
-    r.fixedPoint(k);
+    for (int i = k.lead; i < k.c0; ++i) thirdStep(r, q, q.cyc[i]);
+    for (int n = std::max(k.reps, 1); n-- > 0;) for (int i = k.c0; i < k.c1; ++i) thirdStep(r, q, q.cyc[i]);
+    if (k.reps == 0) r.fixedPoint(k);
+    if (k.depot) r.emptyCentral();
     for (int i = k.c1; i < k.c2; ++i) thirdStep(r, q, q.cyc[i]);
   }
   template <class Run, class Obs> void thirdWalk(Run& r, const DoseSeq& q, const std::vector<int>& at, Obs obs) {
@@ -241,8 +244,7 @@ namespace lck {
         x[a * step] = s * p;
       }
     }
-    // the periodic state of an interval that ends in the present state when it starts from nothing; with central off
-    // nothing but the depot
+    // the periodic state of an interval that ends in the present state when it starts from nothing
     void fixedPoint(const DoseSs& k) {
       const ThirdRow& r = row(k.ii, 0.0, 0.0);
       if (in.oral) cycle(r.ed, ka * k.ii, d, 1, nb);
@@ -250,13 +252,14 @@ namespace lck {
         if (in.oral) feed(r.w[i], i);
         for (int b = 0; b < nb; ++b) cycle(r.el[i], lam[i] * k.ii, &z[i][0][b], 4, 4 - b);
       }
-      if (k.depot) std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0);
     }
+    void emptyCentral() { std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0); }
     void steadyAt(const DoseSeq& q, const DoseSs& k) {  // added to the amounts
       double z0[48], d0[4];
       std::copy(&z[0][0][0], &z[0][0][0] + 48, z0); std::copy(d, d + 4, d0);
-      clear();
+      if (k.reps == 0) clear();
       thirdSteady(*this, q, k);
+      if (k.replaces) return;
       for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
       for (int b = 0; b < 4; ++b) d[b] += d0[b];
     }
@@ -690,17 +693,17 @@ namespace lck {
       for (int i = 0; i < n; ++i) {
         if (oral) { g.mul(q, s.w[i], d); g.axpy(y[i], 1.0, q); }
         repeated(s.e[i], r.lam[i] * k.ii, y[i]);
-        if (k.depot) g.constant(y[i], 0.0);
       }
       for (Ser3& x : rate) g.constant(x, 0.0);
     }
+    void emptyCentral() { for (int i = 0; i < n; ++i) g.constant(y[i], 0.0); }
     void steadyAt(const DoseSeq& q, const DoseSs& k) {  // added to the amounts; the interval has its own rates
       Ser3 was[6];
       Ser3 *now[6] = {&y[0], &y[1], &y[2], &d, &rate[0], &rate[1]};
-      for (int i = 0; i < 6; ++i) { was[i] = *now[i]; g.constant(*now[i], 0.0); }
+      for (int i = 0; i < 6; ++i) { was[i] = *now[i]; if (k.reps == 0 || i > 3) g.constant(*now[i], 0.0); }
       thirdSteady(*this, q, k);
       if (k.arrive >= 0) jump(q.ev[k.arrive], q);
-      for (int i = 0; i < 6; ++i) if (was[i].len > 0) g.axpy(*now[i], 1.0, was[i]);
+      for (int i = 0; i < 6; ++i) if (was[i].len > 0 && !(k.replaces && i < 4)) g.axpy(*now[i], 1.0, was[i]);
     }
 
   public:

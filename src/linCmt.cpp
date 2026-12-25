@@ -623,8 +623,10 @@ typedef struct linCmtBind_s {
   } etaEntry;
   // How the solve found each record's steady state (linCmtBssRecord()), the one source of its second derivatives
   // (linCmtBssSolve()).  state 0 none, 1 the calls of a closed form, 2 iterated: the last whole cycle and what
-  // followed it, with the amounts it ended in.
+  // followed it, with the amounts it ended in; of an iteration the whole cycles made and how long they took.
   struct ssRec_s {
+    int turns = 0;
+    double span = 0.0;
     stan::math::linCmtStan::etaSs ss;
     int state = 0;
     double end[4] = {0, 0, 0, 0};
@@ -3761,9 +3763,17 @@ static inline lcSsStage linCmtSsStage(rx_solving_options_ind *ind, double dt, co
 
 // An iteration goes on at the time `from`: is its running cycle complete?  The clock is back at the start then (or
 // these are the steps of a constant infusion, which has no cycle).
+static inline double linCmtSsLength(const lcSsSeq &c) {
+  double dt = 0.0;
+  for (const lcSsStage &st : c) dt += st.dt;
+  return dt;
+}
+
 static inline void linCmtSsTurn(linCmtBind::ssRec_s &rec, double from) {
   lcSsSeq &seq = rec.ss.seq;
   if (seq.empty() || (from > seq.back().from && seq.size() < 8)) return;
+  rec.turns++;
+  rec.span += linCmtSsLength(seq);
   rec.ss.cycle.swap(seq);
   seq.clear();
 }
@@ -3785,6 +3795,8 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (idx != wsp.ssRecIdx || closed) {
     rec.ss = stan::math::linCmtStan::etaSs();
     rec.state = closed ? 1 : 2;
+    rec.turns = 0;
+    rec.span = 0.0;
   }
   if (IND(ind, linSS) == linCmtSsBolus) { rec.ss.cmt = IND(ind, linSSbolusCmt); rec.ss.amt = IND(ind, linSSvar); }
   wsp.ssRecIdx = idx;
@@ -3792,12 +3804,6 @@ static inline void linCmtBssRecord(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (rec.state == 2) linCmtSsTurn(rec, st.from);
   st.dose = rec.state == 1 || rec.ss.seq.empty();
   rec.ss.seq.push_back(st);
-}
-
-static inline double linCmtSsLength(const lcSsSeq &c) {
-  double dt = 0.0;
-  for (const lcSsStage &st : c) dt += st.dt;
-  return dt;
 }
 
 // The bolus of record idx (d), as the solve gave it.  false: a modeled f() that rxode2 does not tell.
@@ -3832,6 +3838,7 @@ static bool linCmtBssClose(linCmtBind::ssRec_s &rec, rx_solving_options_ind *ind
   const int raw = IND(ind, ix)[idx];
   const linCmtDose d = linCmtDoseOf(ind, raw, OPT(op, linOffset));
   if (d.ss.constant) {
+    if (rec.ss.seq.back().type != linCmtSsInf8) rec.span += linCmtSsLength(rec.ss.seq);
     rec.ss.seq = {rec.ss.seq.back()};
     rec.ss.seq[0].type = linCmtSsInf8;
     rec.ss.cycle.clear();
@@ -3851,7 +3858,7 @@ static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solvi
                            int E, const double *G, const double *GG, const double *R1, const double *R2, double *A,
                            double *S1, double *S2, int order = 2) {
   if (idx >= (int)wsp.ssRec.size() || !linCmtBssClose(wsp.ssRec[idx], ind, op, idx)) return false;
-  const linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+  linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
   double in = std::fabs(rec.ss.amt);  // what the doses bring in
   for (const lcSsSeq *c : {&rec.ss.cycle, &rec.ss.seq}) {
     for (const lcSsStage &st : *c) {
@@ -3860,7 +3867,23 @@ static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solvi
     }
   }
   lc.linCmtEtaSsStep(p0, nE, E, G, GG, rec.ss, R1, R2, A, S1, S2, order);
-  return rec.state == 1 || linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(A, lc.ncmt_ + lc.oral0_), rec.end, true, in);
+  const auto same = [&]() {
+    return linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(A, lc.ncmt_ + lc.oral0_), rec.end, true, in);
+  };
+  if (rec.state == 1 || same()) return true;
+  // an iteration stopped before it was a steady state: the cycles it made, from nothing
+  stan::math::linCmtStan::etaSs made = rec.ss;
+  made.reps = rec.turns;
+  if (!made.seq.empty() && made.seq[0].type == linCmtSsInf8) {  // a constant rate: one step over all of them
+    made.cycle = {made.seq[0]};
+    made.cycle[0].type = linCmtNormal;
+    made.cycle[0].dt = rec.span;
+    made.seq.clear();
+    made.reps = 1;
+  }
+  if (made.reps <= 0) return false;
+  lc.linCmtEtaSsStep(p0, nE, E, G, GG, made, R1, R2, A, S1, S2, order);
+  return same();
 }
 
 // The Hessians a step to record idx starts from, NULL: zeros.

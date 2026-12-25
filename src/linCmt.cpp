@@ -155,12 +155,14 @@ static int linCmtKind(const linCmtDose &d, int m) {
 //   ss = 2 (EVID0_SS2 / EVID0_SS20)  ADDS a steady state to whatever was
 //     already there, so the result is neither a fresh SS solution to
 //     attribute to the SS compartment nor a dose the amounts reveal.
-//   a compartment turned off (4)  at its time in the data: what is left of the
-//     doses does not move with them any more.
+//   a compartment turned off, or an infusion that an ss = 2 record can end (4)
+//     at a time of the data: what is left of the doses does not move with them
+//     any more.
 static inline int linCmtDoseScan(rx_solving_options_ind *ind,
                                  rx_solving_options *op, int *unsplit = NULL) {
   const int nLin = OPT(op, numLin) < 31 ? OPT(op, numLin) : 31;
   int mask = 0, rm = 0;
+  bool inf = false;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     const linCmtDose d = linCmtDoseOf(ind, IND(ind, idose)[i], OPT(op, linOffset));
     const int kind = linCmtKind(d, nLin);
@@ -168,12 +170,13 @@ static inline int linCmtDoseScan(rx_solving_options_ind *ind,
     if (kind == -1 || kind == lck::DoseRec::OFF || kind == lck::DoseRec::ON) continue;  // no dose of the linear system
     if (d.whI == EVIDF_REPLACE || d.whI == EVIDF_MULT) rm |= 1;
     if (d.ss.adds) rm |= 2;
+    inf = inf || (d.whI != EVIDF_NORMAL && d.whI != EVIDF_REPLACE && d.whI != EVIDF_MULT);
     if (!(d.whI == EVIDF_NORMAL && d.wh0 == EVID0_REGULAR &&
           getDoseNumber(ind, i) == 0.0)) {
       mask |= (1 << d.cmt);
     }
   }
-  if (unsplit != NULL) *unsplit = rm;
+  if (unsplit != NULL) *unsplit = rm | ((rm & 2) != 0 && inf ? 4 : 0);
   return mask;
 }
 

@@ -4601,9 +4601,18 @@ static inline lck::Stage linCmtTapeStage(const lcSsStage &st, int oral0, double 
 }
 
 // Does the tape record k give the amounts the solve had right behind its record (after), from those the record found
-// (before, read for an added one)?  Not where rxode2 iterated and stopped before it was a steady state.
+// (before, read for an added one)?  Not where rxode2 iterated and stopped before it was a steady state, nor with a step
+// back in time (an infusion with an f() below zero).
+static inline bool linCmtTapeSsForward(const lck::Rec &k) {
+  const auto ahead = [](const std::vector<lck::Stage> &v) {
+    return std::all_of(v.begin(), v.end(), [](const lck::Stage &s) { return s.dt >= 0.0; });
+  };
+  if (k.cyc.empty() && k.ss == 2 && k.tinf < 0.0) return false;
+  return ahead(k.lead) && ahead(k.cyc) && ahead(k.tail);
+}
 static inline bool linCmtTapeSsSame(const lck::Rec &k, const double *th, const double *before, const double *after,
                                     int n, int oral0, int trans) {
+  if (!linCmtTapeSsForward(k)) return false;
   lck::Disp<double> dp;
   lck::makeDisp(dp, lck::adjMicroD((n - oral0), oral0, trans, th, k.off));
   double y[lck::MS] = {0.0};

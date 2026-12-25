@@ -37,7 +37,8 @@
   FOCEi gradient needs, from one forward and one backward pass over a tape of the
   solved intervals.  One to three compartments, with or without a depot, every
   dosing record, turned-off compartments and initial amounts; `f()`, `alag()`,
-  `rate()` and `dur()` can be parameters next to the kernel's.  Zero, equal and
+  `rate()` and `dur()` can be parameters next to the kernel's, also at a steady
+  state, whose doses and stops then move with them.  Zero, equal and
   nearly equal rates are served in double-double arithmetic by the same sweep.
   Every steady state is read from the solve's own record of it: closed forms, a
   dose that follows after a fixed lag (`ss = 1` and `2`), the iterated ones (a
@@ -92,8 +93,9 @@
   (`ss = 2`), beside ODEs and, for the second derivatives, with an infusion
   longer than its interval.  Both take it from one place: the periodic state of
   the dosing cycle that rxode2 solved, differentiated; where an iteration
-  stopped before that, the cycles it made.  `NA`: such an iteration that started
-  from amounts that were there before, and `ss = 2` with an rxode2
+  stopped before that, the cycles it made, from the amounts and derivatives the
+  record found.  `which1 = -16` follows them too, without a lag.  `NA`: `ss = 2`
+  with an rxode2
   that has no `rxode2IndSolveNo()`; in the eta-space carry also an infusion that
   still runs at the record and a modeled bioavailability on an infusion (#19,
   #42, #58).

@@ -9,6 +9,7 @@
 #'   own, is seeded on the last row at or before it.
 #' * `"adjSteadyState"`: the adjoint tape has rows for closed-form steady-state doses (`ss = 1`, `ss = 2`).
 #' * `"adjSteadyStateLag"`: ... also for one whose dose follows after a fixed lag (`alag()` on an `ss` record).
+#' * `"adjSteadyStateDose"`: ... also beside an estimated `f()`, `alag()`, `rate()` or `dur()`.
 #' * `"adjEvents"`: the adjoint tape and sweep take reset, replace and multiply records and doses into any
 #'   compartment.
 #' * `"adjApplied"`: the sweep scales a record by the `f()` the solve applied, multiply records included (the first
@@ -35,6 +36,7 @@
     "sameTimeObs",
     "adjSteadyState",
     "adjSteadyStateLag",
+    "adjSteadyStateDose",
     "adjEvents",
     "adjApplied",
     if (.Call(`_rxode2lincmt_hasIndOn`)) "compOff",

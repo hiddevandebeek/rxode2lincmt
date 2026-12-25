@@ -56,6 +56,9 @@ namespace lck {
   enum { STILL = 4 };                                   // nothing flows
   // a steady state (ss: its number, -1 without), the events [e0, e1), then a step of dt at rates b
   struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1, off = 0; };
+  // A constant infusion is steady over an interval of any length; over a short one a compartment without exchange
+  // (q = 0) stays as empty as it is
+  constexpr double CONSTANT_II = 1e-12;
   // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, taken on by the steps [c1, c2)
   // (none in a list with dose lanes), is added to the amounts; what it replaces has been dropped before.  arrive: the
   // event that moves it in time (-1: none)
@@ -105,7 +108,7 @@ namespace lck {
     // the interval of a closed form: a bolus; an infusion, with those of it that always overlap; a constant one
     static std::vector<Stage> closed(const Rec& r) {
       if (r.ss == 1) return {Stage{r.tau, {0.0, 0.0}, r.amt}};
-      if (r.ss == 3) return {Stage{1.0, {r.rd, r.rc}, 0.0}};
+      if (r.ss == 3) return {Stage{CONSTANT_II, {r.rd, r.rc}, 0.0}};
       const double n = r.tau > 0.0 && r.tinf > r.tau ? std::floor(r.tinf / r.tau) : 0.0, rest = r.tinf - n * r.tau;
       return {Stage{rest, {(n + 1.0) * r.rd, (n + 1.0) * r.rc}, 0.0},
               Stage{std::max(r.tau - rest, 0.0), {n * r.rd, n * r.rc}, 0.0}};
@@ -118,7 +121,7 @@ namespace lck {
       step(0.0, 0.0, 0.0, 0, q.seg);
       DoseSs k;
       k.constant = r.ss == 3 && !iterated;
-      k.ii = k.constant ? 1.0 : r.tau;
+      k.ii = k.constant ? CONSTANT_II : r.tau;
       k.depot = r.off == OFF_SS;
       k.c0 = (int)q.cyc.size();
       for (const Stage& s : iterated ? r.cyc : closed(r)) stage(s, r.cmt, 0, q.cyc);
@@ -349,7 +352,7 @@ namespace lck {
     // the steps and events of one interval, from its own clock and rates; k: where they are
     void interval(const SsDose& p, DoseSs& k) {
       const int cur0 = cur, held0 = held;
-      const double clock0 = clock, end = p.constant ? 1.0 : p.ii;  // a constant infusion: any length
+      const double clock0 = clock, end = p.constant ? CONSTANT_II : p.ii;
       const size_t n = inf.size();
       std::vector<Due> later;
       later.swap(due);
@@ -517,7 +520,7 @@ namespace lck {
         lanes(e, wc, lag, nullptr, d1, m1);
         break;
       case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
-      case DoseRec::ON: break;
+      case DoseRec::ON: e.d = r.amt; break;             // an initial amount, or nothing
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); due.clear(); break;
       case DoseRec::STOP: stopOf(r, e); break;
       default:

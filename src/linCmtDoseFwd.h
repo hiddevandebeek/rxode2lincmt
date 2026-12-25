@@ -272,6 +272,9 @@ static const lcSsStage *linCmtFwdSolved(const linCmtBind &b, int j) {
   return &(ss.cycle.empty() ? ss.seq : ss.cycle)[0];
 }
 
+// can the list follow an iteration that stopped after p.reps intervals?  Not yet with a lag, or a constant infusion
+static bool linCmtFwdSsReps(const lck::SsDose &p) { return p.reps == 0 || (p.reps > 0 && !p.lagged && !p.constant); }
+
 // The regimen of the steady-state record raw (rec), from the table: a lagged dose follows as an ordinary record, an
 // infusion has its stop.  reps: linCmtBssReps().  Both are left to DoseBuild::isDue() for an infusion (skip).
 static bool linCmtFwdSsRead(LinCmtDoseList &l, int raw, const linCmtDose &rec, const lcSsStage *solved, int reps,
@@ -285,7 +288,7 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, int raw, const linCmtDose &rec, c
   p.lag = p.len = 0.0;
   p.r.rate = 0.0; p.r.on = -1; p.r.amt = getDose(ind, raw);
   p.r.type = linCmtStarts(rec.whI);
-  if (reps < 0 || (reps > 0 && (p.lagged || p.constant))) return false;
+  if (!linCmtFwdSsReps(p)) return false;
   if (p.constant) return linCmtFwdSsConstant(solved, oral, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, linCmtDoseOf(ind, raw).cmt, rec.whI, p.r.amt) : raw;
   if (p.r.type < 0 || start < 0 || !(p.ii > 0.0) || !R_FINITE(p.ii)) return false;
@@ -376,8 +379,8 @@ static bool linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_sol
   p.r.at = j; p.r.cmt = rec.cmt;
   linCmtFwdMode(d);
   const lcSsStage *solved = linCmtFwdSolved(b, j);
-  if (!linCmtFwdSsRead(d.s->list, IND(ind, ix)[j], rec, solved, linCmtBssReps(b, ind, op, j, d.m - d.oral, d.oral, d.trans),
-                       d.oral, p)) { d.bad = true; return true; }
+  const int reps = linCmtBssReps(b, ind, op, j, d.m - d.oral, d.oral, d.trans);
+  if (!linCmtFwdSsRead(d.s->list, IND(ind, ix)[j], rec, solved, reps, d.oral, p)) { d.bad = true; return true; }
   if (!linCmtFwdRec(d, *d.s, p.r)) d.bad = true;
   if (solved == NULL) { linCmtFwdSs(d, p, o); return true; }
   const int ncmt = d.m - d.oral;

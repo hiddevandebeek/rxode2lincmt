@@ -1851,11 +1851,12 @@ static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double 
 }
 
 // What record j leaves of the amount in its compartment *c: 1 the share *keep (a replace and a turn off 0, a
-// multiply F*amt); 0 all of it (another kind, or cancelled: linCmtApplied()); -1 not known, for a modeled input on the
-// compartment: with an rxode2 that does not tell, and for a multiply when the caller differentiates in that input
-// (own).
-static inline int linCmtKeeps(rx_solving_options_ind *ind, rx_solving_options *op, int j, int m, bool own,
-                              int *c, double *keep) {
+// multiply F*amt); 0 all of it (another kind, or cancelled: linCmtApplied()); -1 not known.  That is a multiply with a
+// modeled input on the compartment, when rxode2 does not tell its F or the caller differentiates in that input
+// (evOwn); for evTold, any replace or multiply rxode2 does not tell of.
+enum linCmtEvNeed { evKernel, evOwn, evTold };
+static inline int linCmtKeeps(rx_solving_options_ind *ind, rx_solving_options *op, int j, int m,
+                              linCmtEvNeed need, int *c, double *keep) {
   const int k = IND(ind, ix)[j];
   const linCmtDose d = linCmtDoseOf(ind, k, OPT(op, linOffset));
   const bool mult = d.whI == EVIDF_MULT;
@@ -1867,7 +1868,8 @@ static inline int linCmtKeeps(rx_solving_options_ind *ind, rx_solving_options *o
   double f;
   const int applied = linCmtApplied(ind, j, &f);
   if (applied == 0) return 0;
-  if ((applied < 0 || (mult && own)) && (OPT(op, linCmtOriginMask) & (1 << d.cmt))) return -1;
+  if (applied < 0 && need == evTold) return -1;
+  if (mult && (applied < 0 || need == evOwn) && (OPT(op, linCmtOriginMask) & (1 << d.cmt))) return -1;
   if (mult) *keep = (applied > 0 ? f : 1.0)*getDose(ind, k);
   return 1;
 }
@@ -1878,13 +1880,13 @@ static inline int linCmtKeeps(rx_solving_options_ind *ind, rx_solving_options *o
 // Returns false at one that is not known (linCmtKeeps()).
 template <class F>
 static inline bool linCmtWalkEvents(rx_solving_options_ind *ind, rx_solving_options *op,
-                                    int from, int last, int idx, int m, bool own, F f) {
+                                    int from, int last, int idx, int m, linCmtEvNeed need, F f) {
   for (int j = from; j <= idx; ++j) {
     if (j > from && getEvid(ind, IND(ind, ix)[j]) == 3) f(-1, 0.0);
     if (j > last) continue;
     int c;
     double keep;
-    const int known = linCmtKeeps(ind, op, j, m, own, &c, &keep);
+    const int known = linCmtKeeps(ind, op, j, m, need, &c, &keep);
     if (known < 0) return false;
     if (known > 0) f(c, keep);
   }
@@ -2209,7 +2211,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   if (sIn == 0) linCmtOriginPident(P);
   // a reset, replace or multiply record acts on the rows as on the amounts
   const int from = b.originFrom >= 0 ? b.originFrom : linCmtOriginStart(ind, idx);
-  if (!linCmtWalkEvents(ind, op, from, idx - 1, idx, m, true, [&](int c, double keep) {
+  if (!linCmtWalkEvents(ind, op, from, idx - 1, idx, m, evOwn, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
         if (c < 0 && sIn == 2) sIn = 1;
       })) {
@@ -3167,7 +3169,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   }
   // the reset, replace and multiply records since the cached one
   const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
-  if (!linCmtWalkEvents(ind, op, start, idx, idx, m, true, [&](int c, double keep) {
+  if (!linCmtWalkEvents(ind, op, start, idx, idx, m, evOwn, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
       })) {
     return 2;
@@ -3663,7 +3665,7 @@ static inline bool linCmtBhessEvents(rx_solving_options_ind *ind, rx_solving_opt
                                      int from, int last, int idx, int m, int n,
                                      const double *&H, std::vector<double> &copy,
                                      int stride) {
-  return linCmtWalkEvents(ind, op, from, last, idx, m, false, [&](int c, double keep) {
+  return linCmtWalkEvents(ind, op, from, last, idx, m, evKernel, [&](int c, double keep) {
     if (H != copy.data()) {
       copy.assign(H, H + stride);
       H = copy.data();

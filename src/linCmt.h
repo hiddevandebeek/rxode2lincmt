@@ -1445,6 +1445,7 @@ namespace stan {
         std::vector<etaSsStage> cycle, seq;
         int cmt = -1;
         double amt = 0.0;
+        int reps = 0;  // > 0: not the periodic state but the amounts that many cycles from nothing end in
       };
 
       // the calls s from the amounts ret on, with the bolus d into cmt (-1: none)
@@ -1510,7 +1511,12 @@ namespace stan {
             jet2t d = 1.0;
             if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
             d = d * ss.amt;
-            if (!ss.cycle.empty()) etaPeriodic<jet2t>(dp, ss, d, ret);
+            if (ss.reps > 0) {
+              ret.setZero();
+              for (int k = 0; k < ss.reps; k++) etaStages<jet2t>(dp, ss.cycle, ss.cmt, d, ret);
+            } else if (!ss.cycle.empty()) {
+              etaPeriodic<jet2t>(dp, ss, d, ret);
+            }
             etaStages<jet2t>(dp, ss.seq, ss.cmt, d, ret);
             const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
             for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);

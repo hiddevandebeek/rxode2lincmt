@@ -183,22 +183,15 @@ namespace lck {
     std::unique_ptr<ObsScratch> held[3];                      // of the systems with compartments turned off
   };
 
-  // The eigenbasis while compartments are turned off (off: bit 0 depot, bit 1 central).  Their rows of the system are
-  // zero.  A held depot leaves the central block as it is; a held central compartment makes it triangular: a zero root
-  // with the peripherals at k1i / ki1, and each peripheral alone at ki1
+  // The eigenbasis while compartments are turned off (off: bit 0 depot, bit 1 central): their rows and columns of the
+  // system are zero.  A held depot leaves the central block as it is; without central every compartment is alone.
   template <class Num> void heldEig(const EigSys<double>& full, int off, EigSys<Num>& s) {
     sweepEig(full, s);
     if (!(off & 2)) return;
-    const Micro<double>& m = full.mc;
-    const double k1[2] = {m.k12, m.k13}, k2[2] = {m.k21, m.k31};
     for (int i = 0; i < s.nc; ++i) for (int j = 0; j < s.nc; ++j) s.V[i][j] = s.L[i][j] = i == j ? 1.0 : 0.0;
     s.mu[0] = 0.0;
-    for (int i = 1; i < s.nc; ++i) {
-      const Num r = k1[i - 1] == 0.0 ? Num(0.0) : Num(k1[i - 1]) / Num(k2[i - 1]);
-      s.mu[i] = -k2[i - 1];
-      s.V[i][0] = r;
-      s.L[i][0] = -r;
-    }
+    if (s.nc > 1) s.mu[1] = -full.mc.k21;
+    if (s.nc > 2) s.mu[2] = -full.mc.k31;
   }
   template <int n, class Num = double> struct ObsSweep {                    // n: modes
     using Tab = ObsTab<Num>;
@@ -211,7 +204,7 @@ namespace lck {
     const DoseSeq& q;                                   // the events and the steps between them
     int mk, m, dl = -1;                                 // slots of the kernel, all lanes, the ka lane
     const int off;                                      // turned-off compartments of this system
-    Num dSelf, dIn;                                     // does the depot decay, does central receive (1, 0)
+    Num dSelf, dIn;                                     // does the depot decay, does central receive that (1, 0)
     Num toMain[3][3], fromMain[3][3];                   // a held system: its modes <-> those of the whole one
     std::unique_ptr<ObsSweep> held[3];
     ObsScratch<Num>& scratch;
@@ -234,7 +227,7 @@ namespace lck {
       tab.used = rows.used = 0;
       heldEig(eig, off, s);
       dSelf = off & 1 ? 0.0 : 1.0;
-      dIn = off & 2 ? 0.0 : 1.0;
+      dIn = off ? 0.0 : 1.0;
       for (int j = 0; j < n; ++j) c[j] = in.oral ? dIn * s.ka * s.L[j][0] : 0.0;
       nodes.fill(n, s.mu, in.oral, dSelf * s.ka);
       for (int e = 0; e < mk; ++e) {
@@ -246,8 +239,8 @@ namespace lck {
         toModes(K, B[e]);
       }
     }
-    void toModes(Num (*K)[3], Num (*Y)[3]) const {       // L K V, a turned-off central compartment without a row
-      for (int j = 0; j < 3 && (off & 2); ++j) K[0][j] = 0.0;
+    void toModes(Num (*K)[3], Num (*Y)[3]) const {       // L K V, without a turned-off central compartment
+      for (int j = 0; j < 3 && (off & 2); ++j) K[0][j] = K[j][0] = 0.0;
       for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
         Y[i][j] = 0.0;
         for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) Y[i][j] += s.L[i][a] * K[a][b] * s.V[b][j];
@@ -582,11 +575,14 @@ namespace lck {
         else for (int j = 0; j < n; ++j) f.w[i] += B[e][i][j] * x.w[j];
       }
     }
-    // the time derivative of T_e next to an event
-    X flowT(int e, const St& y, const double *b) const {
+    // the time derivative of T_e next to an event, with the compartments o turned off
+    X flowT(int e, const St& y, const double *b, int o) const {
       static const double none[2] = {0.0, 0.0};
-      X f = flow(y.T[e], e < mk ? none : DoseSeq::r1(b, e - mk));
-      addSlot(e, y.x, f);
+      X T = y.T[e], x = y.x;
+      hold(o, T); hold(o, x);
+      X f = flow(T, e < mk ? none : DoseSeq::r1(b, e - mk));
+      addSlot(e, x, f);
+      hold(o, f);
       return f;
     }
     Num amount(int cmt, const X& x) const {
@@ -595,7 +591,7 @@ namespace lck {
       for (int j = 0; j < n; ++j) v += s.V[cmt - in.oral][j] * x.w[j];
       return v;
     }
-    void hold(int off, X& f) const {                    // a turned-off compartment does not flow
+    void hold(int off, X& f) const {                    // zero in the turned-off compartments
       if (off & STILL) f = X();
       if (off & 1) f.d = 0.0;
       if (!(off & 2)) return;
@@ -608,18 +604,17 @@ namespace lck {
     //       + t_s t_r K (D-part of f- minus f+) + t_sr (D f- - f+)
     void jumpAdj(const DoseEv& e, const St& y0, const St& y1, Cs& u) {  // e.n > 0
       const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1), none[2] = {0.0, 0.0};
-      auto kept = [&](X f, int o) { hold(o, f); return f; };  // a flow with the compartments off before or after
-      const X f0 = kept(flow(y0.x, b0), e.off0), f1 = kept(flow(y1.x, b1), e.off1);
-      X df = f0, ddf = kept(flow(f0, none), e.off0);    // D f- - f+ and D K f- - K f+
+      const X f0 = flowOff(*this, y0.x, b0, e.off0), f1 = flowOff(*this, y1.x, b1, e.off1);
+      X df = f0, ddf = flowOff(*this, f0, none, e.off0);  // D f- - f+ and D K f- - K f+
       drop(e, df); axpy(-1.0, f1, df);
-      drop(e, ddf); axpy(-1.0, kept(flow(f1, none), e.off1), ddf);
+      drop(e, ddf); axpy(-1.0, flowOff(*this, f1, none, e.off1), ddf);
       int loc[M];
       std::fill(loc, loc + m, -1);
       for (int i = 0; i < e.n; ++i) loc[e.lane[i]] = i;
       for (int r = 0; r < m; ++r) {
         const int k = loc[r];
-        X dr = kept(flowT(r, y0, b0), e.off0);
-        drop(e, dr); axpy(-1.0, kept(flowT(r, y1, b1), e.off1), dr);
+        X dr = flowT(r, y0, b0, e.off0);
+        drop(e, dr); axpy(-1.0, flowT(r, y1, b1, e.off1), dr);
         X before = y0.T[r];                             // T_r- + t_r f-
         if (k >= 0) axpy(e.t1[k], f0, before);
         const Num yr = amount(e.cmt, before);
@@ -629,8 +624,8 @@ namespace lck {
           axpy(e.t1[i], dr, W);
           Num m2nd = e.m1[i] * yr;
           if (k >= 0) {
-            X dz = kept(flowT(z, y0, b0), e.off0), bz = y0.T[z];
-            drop(e, dz); axpy(-1.0, kept(flowT(z, y1, b1), e.off1), dz);
+            X dz = flowT(z, y0, b0, e.off0), bz = y0.T[z];
+            drop(e, dz); axpy(-1.0, flowT(z, y1, b1, e.off1), dz);
             axpy(e.t1[i], f0, bz);
             axpy(e.t1[k], dz, W);
             axpy(e.t1[i] * e.t1[k], ddf, W);
@@ -870,7 +865,7 @@ namespace lck {
         for (int j = 0; j < n; ++j) T[i][b] += Y[i][j] * s.V[b][j];
       for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b)
         for (int i = 0; i < n; ++i) A[a][b] += s.L[i][a] * T[i][b];
-      for (int b = 0; b < 3 && (off & 2); ++b) A[0][b] = 0.0;
+      for (int b = 0; b < 3 && (off & 2); ++b) A[0][b] = A[b][0] = 0.0;
       for (int r = 0; r < mk; ++r) {
         const int q = AdjJet2::at(in.lane[e], in.lane[r]);
         Num v = -A[0][0] * m2.k10.h_[q];

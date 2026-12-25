@@ -530,6 +530,14 @@ namespace lck {
       rest.tinf -= nr * k.tau;
       return true;
     }
+    // the cycle's rows from z, each behind its amount d into cmt; at[]: the state at the start of each
+    void cycleForward(const Row *const *r, int nr, const double *d, int cmt, St& z, St *at) {
+      for (int i = 0; i < nr; ++i) {
+        if (d[i] != 0.0) add1(d[i], cmt, z.x);
+        at[i] = z;
+        forward(*r[i], z);
+      }
+    }
     // the steady state y of record k; at[]: the state at the start of the cycle's rows
     void ssForward(const Rec& k, St& y, St *at) {
       if (k.ss == 3 && k.cyc.empty()) { ssInfinite(k, y); return; }
@@ -550,11 +558,7 @@ namespace lck {
       for (int pass = 0; pass < 3; ++pass) {  // the amounts, their derivatives, the states on the way
         St z = y;
         if (post && pass == 0) add1(k.amt, k.cmt, z.x);
-        for (int i = 0; i < nr && !(post && pass == 0); ++i) {
-          if (d[i] != 0.0) add1(d[i], k.cmt, z.x);
-          at[i] = z;
-          forward(*r[i], z);
-        }
+        else cycleForward(r, nr, d, k.cmt, z, at);
         if (pass == 0) { y.x = z.x; close(k.tau, y.x, false); }
         if (pass == 1) for (int e = 0; e < m; ++e) { y.T[e] = z.T[e]; close(k.tau, y.T[e], true); }
       }

@@ -372,6 +372,13 @@ struct lcSim {
 
   // rxode2's extra advances at record i, from time xp; returns the time reached.
   // *ssDone: they include the record's steady state and dose.
+  // before the first call of an added steady state: keep the amounts it is added to
+  void ssFound(int i, double *yp, std::vector<double> &found) {
+    if (ss[i] < 20 || !ind.doSS) return;
+    std::copy(yp, yp + neq, found.begin());
+    std::fill(yp, yp + neq, 0.0);
+  }
+
   double runSteps(int i, double xp, double *yp, bool *ssDone) {
     std::vector<double> found(neq, 0.0);  // the amounts a steady state is added to (ss + 20)
     for (int k = 0; k < steps.nrow(); k++) {
@@ -382,10 +389,7 @@ struct lcSim {
       ind.linSStau = steps(k, 4);
       ind.linSSvar = steps(k, 5);
       ind.linSSbolusCmt = (int)steps(k, 9);
-      if (ss[i] >= 20 && ind.doSS && !*ssDone) {
-        std::copy(yp, yp + neq, found.begin());
-        std::fill(yp, yp + neq, 0.0);
-      }
+      if (!*ssDone) ssFound(i, yp, found);
       // only a call of the model at the record's time (compartment -2)
       if (steps(k, 9) == -2) call(i, -1, useB ? -1 : 0);
       if (steps(k, 7) > steps(k, 6)) {

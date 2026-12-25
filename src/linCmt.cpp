@@ -4271,45 +4271,59 @@ static inline bool linCmtTapeSsSame(const lck::Rec &k, const double *th, const d
   return linCmtFwdSame(Eigen::Map<LinCmtDoseFwd::Vec>(y, n), after, true, in);
 }
 
+// The fields of a steady state's tape record that its closed form reads, from its first stage s
+static inline void linCmtTapeSsClosed(const stan::math::linCmtStan::etaSs &ss, const lcSsStage &s, int oral0,
+                                      lck::Rec &k) {
+  const bool bolus = ss.cmt >= 0;
+  k.ss = bolus ? 1 : s.type == linCmtSsInf8 ? 3 : 2;
+  k.tau = s.tau; k.off = s.off;
+  if (bolus) {
+    k.cmt = ss.cmt;
+    k.amt = ss.amt;
+    return;
+  }
+  k.tinf = s.var;
+  k.rd = oral0 ? s.rate[0] : 0.0;
+  k.rc = k.rd != 0.0 ? 0.0 : s.rate[oral0];  // the closed form of a depot infusion has no central rate
+}
+
+// The stages behind a closed form lead to a dose that follows after a lag.  The first one of a bolus starts with the
+// dose that the closed form (the state right after it) has already
+static inline void linCmtTapeSsLag(const stan::math::linCmtStan::etaSs &ss, int oral0, lck::Rec &k) {
+  for (size_t i = ss.cmt >= 0 ? 0 : 1; i < ss.seq.size(); ++i) {
+    if (ss.seq[i].dt > 0.0) k.tail.push_back(linCmtTapeStage(ss.seq[i], oral0, i == 0 ? 0.0 : k.amt));
+  }
+}
+
+// An iterated steady state: the cycle as it was made, the stages after it, and the dose of the record itself
+static inline bool linCmtTapeSsIterated(const stan::math::linCmtStan::etaSs &ss, int oral0, bool lagged,
+                                        lck::Rec &k) {
+  if (ss.cycle.size() > (size_t)lck::CYC_N) return false;
+  const bool bolus = ss.cmt >= 0;
+  k.tau = linCmtSsLength(ss.cycle);
+  for (const lcSsStage &st : ss.cycle) k.cyc.push_back(linCmtTapeStage(st, oral0, st.dose && bolus ? k.amt : 0.0));
+  for (const lcSsStage &st : ss.seq) k.tail.push_back(linCmtTapeStage(st, oral0, st.dose && bolus ? k.amt : 0.0));
+  if (bolus && !lagged) k.tail.push_back(lck::Stage{0.0, {0.0, 0.0}, k.amt});
+  return true;
+}
+
 // Record idx's steady state, from the one record of it (linCmtBssClose()), as a tape record of no length: its closed
-// form, or the cycle rxode2 iterated, then the way to the record where its dose follows after a lag.
-// false: not known, or iterated and stopped before it was one.
+// form, or the cycle rxode2 iterated, then the way to the record where its dose follows after a lag.  th: the
+// parameters of its solves.  false: not known.
 static inline bool linCmtTapeSsRec(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
-                                   int n, int oral0, lck::Rec &k, const double *&th) {
+                                   int oral0, lck::Rec &k, const double *&th) {
   const lcSsFlag flag = linCmtDoseOf(ind, IND(ind, ix)[idx]).ss;
   if (idx >= (int)wsp.ssRec.size() || wsp.ssRec[idx].state == 0) return false;
   if (!linCmtBssClose(wsp.ssRec[idx], ind, op, idx)) return false;
   const linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
   const stan::math::linCmtStan::etaSs &ss = rec.ss;
   if (ss.cycle.empty() && ss.seq.empty()) return false;
-  const bool bolus = ss.cmt >= 0;
   const lcSsStage &s = ss.cycle.empty() ? ss.seq[0] : ss.cycle[0];
   th = s.th;
-  k.ss = bolus ? 1 : s.type == linCmtSsInf8 ? 3 : 2;
-  k.tau = s.tau; k.off = s.off;
-  k.cmt = bolus ? ss.cmt : 0;
-  k.amt = bolus ? ss.amt : 0.0;
+  linCmtTapeSsClosed(ss, s, oral0, k);
   k.carry = flag.adds;  // ss = 2: added to the amounts the record found
-  if (!bolus) {
-    k.tinf = s.var;
-    k.rd = oral0 ? s.rate[0] : 0.0;
-    k.rc = k.rd != 0.0 ? 0.0 : s.rate[oral0];  // the closed form of a depot infusion has no central rate
-  }
-  if (rec.state == 1) {
-    // the stages behind the closed form lead to a dose that follows after a lag.  The first one of a bolus starts with
-    // the dose that the closed form (the state right after it) has already
-    for (size_t i = bolus ? 0 : 1; flag.lagged && i < ss.seq.size(); ++i) {
-      if (ss.seq[i].dt > 0.0) k.tail.push_back(linCmtTapeStage(ss.seq[i], oral0, i == 0 ? 0.0 : k.amt));
-    }
-    return true;
-  }
-  if (k.ss == 3) return true;
-  // iterated: the cycle as it was made, the stages after it, and the dose of the record itself
-  if (ss.cycle.size() > (size_t)lck::CYC_N) return false;
-  k.tau = linCmtSsLength(ss.cycle);
-  for (const lcSsStage &st : ss.cycle) k.cyc.push_back(linCmtTapeStage(st, oral0, st.dose && bolus ? k.amt : 0.0));
-  for (const lcSsStage &st : ss.seq) k.tail.push_back(linCmtTapeStage(st, oral0, st.dose && bolus ? k.amt : 0.0));
-  if (bolus && !flag.lagged) k.tail.push_back(lck::Stage{0.0, {0.0, 0.0}, k.amt});
+  if (rec.state == 2 && k.ss != 3) return linCmtTapeSsIterated(ss, oral0, flag.lagged, k);
+  if (flag.lagged) linCmtTapeSsLag(ss, oral0, k);
   return true;
 }
 
@@ -4331,7 +4345,7 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
   w.idx = wsp.tapeSs;
   wsp.tapeSs = -1;
   const double *th = NULL;
-  if (!linCmtTapeSsRec(wsp, ind, op, w.idx, n, oral0, k, th)) { wsp.tapeBad = 1; return; }
+  if (!linCmtTapeSsRec(wsp, ind, op, w.idx, oral0, k, th)) { wsp.tapeBad = 1; return; }
   const bool own = !wsp.tape.empty() && wsp.tape.back().idx == w.idx;
   if (k.carry && !own) {  // the amounts the record found: the previous record's, the initial ones at the first record
     const double *a = w.idx > 0 ? getAdvan(w.idx - 1) : NULL;
@@ -4349,9 +4363,9 @@ static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind,
 
 // One tape row per step of the solve: the amounts on entry, the interval and the rates; a row solved again keeps what
 // it dropped the first time.  A record takes one step for each piece between the doses rxode2 pushed into its
-// interval (a steady state's, after a lag), and each has its own row.  The solves of a steady-state dose have no row of their own (linCmtTapeSsRow()).  Nor has
-// a reset record: nothing of the interval up to it is left, and with cmt(0) rxode2 calls again there for the initial
-// amounts; the next row drops what was there.
+// interval (a steady state's, after a lag), and each has its own row.  The solves of a steady-state dose have no row
+// of their own (linCmtTapeSsRow()).  Nor has a reset record: nothing of the interval up to it is left, and with
+// cmt(0) rxode2 calls again there for the initial amounts; the next row drops what was there.
 static inline void linCmtTapeStep(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx,
                                   double _t, const double *a, const double *r, int n, int oral0) {
   if (!wsp.tapeOn) return;

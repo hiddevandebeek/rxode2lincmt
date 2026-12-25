@@ -248,6 +248,7 @@ struct linCmtVary {
   double e[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double rows = 0.0;  // bit q: row q held an amount at a change
   double have = 0.0;  // th is set
+  double added = 0.0; // the last advance was of an added steady state: the rows lack what was there
   double th[7] = {0}; // the parameters of the last advance
 };
 #define RX_LINCMT_VARY_N ((int)(sizeof(linCmtVary)/sizeof(double)))
@@ -2276,12 +2277,12 @@ static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
   v.have = 1.0;
 }
 
-// The same where the rows are not known (seeded 2: a lost decomposition; the solve of an added steady state, whose
-// passes are not what the amounts there do): neither is what a change adds, or has added before
+// The same where the rows are not known (seeded 2: a lost decomposition, or the solve of an added steady state, whose
+// passes leave out the amounts there): neither is what a change adds, or has added before
 static inline void linCmtVaryOf(stan::math::linCmtStan &lc, linCmtVary &v,
                                 const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O, int m,
                                 int seeded) {
-  if (seeded == 2 && v.have != 0.0 && (v.rows != 0.0 || !linCmtVarySame(v, th))) {
+  if ((seeded == 2 || v.added != 0.0) && v.have != 0.0 && (v.rows != 0.0 || !linCmtVarySame(v, th))) {
     std::fill(v.e, v.e + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, NA_REAL);
     v.rows = (double)((1 << m) - 1);
     O = NULL;
@@ -2296,10 +2297,12 @@ static inline int linCmtSsKind(rx_solving_options_ind *ind, int idx);
 static inline void linCmtVaryStep(stan::math::linCmtStan &lc, rx_solving_options_ind *ind, int idx, linCmtVary &v,
                                   const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O,
                                   int m, int seeded) {
-  const bool ss = IND(ind, linSS) != 0;
-  if ((ss || IND(ind, doSS)) && linCmtSsKind(ind, idx) == 2) seeded = 2;
-  else if (ss) v = linCmtVary();
-  if ((int)th.size() == 2*lc.ncmt_ + lc.oral0_) linCmtVaryOf(lc, v, th, trans, IND(ind, doSS) ? NULL : O, m, seeded);
+  const bool closed = IND(ind, linSS) != 0, added = (closed || IND(ind, doSS)) && linCmtSsKind(ind, idx) == 2;
+  if (closed && !added) v = linCmtVary();
+  if ((int)th.size() == 2*lc.ncmt_ + lc.oral0_) {
+    linCmtVaryOf(lc, v, th, trans, IND(ind, doSS) ? NULL : O, m, added ? 2 : seeded);
+  }
+  v.added = added;
 }
 
 // Attribute whatever entered the compartments since the last advance, then

@@ -1862,7 +1862,7 @@ static inline int linCmtKeeps(rx_solving_options_ind *ind, rx_solving_options *o
   const bool mult = d.whI == EVIDF_MULT;
   *c = d.cmt;
   *keep = 0.0;
-  if (d.cmt < 0 || d.cmt >= m) return 0;
+  if ((unsigned)d.cmt >= (unsigned)m) return 0;
   if (d.wh0 == EVID0_OFF) return 1;
   if (!mult && d.whI != EVIDF_REPLACE) return 0;
   double f;

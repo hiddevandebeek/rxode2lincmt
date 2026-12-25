@@ -87,30 +87,38 @@ namespace lck {
     }
     for (const DoseSeg& a : q.seg) if (a.off) return true;
     if (q.m > q.mk) return true;             // dose parameters
-    for (const DoseSeg& a : q.seg) if (a.ss >= 0 && (*in.rec)[a.ss].ss == 1 && (*in.rec)[a.ss].cmt > c) return true;
     return false;
   }
 
   // the events, steady states and steps of q in order; obs(o) after the step of every observation o
-  template <class Run, class Obs> void thirdWalk(Run& r, const DoseSeq& q, const std::vector<Rec>& rec,
-                                                 const std::vector<int>& at, Obs obs) {
+  template <class Run> void thirdStep(Run& r, const DoseSeq& q, const DoseSeg& a) {
+    for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e], q);
+    const double *b = q.rate(a.b);
+    if (a.dt != 0.0) r.step(a.dt, b[0], b[1], a.off);
+  }
+  // From nothing: the periodic state of k, taken on to its record
+  template <class Run> void thirdSteady(Run& r, const DoseSeq& q, const DoseSs& k) {
+    for (int i = k.c0; i < k.c1; ++i) thirdStep(r, q, q.cyc[i]);
+    r.fixedPoint(k);
+    for (int i = k.c1; i < k.c2; ++i) thirdStep(r, q, q.cyc[i]);
+  }
+  template <class Run, class Obs> void thirdWalk(Run& r, const DoseSeq& q, const std::vector<int>& at, Obs obs) {
     const size_t nObs = at.size();
     size_t o = 0;
     while (o < nObs && at[o] < 0) ++o;     // nothing dosed yet
     for (size_t k = 0; k < q.seg.size() && o < nObs; ++k) {
       const DoseSeg& a = q.seg[k];
-      for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e], q);
-      if (a.ss >= 0) r.steadyAt(rec[a.ss]);
-      const double *b = q.rate(a.b);
-      if (a.dt != 0.0) r.step(a.dt, b[0], b[1], a.off);
+      if (a.ss >= 0) r.steadyAt(q, q.ss[a.ss]);
+      thirdStep(r, q, a);
       for (; o < nObs && at[o] == (int)k; ++o) obs(o);
     }
   }
 
   class ThirdRun {
     friend class ThirdMix;
-    template <class Run, class Obs> friend void thirdWalk(Run&, const DoseSeq&, const std::vector<Rec>&,
-                                                          const std::vector<int>&, Obs);
+    template <class Run> friend void thirdStep(Run&, const DoseSeq&, const DoseSeg&);
+    template <class Run> friend void thirdSteady(Run&, const DoseSeq&, const DoseSs&);
+    template <class Run, class Obs> friend void thirdWalk(Run&, const DoseSeq&, const std::vector<int>&, Obs);
     const AdjIn& in;
     const int n, nb;                       // modes; orders of ka in use (1 without a ka slot)
     double lam[3], ka;
@@ -231,57 +239,22 @@ namespace lck {
         x[a * step] = s * p;
       }
     }
-    // the fixed point of a cycle that ends in the present state when it starts from nothing
-    void fixedPoint(double tau) {
-      const ThirdRow& r = row(tau, 0.0, 0.0);
-      if (in.oral) cycle(r.ed, ka * tau, d, 1, nb);
+    // the periodic state of an interval that ends in the present state when it starts from nothing; with central off
+    // nothing but the depot
+    void fixedPoint(const DoseSs& k) {
+      const ThirdRow& r = row(k.ii, 0.0, 0.0);
+      if (in.oral) cycle(r.ed, ka * k.ii, d, 1, nb);
       for (int i = 0; i < n; ++i) {
         if (in.oral) feed(r.w[i], i);
-        for (int b = 0; b < nb; ++b) cycle(r.el[i], lam[i] * tau, &z[i][0][b], 4, 4 - b);
+        for (int b = 0; b < nb; ++b) cycle(r.el[i], lam[i] * k.ii, &z[i][0][b], 4, 4 - b);
       }
+      if (k.depot) std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0);
     }
-    // an infinite infusion: d = rd / ka, z = (rc + rd) / lambda
-    void plateau(const Rec& k) {
-      for (int b = 0; in.oral && b < nb; ++b) d[b] = sign(b) * k.rd / std::pow(ka, b + 1);
-      for (int i = 0; i < n; ++i) for (int a = 0; a < 4; ++a)
-        z[i][a][0] = sign(a) * (k.rc + k.rd) / std::pow(lam[i], a + 1);
-    }
-    void steady(const Rec& k) {
-      clear();
-      if (k.ss == 3) { plateau(k); return; }
-      if (k.ss == 1) {
-        dose(k.cmt, k.amt);
-        fixedPoint(k.tau);
-        return;
-      }
-      // tinf = nr tau + rest, as ssInfusion(): the nr that always overlap are an infinite infusion, the rest repeats
-      const double nr = k.tau > 0.0 && k.tinf > k.tau ? std::floor(k.tinf / k.tau) : 0.0, rest = k.tinf - nr * k.tau;
-      advance(row(rest, k.rd, k.rc));
-      if (k.tau > rest) advance(row(k.tau - rest, 0.0, 0.0));
-      fixedPoint(k.tau);
-      if (nr > 0.0) addPlateau(k, nr);
-    }
-    void addPlateau(const Rec& k, double nr) {
+    void steadyAt(const DoseSeq& q, const DoseSs& k) {  // added to the amounts
       double z0[48], d0[4];
       std::copy(&z[0][0][0], &z[0][0][0] + 48, z0); std::copy(d, d + 4, d0);
-      Rec all = k;
-      all.rd *= nr; all.rc *= nr;
       clear();
-      plateau(all);
-      for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
-      for (int b = 0; b < 4; ++b) d[b] += d0[b];
-    }
-    // a steady state found while central is off: nothing but the depot
-    void emptyHeld(const Rec& k) {
-      if (k.off == OFF_SS) std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0);
-    }
-    // a carried steady state (rxode2 ss = 2) is added to the amounts
-    void steadyAt(const Rec& k) {
-      double z0[48], d0[4];
-      std::copy(&z[0][0][0], &z[0][0][0] + 48, z0); std::copy(d, d + 4, d0);
-      steady(k);
-      emptyHeld(k);
-      if (!k.carry) return;
+      thirdSteady(*this, q, k);
       for (int j = 0; j < 48; ++j) (&z[0][0][0])[j] += z0[j];
       for (int b = 0; b < 4; ++b) d[b] += d0[b];
     }
@@ -296,7 +269,7 @@ namespace lck {
     // M[(l * n + i) * 16 + a * 4 + b] = sum_o w[l][o] z_i(o), coefficient (a, b)
     void run(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW, double *M) {
       const size_t nObs = at.size();
-      thirdWalk(*this, q, *in.rec, at, [&](size_t o) { add(w + o, nObs, nW, M); });
+      thirdWalk(*this, q, at, [&](size_t o) { add(w + o, nObs, nW, M); });
     }
 
   private:
@@ -412,8 +385,9 @@ namespace lck {
   // The run whose events mix the modes: y_i = alpha_i z_i, the part of mode i in the central amount, and the depot as
   // series in the slots.  A step is y_i = e_i y_i + alpha_i (w_i d + u_i), its coefficients those of ThirdRun::row.
   class ThirdMix {
-    template <class Run, class Obs> friend void thirdWalk(Run&, const DoseSeq&, const std::vector<Rec>&,
-                                                          const std::vector<int>&, Obs);
+    template <class Run> friend void thirdStep(Run&, const DoseSeq&, const DoseSeg&);
+    template <class Run> friend void thirdSteady(Run&, const DoseSeq&, const DoseSs&);
+    template <class Run, class Obs> friend void thirdWalk(Run&, const DoseSeq&, const std::vector<int>&, Obs);
     struct Step { Ser3 e[3], w[3], u[3], ed, dd; };
     ThirdRun& r;
     const ThirdMap& m;
@@ -444,7 +418,7 @@ namespace lck {
       const size_t at = &k - r.rows.data();
       if (at < steps.size()) return steps[at];
       size_t j = steps.size();
-      steps.resize(at + 1);                // with the rows of a steady state's cycle in between, which are not read
+      steps.resize(at + 1);
       for (; j <= at; ++j) fill(r.rows[j], steps[j]);
       return steps[at];
     }
@@ -626,6 +600,7 @@ namespace lck {
     }
     // the amounts at a time t (a series without value) later: x + t f + t^2 / 2 K f + t^3 / 6 K^2 f, f = K x + b
     void flow(const Ser3& t, double sgn, int off) {
+      if (off & STILL) return;
       Ser3 fy[3], fd, p, q;
       for (int i = 0; i < n; ++i) fy[i] = y[i];
       fd = d;
@@ -692,22 +667,32 @@ namespace lck {
       if (oral && e.cmt == 0) d.v[0] += e.d;
       else add(e.cmt - oral, e.d, nullptr);
     }
-    // the steady state of ThirdRun; the cycle of a peripheral dose is that of a central one, but for the first share
-    void steadyAt(Rec k) {
-      const int c = k.ss == 1 && k.cmt > oral ? k.cmt - oral : 0;
-      if (c > 0) k.cmt = oral;
-      r.steady(k);
-      r.emptyHeld(k);
-      for (int i = 0; i < n; ++i) {
-        Ser3 q, s;
-        lift(r.z[i], i, q);
-        into(c, i, s);
-        g.mul(q, q, s);
-        if (k.carry) g.axpy(y[i], 1.0, q); else y[i] = q;
-      }
+    // x = x / (1 - e), e the series of exp(-u)
+    void repeated(const Ser3& e, double u, Ser3& x) const {
+      Ser3 q = e;
+      scale(q, -1.0);
+      q.v[0] = -std::expm1(-u);
+      g.inv(q, q);
+      g.mul(x, x, q);
+    }
+    void fixedPoint(const DoseSs& k) {     // as ThirdRun::fixedPoint()
+      const Step& s = stepOf(k.ii, 0.0, 0.0);
       Ser3 q;
-      liftKa(r.d, q);
-      if (k.carry) g.axpy(d, 1.0, q); else d = q;
+      if (oral) repeated(s.ed, r.ka * k.ii, d);
+      for (int i = 0; i < n; ++i) {
+        if (oral) { g.mul(q, s.w[i], d); g.axpy(y[i], 1.0, q); }
+        repeated(s.e[i], r.lam[i] * k.ii, y[i]);
+        if (k.depot) g.constant(y[i], 0.0);
+      }
+      for (Ser3& x : rate) g.constant(x, 0.0);
+    }
+    void steadyAt(const DoseSeq& q, const DoseSs& k) {  // added to the amounts; the interval has its own rates
+      Ser3 was[6];
+      Ser3 *now[6] = {&y[0], &y[1], &y[2], &d, &rate[0], &rate[1]};
+      for (int i = 0; i < 6; ++i) { was[i] = *now[i]; g.constant(*now[i], 0.0); }
+      thirdSteady(*this, q, k);
+      if (k.arrive >= 0) jump(q.ev[k.arrive], q);
+      for (int i = 0; i < 6; ++i) if (was[i].len > 0) g.axpy(*now[i], 1.0, was[i]);
     }
 
   public:
@@ -734,8 +719,7 @@ namespace lck {
       const size_t nObs = at.size();
       std::vector<Ser3> sum(nW);
       for (Ser3& s : sum) g.constant(s, 0.0);
-      static const std::vector<Rec> none;  // dose parameters: no steady state
-      thirdWalk(*this, q, r.in.rec ? *r.in.rec : none, at, [&](size_t o) {
+      thirdWalk(*this, q, at, [&](size_t o) {
         for (int l = 0; l < nW; ++l) {
           const double u = w[l * nObs + o];
           for (int i = 0; u != 0.0 && i < n; ++i) g.axpy(sum[l], u, y[i]);

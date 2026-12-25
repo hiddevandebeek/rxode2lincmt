@@ -5714,7 +5714,8 @@ extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   return linCmtTapeRun(ind, a, linCmtAdjObsTape);
 }
 extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }
-extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtThirdArgs *a);
+extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                               linCmtThirdArgs *a);
 extern "C" int linCmtThird(rx_solving_options_ind *ind, linCmtThirdArgs *a) {
   return linCmtTapeRun(ind, a, linCmtThirdTape);
 }

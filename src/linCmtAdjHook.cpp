@@ -439,9 +439,7 @@ namespace {
     static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
     static thread_local std::vector<double> M;
     double lam[3], ka;
-    // not yet to the third order: a steady state with stages (a lagged dose, an iterated one)
-    for (size_t k = 0; in.rec && k < in.rec->size(); ++k)
-      if (!(*in.rec)[k].cyc.empty() || !(*in.rec)[k].tail.empty()) return 4;
+    for (const lck::DoseSs& k : q.ss) if (!(k.ii > 0.0)) return 4;
     if (!lck::thirdRates(in, lam, ka)) return 6;
     const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
     lck::ThirdRun run(in, lam, ka, kaSlot, rows);
@@ -459,11 +457,12 @@ namespace {
   }
 }  // namespace
 
-extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtThirdArgs *a) {
+extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                               linCmtThirdArgs *a) {
   a->why = 1;
   if (!thirdArgsOk(a)) return 0;
-  a->why = overTape(rows, nt, ev, nEv, a, [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
-                                             const double *) { return thirdRun(in, q, row, a); });
+  a->why = overTape(rows, nt, ev, nEv, ss, a, [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
+                                                 const double *) { return thirdRun(in, q, row, a); });
   return a->why == 0;
 }
 
@@ -478,12 +477,11 @@ extern "C" SEXP _rxode2lincmt_lcThird(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, 
   {
     HookIn h;
     hookIn(h, ncmt, oral, one, th, lane, rec);
-    std::vector<int> row(n);
-    for (int k = 0; k < n; ++k) row[k] = k;
+    std::vector<int> row;
     linCmtThirdArgs a = linCmtThirdArgs();
     a.nObs = n; a.nW = Rf_ncols(w); a.w = REAL(w); a.out = REAL(r); a.order = 3;
     lck::DoseSeq q;
-    lck::doseSeqOf(h.rec, N, q);
+    lck::RecSeq(h.rec, N, q, row);
     why = thirdRun(h.in, q, row, &a);
   }
   if (why != 0) (Rf_error)("lcThird: refused (%d)", why);
@@ -566,7 +564,7 @@ extern "C" SEXP _rxode2lincmt_lcThirdDose(SEXP ncmt, SEXP oral, SEXP th, SEXP la
     lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, a.nLane);
     std::vector<int> row(a.nObs);
     hookEvents(ev, dt, b, row);
-    a.why = thirdRun(modelIn(&a, mk, nullptr), q, row, &a);
+    a.why = thirdRun(modelIn(&a, mk), q, row, &a);
   }
   UNPROTECT(1);
   return a.why == 0 ? r : R_NilValue;

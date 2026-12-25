@@ -26,11 +26,26 @@ namespace lck {
   // duration) before f(), or the rate of a fixed infusion before f(); rate: the rate of a modeled infusion; on: the
   // start of the infusion a STOP ends (-1: none is running)
   struct DoseRec {
-    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP, ON, ZERO_DUR };
+    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP, ON, ZERO_DUR,
+           STEADY, PUSHED };                            // a steady state; a record that is part of one
     int at, type, cmt;
     double amt, rate;
     int on;
+    double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
   };
+  // What r does to the amount x of its compartment, x+ = keep x + d, given its f(): linear in f, for any number type
+  template <class T> void doseMap(const DoseRec& r, const T& f, T& keep, T& d) {
+    keep = T(1.0); d = T(0.0);
+    switch (r.type) {
+    case DoseRec::REPLACE: keep = T(0.0);
+      // fall through
+    case DoseRec::BOLUS: case DoseRec::ZERO_DUR: d = f * r.amt; break;
+    case DoseRec::MULT: keep = f * r.amt; break;
+    case DoseRec::OFF: keep = T(0.0);
+      // fall through
+    case DoseRec::ON: d = T(r.amt); break;              // an initial amount, or nothing
+    }
+  }
   // a steady state: equal doses r at (the time of its record) + lag - k ii, k = 0, 1, ...
   struct SsDose {
     DoseRec r;
@@ -84,9 +99,15 @@ namespace lck {
   // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
   //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
   // o: the coordinates of an amount vector X (flow, hold, drop, add1, amount, axpy); T: its derivatives in the m lanes.
-  // A turned-off compartment does not flow (hold() zeroes its rows of a flow).
+  // A turned-off compartment does not flow, and the others see it empty (hold() zeroes its coordinates).
   // One set of parameters serves both sides: a covariate changes them at a time of the data (rxode2 keeps the data time
   // of a lagged dose as a record), never at the moving time of an event.
+  template <class X, class Ops> X flowOff(const Ops& o, X x, const double *b, int off) {
+    if (off) o.hold(off, x);
+    X f = o.flow(x, b);
+    if (off) o.hold(off, f);
+    return f;
+  }
   template <class X, class Ops>
   void doseJump(const DoseEv& e, const double *b0, const double *b1, int m, X& x, X *T, const Ops& o) {
     if (e.n == 0) {                                     // no estimated parameter moves it: D x + d alone
@@ -96,13 +117,11 @@ namespace lck {
       return;
     }
     const X x0 = x;
-    X f0 = o.flow(x, b0);
-    if (e.off0) o.hold(e.off0, f0);
+    const X f0 = flowOff(o, x, b0, e.off0);
     for (int i = 0; i < e.n; ++i) o.axpy(e.t1[i], f0, T[e.lane[i]]);
     o.drop(e, x);
     o.add1(e.d, e.cmt, x);
-    X f1 = o.flow(x, b1);
-    if (e.off1) o.hold(e.off1, f1);
+    const X f1 = flowOff(o, x, b1, e.off1);
     for (int s = 0; s < m; ++s) o.drop(e, T[s]);
     for (int i = 0; i < e.n; ++i) {
       X& t = T[e.lane[i]];
@@ -223,6 +242,12 @@ namespace lck {
       if (!t2 || e.n > 4) return;
       for (int k = 0; k < e.n; ++k)
         for (int l = 0; l < e.n; ++l) e.t2[k][l] = along2(wc, e.lane[k] - q.mk, e.lane[l] - q.mk, t2);
+    }
+    // the f() record r got in the solve, and the length of a modeled duration, which it gives
+    void applied(const DoseRec& r) {
+      if (std::isnan(r.f) || r.type == DoseRec::STOP) return;
+      val[r.cmt][DOSE_F] = r.f;
+      if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = r.f * r.amt / r.rate;
     }
     void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
       for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -f.n); f.on = false; }
@@ -346,14 +371,6 @@ namespace lck {
         std::copy(p + k * DOSE_DIRS, p + k * DOSE_DIRS + nz, w.begin() + (size_t)(4 * cmt + k) * nz);
     }
     double weight(int cmt, int kind, int z) const { return weightsOf(cmt)[(size_t)kind * nz + z]; }
-    // the f() record r got in the solve (and the length of a modeled duration, which it gives), for a caller
-    // without the values
-    void applied(const DoseRec& r, double f) {
-      if (r.type == DoseRec::STOP || r.type == DoseRec::OFF || r.type == DoseRec::RESET ||
-          r.type == DoseRec::ON) return;
-      val[r.cmt][DOSE_F] = f;
-      if (r.type == DoseRec::MODEL_DUR) val[r.cmt][DOSE_DUR] = f * r.amt / r.rate;
-    }
     // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list
     // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they
     // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal
@@ -373,6 +390,7 @@ namespace lck {
     void steady(const SsDose& p) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
       const int cmt = p.r.cmt;
+      applied(p.r);
       DoseSs k;
       DoseEv e;
       e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
@@ -430,26 +448,26 @@ namespace lck {
     int heldNow() const { return held; }
     void event(const DoseRec& r) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
+      applied(r);
       DoseEv e;
       e.cmt = r.cmt; e.rec = r.at; e.b0 = cur; e.off0 = held;
       const double *wc = weightsOf(r.cmt);
       turn(r);
       e.off1 = held;
-      double d1[4] = {0.0, 0.0, 0.0, 0.0}, m1[4] = {0.0, 0.0, 0.0, 0.0};
       const double F = val[r.cmt][DOSE_F], one = relative ? F : 1.0;
+      double keep, keep0, d0, d1[4] = {0.0, 0.0, 0.0, 0.0}, m1[4] = {0.0, 0.0, 0.0, 0.0};
+      doseMap(r, 0.0, keep0, d0);
+      doseMap(r, 1.0, m1[DOSE_F], d1[DOSE_F]);
+      m1[DOSE_F] = one * (m1[DOSE_F] - keep0); d1[DOSE_F] = one * (d1[DOSE_F] - d0);
+      doseMap(r, F, keep, e.d);
+      e.drop[r.cmt] = 1.0 - keep;
       Inf f;
       switch (r.type) {
-      case DoseRec::REPLACE: e.drop[r.cmt] = 1.0;       // and the amount of a bolus
-        // fall through
-      case DoseRec::BOLUS: e.d = F * r.amt; d1[DOSE_F] = one * r.amt; lanes(e, wc, lag, nullptr, d1, m1); break;
+      case DoseRec::BOLUS: case DoseRec::REPLACE: case DoseRec::MULT: lanes(e, wc, lag, nullptr, d1, m1); break;
       // an infusion of length D -> 0 is, to first order, a bolus D / 2 later
-      case DoseRec::ZERO_DUR: e.d = F * r.amt; d1[DOSE_F] = one * r.amt; zeroDur(e, wc, d1); break;
-      case DoseRec::MULT:
-        e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = one * r.amt;
-        lanes(e, wc, lag, nullptr, d1, m1);
-        break;
-      case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
-      case DoseRec::ON: e.d = r.amt; break;             // an initial amount, or nothing
+      case DoseRec::ZERO_DUR: zeroDur(e, wc, d1); break;
+      case DoseRec::OFF: off(r.cmt); break;             // at its data time: no alag()
+      case DoseRec::ON: break;
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); due.clear(); break;
       case DoseRec::STOP: stopOf(r, e); break;
       default:

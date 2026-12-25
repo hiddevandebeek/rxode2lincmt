@@ -44,8 +44,12 @@ namespace lck {
     for (int i = 0; i < n; ++i) d[i] = (i == r.cmt ? r.amt : 0.0) + r.more[i < TAPE_N ? i : 0];
     T z[MS];
     T *x = r.carry ? z : y;  // a carried steady state is added to the amounts the record starts from
+    for (int i = 0; i < n && r.carry; ++i) z[i] = y[i];
     if (r.ss == 0) {
       for (int i = 0; i < n; ++i) y[i] += d[i];
+    } else if (r.reps > 0) {
+      recStages(dp, r.lead, r.cmt, x);
+      for (int k = 0; k < r.reps; ++k) recStages(dp, r.cyc, r.cmt, x);
     } else {
       recPeriodic(dp, r, d, x);
     }

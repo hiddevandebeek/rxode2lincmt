@@ -110,10 +110,9 @@ namespace {
   bool tapeRowOrdered(const lck::TapeRow *tr, int k) {
     if (tr[k].idx < 0) return false;
     if (k > 0 && tr[k].idx < tr[k - 1].idx) return false;
-    if (k > 0 && tr[k].idx == tr[k - 1].idx && !(tr[k].rec.ss != 0 ? tr[k].rec.carry && tr[k].rec.dt == 0.0
-                                                                 : tr[k].rec.dt > 0.0))
-      return false;
-    return true;
+    if (k == 0 || tr[k].idx > tr[k - 1].idx) return true;
+    const lck::Rec& r = tr[k].rec;
+    return r.ss == 0 ? r.dt > 0.0 : r.dt == 0.0 && (r.carry || r.reps > 0);
   }
   // the dose entering row k into r (amt, cmt; more): the amounts on entry minus those the previous row ended with
   void rowDose(const lck::TapeRow *tr, int k, int m, lck::Rec& r) {

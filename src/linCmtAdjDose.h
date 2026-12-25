@@ -41,6 +41,7 @@ namespace lck {
     double ii = 0.0, lag = 0.0, len = 0.0;              // len: of an infusion; 0: a bolus
     // lagged: the record's own dose is a later record of the table; adds: to what is there (ss = 2)
     bool lagged = false, constant = false, adds = false;
+    int reps = 0;                                       // > 0: the solve stopped after that many intervals
   };
   struct DoseEv {
     int cmt = 0, n = 0, rec = -1;                       // rec: DoseRec::at
@@ -61,11 +62,14 @@ namespace lck {
   constexpr double CONSTANT_II = 1e-12;
   // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, taken on by the steps [c1, c2)
   // (none in a list with dose lanes), is added to the amounts; what it replaces has been dropped before.  arrive: the
-  // event that moves it in time (-1: none)
+  // event that moves it in time (-1: none).  reps > 0: rxode2 made that many intervals from the amounts the record
+  // found, after the steps [lead, c0), and stopped; they give the state then (and with replaces what the record found
+  // goes after that)
   struct DoseSs {
     double ii = 0.0;
-    int c0 = 0, c1 = 0, c2 = 0, arrive = -1;
-    bool constant = false, depot = false;               // depot: central is off, nothing but the depot
+    int lead = 0, c0 = 0, c1 = 0, c2 = 0, arrive = -1;
+    int reps = 0;
+    bool replaces = false, constant = false, depot = false;  // depot: central is off, nothing but the depot
   };
 
   struct DoseSeq {
@@ -117,12 +121,16 @@ namespace lck {
     void steady(const Rec& r) {
       static const double all[4] = {1.0, 1.0, 1.0, 1.0};
       const bool iterated = !r.cyc.empty();
-      if (!r.carry || hasDrop(r)) event(r.cmt, 0.0, r.carry ? r.drop : all);
+      if ((!r.carry && r.reps == 0) || hasDrop(r)) event(r.cmt, 0.0, r.carry || r.reps > 0 ? r.drop : all);
       step(0.0, 0.0, 0.0, 0, q.seg);
       DoseSs k;
       k.constant = r.ss == 3 && !iterated;
       k.ii = k.constant ? CONSTANT_II : r.tau;
       k.depot = r.off == OFF_SS;
+      k.reps = r.reps;
+      k.replaces = r.reps > 0 && !r.carry;
+      k.lead = (int)q.cyc.size();
+      for (const Stage& s : r.lead) stage(s, r.cmt, 0, q.cyc);
       k.c0 = (int)q.cyc.size();
       for (const Stage& s : iterated ? r.cyc : closed(r)) stage(s, r.cmt, 0, q.cyc);
       k.c1 = (int)q.cyc.size();
@@ -357,7 +365,7 @@ namespace lck {
       std::vector<Due> later;
       later.swap(due);
       cur = 0; held = 0; clock = 0.0;
-      k.c0 = (int)q.cyc.size(); k.ii = end; k.constant = p.constant;
+      k.lead = k.c0 = (int)q.cyc.size(); k.ii = end; k.constant = p.constant;
       if (p.constant) running(p.r, 0.0, 1.0, 0.0);
       else schedule(p, 1.0);
       DoseRec r;
@@ -366,7 +374,7 @@ namespace lck {
         while (isDue(r)) event(r);
       }
       step(end - clock, q.cyc);
-      k.c1 = (int)q.cyc.size();
+      k.c1 = k.c2 = (int)q.cyc.size();
       due.swap(later);
       inf.resize(n); kind.resize(n);
       cur = cur0; held = held0; clock = clock0;
@@ -450,8 +458,10 @@ namespace lck {
       DoseEv e;
       e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
       k.depot = oral && cmt == 0 && (held & 2);
-      if (!p.adds) std::fill(e.drop, e.drop + 4, 1.0);
-      e.drops = !p.adds;
+      k.reps = p.reps;
+      k.replaces = p.reps > 0 && !p.adds;
+      e.drops = !p.adds && p.reps == 0;
+      if (e.drops) std::fill(e.drop, e.drop + 4, 1.0);
       off(-1);
       due.erase(std::remove_if(due.begin(), due.end(),
                                [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());

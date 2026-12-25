@@ -421,6 +421,9 @@ namespace {
     static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
     static thread_local std::vector<double> M;
     double lam[3], ka;
+    // not yet to the third order: a steady state with stages (a lagged dose, an iterated one)
+    for (size_t k = 0; in.rec && k < in.rec->size(); ++k)
+      if (!(*in.rec)[k].cyc.empty() || !(*in.rec)[k].tail.empty()) return 4;
     if (!lck::thirdRates(in, lam, ka)) return 6;
     const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
     lck::ThirdRun run(in, lam, ka, kaSlot, rows);

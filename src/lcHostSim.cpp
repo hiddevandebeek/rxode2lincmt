@@ -106,8 +106,8 @@ static double lcSimGetTime(int idx, rx_solving_options_ind *ind) {
 // at steady state for ss != 0 (1 an infinite infusion, 2 and 3 ss = 1 with ii,
 // 12 and 13 an added one, ss = 2)
 static int lcSimEvid(int cmt, int infusion, int ss) {
-  // ss + 10 has its dose after a lag, ss + 20 is added to the amounts (ss = 2), ss + 30 both
-  const int flag[4] = {ss == 1 ? EVID0_SSINF : EVID0_SS, EVID0_SS0, EVID0_SS2, EVID0_SS20};
+  // ss + 10 is added to the amounts (ss = 2), ss + 20 has its dose after a lag, ss + 30 both
+  const int flag[4] = {ss == 1 ? EVID0_SSINF : EVID0_SS, EVID0_SS2, EVID0_SS0, EVID0_SS20};
   int wh0 = ss == 0 ? EVID0_REGULAR : flag[ss / 10];
   return (infusion ? 10000 : 0) + 100*(cmt + 1) + wh0;
 }
@@ -374,7 +374,7 @@ struct lcSim {
   // *ssDone: they include the record's steady state and dose.
   // before the first call of an added steady state: keep the amounts it is added to
   void ssFound(int i, double *yp, std::vector<double> &found) {
-    if (ss[i] < 20 || !ind.doSS) return;
+    if (ss[i]/10 % 2 == 0 || !ind.doSS) return;
     std::copy(yp, yp + neq, found.begin());
     std::fill(yp, yp + neq, 0.0);
   }
@@ -467,7 +467,7 @@ struct lcSim {
   // the record's interval and steady state, before its dose; true for a
   // steady-state infusion, whose dose the steady state applied
   bool solveDose(int i, double xp, double *yp, NumericVector &val) {
-    const bool added = ss[i] >= 20; // ss = 2: on top of the solved interval
+    const bool added = ss[i]/10 % 2 == 1; // ss = 2: on top of the solved interval
     std::vector<double> prior, priorRate;
     if (added) {
       if (t[i] != xp) advance(i, xp, yp, val);
@@ -719,7 +719,7 @@ static NumericMatrix lcSimBefore(const Nullable<NumericMatrix> &thetaBefore, con
 //' @param linH finite-difference steps (length 7) for the FD methods
 //' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
 //'   repeated infusion, 3 repeated bolus) evaluated at that record; more by 10
-//'   when its dose follows after a lag, by 20 when it is added to the amounts,
+//'   when it is added to the amounts, by 20 when its dose follows after a lag,
 //'   by 30 for both (its solves are given in `steps`)
 //' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 //'   amount per record

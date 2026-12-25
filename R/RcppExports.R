@@ -31,7 +31,7 @@
 #' @param linH finite-difference steps (length 7) for the FD methods
 #' @param ss per-record steady-state type (0 none, 1 infinite infusion, 2
 #'   repeated infusion, 3 repeated bolus) evaluated at that record; more by 10
-#'   when its dose follows after a lag, by 20 when it is added to the amounts,
+#'   when it is added to the amounts, by 20 when its dose follows after a lag,
 #'   by 30 for both (its solves are given in `steps`)
 #' @param ssTau,ssVar steady-state interval and infusion duration or bolus
 #'   amount per record

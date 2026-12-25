@@ -206,13 +206,15 @@ namespace {
   bool slowReturn(int ncmt, const lck::Micro<double>& m) {
     return (ncmt > 1 && m.k12 > 100.0 * m.k21) || (ncmt > 2 && m.k13 > 100.0 * m.k31);
   }
+  bool intervalsOk(const lck::DoseSeq& q) {
+    return std::all_of(q.ss.begin(), q.ss.end(), [](const lck::DoseSs& k) { return k.ii > 0.0; });
+  }
   // refused: a steady state with such a compartment or with no interval, such a compartment while central is off
   struct Sinks { bool refused, wide; };
   Sinks sinks(const lck::AdjIn& in, const lck::DoseSeq& q, const lck::Micro<double>& m) {
-    bool held = false, noTau = false;
+    bool held = false;
     for (const lck::DoseSeg& a : q.seg) held = held || (a.off & 2) != 0;
-    for (const lck::DoseSs& k : q.ss) noTau = noTau || !(k.ii > 0.0);
-    return Sinks{noTau || (fedSink(in.ncmt, m) && (!q.ss.empty() || held)), held && slowReturn(in.ncmt, m)};
+    return Sinks{!intervalsOk(q) || (fedSink(in.ncmt, m) && (!q.ss.empty() || held)), held && slowReturn(in.ncmt, m)};
   }
   // the same sweep in both cases: in double-double where the eigenbasis is close to singular
   template <int n> int obsRunN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
@@ -355,7 +357,7 @@ namespace {
     if (bad != 0) return bad;
     if (!obsRows(a->obsRow, a->nObs, tr, nt, row)) return 1;
     lck::RecSeq(rec, a->nLane, q, step);
-    for (int& k : row) if (k >= 0) k = step[k];
+    std::transform(row.begin(), row.end(), row.begin(), [](int k) { return k < 0 ? k : step[k]; });
     return run(modelIn(a, a->nLane), q, row, nullptr);
   }
 }  // namespace
@@ -364,8 +366,10 @@ extern "C" int linCmtAdjObsTape(const void *rows, int nt, const lck::DoseRec *ev
                                 linCmtAdjObsArgs *a) {
   a->why = 1;
   if (!a->seed || !a->H || !a->p) return 0;
-  a->why = overTape(rows, nt, ev, nEv, ss, a, [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
-                                                 const double *end) { return obsRun(in, q, row, end, a, nullptr); });
+  const auto run = [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end) {
+    return obsRun(in, q, row, end, a, nullptr);
+  };
+  a->why = overTape(rows, nt, ev, nEv, ss, a, run);
   return a->why == 0;
 }
 

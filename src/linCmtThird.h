@@ -453,14 +453,10 @@ namespace lck {
       compose(ce, k, e);
       compose(ch, k, h);
     }
-    // A step with compartments turned off (off: bit 0 depot, bit 1 central), whose rows of the system are zero
+    // A step with compartments turned off (off: bit 0 depot, bit 1 central): their rows and columns are zero
     void held(double dt, const Ser3& rd, const Ser3& rc, int off) {
       const bool depot = oral && (off & 1), central = (off & 2) != 0;
       Ser3 ka, q, e, h;
-      g.slot(ka, r.ka, oral ? m.laneOf[2 * n] : -1);
-      Ser3 in;                             // what enters central per time from a held depot and the rate
-      in = rc;
-      if (depot) { g.mul(q, ka, d); g.axpy(in, 1.0, q); }
       if (central) {
         heldCentral(dt);
       } else {                             // then the depot is the held one
@@ -468,20 +464,23 @@ namespace lck {
           decay(m.lam[i], dt, e, h);
           g.mul(y[i], y[i], e);
           g.mul(h, h, al[i]);
-          g.mul(q, h, in); g.axpy(y[i], 1.0, q);
+          g.mul(q, h, rc); g.axpy(y[i], 1.0, q);
         }
       }
-      if (oral && !depot) { decay(ka, dt, e, h); g.mul(d, d, e); g.mul(q, h, rd); g.axpy(d, 1.0, q); }
+      if (!oral || depot) return;
+      g.slot(ka, r.ka, m.laneOf[2 * n]);
+      decay(ka, dt, e, h);
+      g.mul(d, d, e);
+      g.mul(q, h, rd); g.axpy(d, 1.0, q);
     }
-    // central held at c: peripheral p' = k1c c - kc1 p, then the amounts back into the modes
+    // central held: peripheral p' = -kc1 p, then the amounts back into the modes
     void heldCentral(double dt) {
-      Ser3 c, p[2], e, h, q;
+      Ser3 c, p[2], e, h;
       central(c);
       for (int j = 0; j < n - 1; ++j) {
         peripheral(j, p[j]);
         decay(j == 0 ? m.k21 : m.k31, dt, e, h);
         g.mul(p[j], p[j], e);
-        g.mul(q, c, j == 0 ? m.k12 : m.k13); g.mul(q, q, h); g.axpy(p[j], 1.0, q);
       }
       for (int i = 0; i < n; ++i) g.constant(y[i], 0.0);
       add(0, 1.0, &c);
@@ -618,26 +617,31 @@ namespace lck {
         if (oral) { g.mul(q, p, fd); g.axpy(d, 1.0, q); }
       }
     }
-    // x = K x (+ b), with zero rows for the compartments turned off
+    // zero in the compartments turned off
+    void hold(int off, Ser3 *fy, Ser3& fd) const {
+      if (oral && (off & 1)) g.constant(fd, 0.0);
+      if (!(off & 2)) return;
+      Ser3 c = fy[0], q;
+      for (int i = 1; i < n; ++i) g.axpy(c, 1.0, fy[i]);
+      for (int i = 0; i < n; ++i) { g.mul(q, al[i], c); g.axpy(fy[i], -1.0, q); }
+    }
+    // x = K x (+ b), with zero rows and columns for the compartments turned off
     void slope(Ser3 *fy, Ser3& fd, bool b, int off) const {
       Ser3 in, q, ka;
+      hold(off, fy, fd);
       g.constant(in, 0.0);
       if (oral) {
         g.slot(ka, r.ka, m.laneOf[2 * n]);
         g.mul(in, ka, fd);
         fd = in; scale(fd, -1.0);
         if (b) g.axpy(fd, 1.0, rate[0]);
-        if (off & 1) g.constant(fd, 0.0);
       }
       if (b) g.axpy(in, 1.0, rate[1]);
       for (int i = 0; i < n; ++i) {
         g.mul(fy[i], fy[i], m.lam[i]); scale(fy[i], -1.0);
         g.mul(q, al[i], in); g.axpy(fy[i], 1.0, q);
       }
-      if (!(off & 2)) return;
-      in = fy[0];
-      for (int i = 1; i < n; ++i) g.axpy(in, 1.0, fy[i]);
-      for (int i = 0; i < n; ++i) { g.mul(q, al[i], in); g.axpy(fy[i], -1.0, q); }
+      hold(off, fy, fd);
     }
     // an event with estimated parameters: to its time, the event, and back
     void jumpDose(const DoseEv& e, const DoseSeq& q) {

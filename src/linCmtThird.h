@@ -694,7 +694,6 @@ namespace lck {
         if (oral) { g.mul(q, s.w[i], d); g.axpy(y[i], 1.0, q); }
         repeated(s.e[i], r.lam[i] * k.ii, y[i]);
       }
-      for (Ser3& x : rate) g.constant(x, 0.0);
     }
     void emptyCentral() { for (int i = 0; i < n; ++i) g.constant(y[i], 0.0); }
     void steadyAt(const DoseSeq& q, const DoseSs& k) {  // added to the amounts; the interval has its own rates
@@ -702,6 +701,7 @@ namespace lck {
       Ser3 *now[6] = {&y[0], &y[1], &y[2], &d, &rate[0], &rate[1]};
       for (int i = 0; i < 6; ++i) { was[i] = *now[i]; if (k.reps == 0 || i > 3) g.constant(*now[i], 0.0); }
       thirdSteady(*this, q, k);
+      for (Ser3& x : rate) g.constant(x, 0.0);
       if (k.arrive >= 0) jump(q.ev[k.arrive], q);
       for (int i = 0; i < 6; ++i) if (was[i].len > 0 && !(k.replaces && i < 4)) g.axpy(*now[i], 1.0, was[i]);
     }

@@ -1442,10 +1442,12 @@ namespace stan {
       // A steady state: the calls seq (an infusion's closed form and what followed it), with a cycle from the periodic
       // state of that on; its bolus is amt into cmt (-1: none).
       struct etaSs {
-        std::vector<etaSsStage> cycle, seq;
+        std::vector<etaSsStage> cycle, seq, lead;  // lead: before the cycles that are made (reps)
         int cmt = -1;
         double amt = 0.0;
-        int reps = 0;  // > 0: not the periodic state but the amounts that many cycles from nothing end in
+        int reps = 0;  // > 0: not the periodic state but the amounts that many cycles end in, from nothing or
+        // from the amounts A0 with the derivatives S0 and H0 (linCmtEtaStep's S1, S2)
+        const double *A0 = NULL, *S0 = NULL, *H0 = NULL;
       };
 
       // the calls s from the amounts ret on, with the bolus d into cmt (-1: none)
@@ -1512,7 +1514,11 @@ namespace stan {
             if (R1 != NULL) etaJet(1.0, R1, R2, dirs, w, eMax, d);
             d = d * ss.amt;
             if (ss.reps > 0) {
-              ret.setZero();
+              for (int i = 0; i < ret.size(); i++) {
+                if (ss.A0 == NULL) ret(i) = jet2t(0.0);
+                else etaJet(ss.A0[i], ss.S0 + (size_t)i*eMax, ss.H0 + (size_t)i*eMax*eMax, dirs, w, eMax, ret(i));
+              }
+              etaStages<jet2t>(dp, ss.lead, ss.cmt, d, ret);
               for (int k = 0; k < ss.reps; k++) etaStages<jet2t>(dp, ss.cycle, ss.cmt, d, ret);
             } else if (!ss.cycle.empty()) {
               etaPeriodic<jet2t>(dp, ss, d, ret);

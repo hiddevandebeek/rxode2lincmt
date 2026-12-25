@@ -37,6 +37,7 @@ namespace lck {
     double ii = 0.0, lag = 0.0, len = 0.0;              // len: of an infusion; 0: a bolus
     // lagged: the record's own dose is a later record of the table; adds: to what is there (ss = 2)
     bool lagged = false, constant = false, adds = false;
+    int reps = 0;                                       // > 0: the solve stopped after that many intervals
   };
   struct DoseEv {
     int cmt = 0, n = 0, rec = -1;                       // rec: DoseRec::at
@@ -56,11 +57,14 @@ namespace lck {
   // (q = 0) stays as empty as it is
   constexpr double CONSTANT_II = 1e-12;
   // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, is added to the amounts; what
-  // it replaces has been dropped before.  arrive: the event that moves it in time (-1: none)
+  // it replaces has been dropped before.  arrive: the event that moves it in time (-1: none).  reps > 0: rxode2 made
+  // that many intervals from the amounts the record found and stopped; they give the state then (and with replaces what
+  // the record found goes after that)
   struct DoseSs {
     double ii = 0.0;
     int c0 = 0, c1 = 0, arrive = -1;
-    bool constant = false, depot = false;               // depot: central is off, nothing but the depot
+    int reps = 0;
+    bool replaces = false, constant = false, depot = false;  // depot: central is off, nothing but the depot
   };
 
   struct DoseSeq {
@@ -373,8 +377,10 @@ namespace lck {
       DoseEv e;
       e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
       k.depot = oral && cmt == 0 && (held & 2);
-      if (!p.adds) std::fill(e.drop, e.drop + 4, 1.0);
-      e.drops = !p.adds;
+      k.reps = p.reps;
+      k.replaces = p.reps > 0 && !p.adds;
+      e.drops = !p.adds && p.reps == 0;
+      if (e.drops) std::fill(e.drop, e.drop + 4, 1.0);
       off(-1);
       due.erase(std::remove_if(due.begin(), due.end(),
                                [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());

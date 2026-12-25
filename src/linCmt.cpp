@@ -215,11 +215,13 @@ static inline double *linCmtBRateSlot(rx_solving_options_ind *ind, int idx, int 
   return IND(ind, linCmtRateHist) + (size_t)idx * width;
 }
 
-// Which decomposition rows held an amount when a parameter changed between records.  The dose-time derivative of such
-// a row is not -dA/dt any more (it stays -(K A + r) of before the change there), so the lag reads that rest on that are
-// NA, and the first-order ones come from the jump rule (linCmtBlagLanes()).  A plain array of doubles: a cache slot
-// holds one.
+// What the dose-time derivative of each decomposition row has beside -dA/dt
+// once a parameter changed between records.  With K1 before the change and K2
+// after it, the derivative stays -(K1 A + r) there while -dA/dt becomes
+// -(K2 A + r): e takes the difference (K2 - K1) A and decays like the amounts
+// (linCmtVaryTo()).  A plain array of doubles: a cache slot holds one.
 struct linCmtVary {
+  double e[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double rows = 0.0;  // bit q: row q held an amount at a change
   double have = 0.0;  // th is set
   double th[7] = {0}; // the parameters of the last advance
@@ -2172,24 +2174,48 @@ static inline bool linCmtVarySame(const linCmtVary &v, const Eigen::Matrix<doubl
   return true;
 }
 
-// The rows of the decomposition O (its state `seeded`) that hold an amount; of one that is not known, all.
-static inline int linCmtRowsHeld(const double *O, int seeded, int m) {
-  int rows = seeded == 2 ? (1 << m) - 1 : 0;
-  for (int k = 0; k < m*RX_LINCMT_ORIGIN_MAX; ++k) if (O[k] != 0.0) rows |= 1 << (k/RX_LINCMT_ORIGIN_MAX);
-  return rows;
+// Move `v` to the parameters `th`, from the rows O as they were when the
+// parameters changed (NULL: the change moves with the dose, no difference; lost:
+// they are not known, and neither is the difference).  A relative difference
+// below 1e-9 is the rounding of the scaled finite-difference parameters, not a
+// change.
+static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
+                                const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
+                                const double *O, int m, bool lost) {
+  const int n = (int)th.size();
+  if (v.have != 0.0 && linCmtVarySame(v, th)) return;
+  if (v.have != 0.0 && lost) {
+    std::fill(v.e, v.e + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, NA_REAL);
+    v.rows = (double)((1 << m) - 1);
+  } else if (v.have != 0.0 && O != NULL) {
+    Eigen::Matrix<double, Eigen::Dynamic, 1> th0(n), a(m), d0(m), d1(m);
+    for (int k = 0; k < n; ++k) th0(k, 0) = v.th[k];
+    const Eigen::Matrix<double, Eigen::Dynamic, 2> g0 =
+      stan::math::macros2micros(th0, lc.ncmt_, trans), g1 =
+      stan::math::macros2micros(th, lc.ncmt_, trans);
+    const double none[RX_LINCMT_ORIGIN_MAX] = {0};
+    int rows = (int)v.rows;
+    for (int q = 0; q < m; ++q) {
+      for (int j = 0; j < m; ++j) a(j, 0) = O[q*RX_LINCMT_ORIGIN_MAX + j];
+      if (a.isZero(0.0)) continue;
+      lc.dAdt(a, g0, lc.oral0_ ? th0(n - 1, 0) : 0.0, none, d0);
+      lc.dAdt(a, g1, lc.oral0_ ? th(n - 1, 0) : 0.0, none, d1);
+      for (int j = 0; j < m; ++j) v.e[q*RX_LINCMT_ORIGIN_MAX + j] += d1(j, 0) - d0(j, 0);
+      rows |= 1 << q;
+    }
+    v.rows = (double)rows;
+  }
+  for (int k = 0; k < n; ++k) v.th[k] = th(k, 0);
+  v.have = 1.0;
 }
 
-// Move `v` to the parameters `th`; held: the rows that held an amount when the
-// parameters changed (none where the change moves with the dose).  A relative
-// difference below 1e-9 is the rounding of the scaled finite-difference
-// parameters, not a change.
-static inline void linCmtVaryTo(linCmtVary &v, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int held) {
-  if (v.have != 0.0) {
-    if (linCmtVarySame(v, th)) return;
-    v.rows = (double)((int)v.rows | held);
-  }
-  std::copy(th.data(), th.data() + th.size(), v.th);
-  v.have = 1.0;
+// The same for an advance, before the doses are booked: one at the change is delayed under the new parameters.  The
+// passes of a steady state meet at an infusion's start or stop, which moves with the lag; its closed form starts over.
+static inline void linCmtVaryStep(stan::math::linCmtStan &lc, rx_solving_options_ind *ind, linCmtVary &v,
+                                  const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O,
+                                  int m, bool lost) {
+  if (IND(ind, linSS) != 0) v = linCmtVary();
+  if ((int)th.size() == 2*lc.ncmt_ + lc.oral0_) linCmtVaryTo(lc, v, th, trans, IND(ind, doSS) ? NULL : O, m, lost);
 }
 
 // Attribute whatever entered the compartments since the last advance, then
@@ -2204,7 +2230,7 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
                                    const double *aPrev, const double *rate,
                                    const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
                                    int ncmt, int oral0, int trans, int m, int sIn,
-                                   double *lj) {
+                                   double *lj, linCmtVary &vary) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   if (sIn == 0) {
     // the first advance of a solve: no lagged dose has entered yet, so the carried Jacobian
@@ -2227,6 +2253,9 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   for (int q = 0; q < m; ++q) {
     linCmtOriginCarryRow(lc, g, ka, O + q*st, linCmtOriginRateIdx(q, oral0), rate,
                          oral0, m);
+    if ((int)vary.rows & (1 << q)) {
+      linCmtOriginCarryRow(lc, g, ka, vary.e + q*st, -1, rate, oral0, m);
+    }
   }
   for (int k = 0; k < m; ++k) {
     linCmtOriginCarryRow(lc, g, ka, P + k*st, -1, rate, oral0, m);
@@ -2277,15 +2306,12 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   if (!linCmtWalkShares(ind, op, from, idx - 1, idx, m, evOwn, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
         if (c >= 0) return;
-        b.varyOut.rows = 0.0;
+        b.varyOut = linCmtVary();
         if (sIn == 2) sIn = 1;
       })) {
     sIn = 2;
   }
-  if (IND(ind, linSS) != 0) b.varyOut = linCmtVary();
-  // before the doses are booked: one at the change is delayed under the new parameters.  The
-  // passes of a steady state meet at an infusion's start or stop, which moves with the lag.
-  if ((int)th.size() == 2*ncmt + oral0) linCmtVaryTo(b.varyOut, th, IND(ind, doSS) ? 0 : linCmtRowsHeld(O, sIn, m));
+  linCmtVaryStep(lc, ind, b.varyOut, th, trans, O, m, sIn == 2);
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
   } else if (sIn == 2) {
@@ -2293,7 +2319,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
     // there is nothing to attribute the amounts to any more.
     sOut = 2;
   } else {
-    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn, lj);
+    sOut = linCmtOriginStep(lc, ind, op, O, P, aPrev, rate, th, ncmt, oral0, trans, m, sIn, lj,
+                            b.varyOut);
   }
   IND(ind, linCmtOriginOutSeeded) = sOut;
   linCmtOriginCacheRow(ind, idx, m, O, P, sOut, b.lagJOut, nj, b.lagMixed, b.varyOut);
@@ -3336,16 +3363,27 @@ static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_
   v.lagMixed = IND(ind, linCmtOriginSeeded) == 0 ? -1 : linCmtBindGet(ind).lagMixed;
 }
 
-// Did one of the rows in `mask` hold an amount at a parameter change (linCmtVary), as of this record's own parameters?
-static inline bool linCmtVaried(stan::math::linCmtStan &lc, linCmtOriginView &v, int m, int mask,
-                                double p1, double v1, double p2, double p3, double p4, double p5, double ka) {
+// What the dose-time reads add to -dA/dt for the rows in `mask` after a
+// parameter change: linCmtVary::e as of this record's own parameters, as the
+// concentration (out < 0) or an amount.  NA for a second-order read (they
+// differentiate -dA/dt itself) once one of the rows held an amount at a change.
+static inline double linCmtVaryRead(stan::math::linCmtStan &lc, linCmtOriginView &v,
+                                    int m, int mask, int out, int trans, bool second,
+                                    double p1, double v1, double p2, double p3,
+                                    double p4, double p5, double ka) {
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (v.base == NULL || v.seeded == 0 || v.vary.have == 0.0 ||
       !linCmtFillTheta(th, lc.ncmt_, lc.oral0_, p1, v1, p2, p3, p4, p5, ka)) {
-    return false;
+    return 0.0;
   }
-  linCmtVaryTo(v.vary, th, linCmtRowsHeld(v.base, v.seeded, m));
-  return ((int)v.vary.rows & mask) != 0;
+  linCmtVaryTo(lc, v.vary, th, trans, v.base, m, v.seeded == 2);
+  if (((int)v.vary.rows & mask) == 0) return 0.0;
+  if (second) return NA_REAL;
+  double sum = 0.0;
+  for (int q = 0; q < m; ++q) {
+    if (mask & (1 << q)) sum += v.vary.e[q*RX_LINCMT_ORIGIN_MAX + (out < 0 ? lc.oral0_ : out)];
+  }
+  return out < 0 ? sum/lc.getVc(th) : sum;
 }
 
 // which1 = -9/-10 dispatch: find this row's decomposition and rate, then read
@@ -3370,8 +3408,10 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
   const double val = linCmtBorigin(lcb.lc, ind, op, v.O, v.seeded, v.rate, ncmt, oral0,
                                    which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   if (which1 != -9 || !std::isfinite(val)) return val;
-  const int q = which2 / RX_LINCMT_ORIGIN_W2;
-  return linCmtVaried(lcb.lc, v, ncmt + oral0, 1 << q, p1, v1, p2, p3, p4, p5, ka) ? NA_REAL : val;
+  const int out = which2 % RX_LINCMT_ORIGIN_W2;
+  return val + linCmtVaryRead(lcb.lc, v, ncmt + oral0, 1 << (which2 / RX_LINCMT_ORIGIN_W2),
+                              out == RX_LINCMT_ORIGIN_CONC ? -1 : out, trans, false,
+                              p1, v1, p2, p3, p4, p5, ka);
 }
 
 // The lagged doses' state of a mixed regimen, lagged doses beside unlagged ones or initial
@@ -3468,8 +3508,10 @@ static double linCmtBoriginLag2(linB_t &lcb, rx_solving_options_ind *ind, rx_sol
   const int b = linCmtLagBlockOf(OPT(op, linCmtLagMask), m, q);
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
   if (b < 0 || !linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  if (linCmtVaried(lcb.lc, v, m, 1 << q, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  return linCmtBlag2Row(lcb.lc, v.O + q*RX_LINCMT_ORIGIN_MAX, v.LJ + b*m*7, v.rate, th, trans, q, which1, out, k);
+  const double val = linCmtBlag2Row(lcb.lc, v.O + q*RX_LINCMT_ORIGIN_MAX, v.LJ + b*m*7, v.rate, th, trans,
+                                    q, which1, out, k);
+  return val + linCmtVaryRead(lcb.lc, v, m, 1 << q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, trans, true,
+                              p1, v1, p2, p3, p4, p5, ka);
 }
 
 // The reads by compartment: which1 = -9 .. -11, and -17 / -18.
@@ -3517,7 +3559,8 @@ static double linCmtBlagQuery(linB_t &lcb, rx_solving_options_ind *ind, rx_solvi
   if (OPT(op, linCmtOriginMask) != 0 && std::isfinite(out)) {
     linCmtOriginView v;
     linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-    if (linCmtVaried(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+    out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), which2, trans,
+                           which1 != -3, p1, v1, p2, p3, p4, p5, ka);
   }
   return out;
 }
@@ -3572,8 +3615,7 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
 }
 
 // Where the decomposition does not give the dose-time derivative (NA: a replace, a multiply, ss = 2, a compartment
-// turned off, a parameter that changed under it): that of the jump rule, the sum of the lanes of alag() (-16) of the
-// compartments that a -3 or -9 is about.
+// turned off): that of the jump rule, the sum of the lanes of alag() (-16) of the compartments that a -3 or -9 is about.
 static double linCmtBlagLanes(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
                               int ncmt, int oral0, int which1, int which2, int trans, double p1, double v1, double p2,
                               double p3, double p4, double p5, double ka) {
@@ -4136,6 +4178,7 @@ static void linCmtOriginSsDone(rx_solving_options_ind *ind, rx_solving_options *
   linCmtOriginGather(O, q0, m);
   std::fill(b.originPOut, b.originPOut + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, 0.0);
   linCmtOriginSsLag(b, ind, op, idx, q0, ncmt, oral0, trans, nd);
+  std::fill(b.varyOut.e, b.varyOut.e + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, 0.0);
   b.varyOut.rows = 0.0;
   linCmtOriginCacheRow(ind, idx, m, O, b.originPOut, 1, b.lagJOut, linCmtLagBlocks(OPT(op, linCmtLagMask), m),
                        b.lagMixed, b.varyOut);
@@ -5180,6 +5223,15 @@ static inline bool linCmtBetaAnyF(const linCmtBind &wsp, int c, int nE) {
   return false;
 }
 
+// S1, S2: the eta derivatives of x+ = keep x + d from those of x and of F (F1, F2); dk = d keep / dF, df = d x+ / dF
+static inline void linCmtBetaMap(double *S1, double *S2, const double *F1, const double *F2, int nE, int E, double keep,
+                                 double dk, double df) {
+  for (int a = 0; a < nE; a++) {
+    for (int b = 0; b < nE; b++) S2[a*E + b] = keep*S2[a*E + b] + df*F2[a*E + b] + dk*(F1[a]*S1[b] + F1[b]*S1[a]);
+  }
+  for (int a = 0; a < nE; a++) S1[a] = keep*S1[a] + df*F1[a];
+}
+
 // The dose record on this row, applied after its step: x+ = keep x + d of its compartment (lck::doseMap()) with F(eta).
 // x: the amounts before it (first: the initial ones, nothing is before the record).  Not followed (invalid): a modeled
 // F on an infusion, and a multiply with a modeled input whose F rxode2 does not tell.
@@ -5200,12 +5252,7 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   lck::doseMap(r, 1.0, keep, d);
   const double dk = keep - keep0, df = dk*x[c] + d - d0;  // by F, in which both are linear
   keep = keep0 + dk*(told ? r.f : 1.0);
-  double *S1 = &wsp.etaS1[c*E], *S2 = &wsp.etaS2[c*E*E];
-  const double *F1 = &wsp.etaF1[c*E], *F2 = &wsp.etaF2[c*E*E];
-  for (int a = 0; a < nE; a++) {
-    for (int b = 0; b < nE; b++) S2[a*E + b] = keep*S2[a*E + b] + df*F2[a*E + b] + dk*(F1[a]*S1[b] + F1[b]*S1[a]);
-  }
-  for (int a = 0; a < nE; a++) S1[a] = keep*S1[a] + df*F1[a];
+  linCmtBetaMap(&wsp.etaS1[c*E], &wsp.etaS2[c*E*E], &wsp.etaF1[c*E], &wsp.etaF2[c*E*E], nE, E, keep, dk, df);
 }
 
 // The interval step of the carry: from record `from` over dt (An, S1n, S2n).

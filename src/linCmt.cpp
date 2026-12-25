@@ -385,6 +385,8 @@ struct LinCmtDoseList {
   rx_solving_options_ind *ind;
   std::vector<lck::DoseRec> rec;
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
+  std::vector<int> skip;                   // the raw records that belong to a steady state (linCmtFwdSsRead())
+  bool skips(int raw) const { return std::find(skip.begin(), skip.end(), raw) != skip.end(); }
 
   // the start of the infusion that the stop at sorted position `at` ends, by the solve's own pairing (infusions of
   // one rate can overlap, and a shorter one stops first); -1 without
@@ -457,11 +459,6 @@ struct LinCmtDoseFwd {
   int at = -1, solved = -1;               // the record the state stands at, the last solved one
   int done = -1;                          // the last record whose own events have acted
   bool bad = false;                       // a record the list does not follow, or amounts that differ from the solve's
-  // steady state: the starts and stops still to come (at: DoseBuild::now()), and the records of the table they replace
-  // n of them, ii apart
-  struct Due { double at, len; lck::DoseRec r; double ii = 0.0, n = 1.0; };
-  std::vector<Due> due;
-  std::vector<int> skip;
   int trans = 1;
   double from = NAN, end = NAN;           // the last solved interval, on the solve's clock
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own

@@ -420,19 +420,21 @@ static const double *linCmtNaBlock() {
 }
 
 // While rxode2 is asked for something it can evaluate the model's f(), alag(), rate() or dur(), which calls linCmtB()
-// again and leaves ind->_rxFlag at that evaluation.  Such a call is no step of the solve (linCmtBsolveNo()), and the
-// one that asks goes on as what it was.
+// again and leaves ind->_rxFlag at that evaluation; for a time it also leaves ind->cmt at the record's compartment.
+// Such a call is no step of the solve (linCmtBsolveNo()), and the one that asks goes on as what it was.
 static bool &linCmtAsks(rx_solving_options_ind *ind);
 struct linCmtAsk {
   rx_solving_options_ind *ind;
-  const int flag;
+  const int flag, cmt;
   const bool was;
-  explicit linCmtAsk(rx_solving_options_ind *i) : ind(i), flag(IND(i, _rxFlag)), was(linCmtAsks(i)) {
+  explicit linCmtAsk(rx_solving_options_ind *i) :
+    ind(i), flag(IND(i, _rxFlag)), cmt(IND(i, cmt)), was(linCmtAsks(i)) {
     linCmtAsks(ind) = true;
   }
   ~linCmtAsk() {
     linCmtAsks(ind) = was;
     IND(ind, _rxFlag) = flag;
+    IND(ind, cmt) = cmt;
   }
   linCmtAsk(const linCmtAsk&) = delete;
   linCmtAsk& operator=(const linCmtAsk&) = delete;
@@ -3633,8 +3635,8 @@ static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int 
 static double linCmtBdoseSens(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
                               int ncmt, int oral0, int which2, int trans, double p1, double v1, double p2, double p3,
                               double p4, double p5, double ka) {
-  // without the solves' number a row of the solve before could be read
-  if (_lcIndSolveNo == NULL || !lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return NA_REAL;
+  // without the solves' number a row of the solve before could be read; the passes of a steady state have no row
+  if (_lcIndSolveNo == NULL || IND(ind, doSS) || !lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return NA_REAL;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   linCmtBsolveStart(wsp, ind, idx);

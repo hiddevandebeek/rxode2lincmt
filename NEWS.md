@@ -84,8 +84,9 @@
   (#58).
 
 - The depot and central compartments can be turned off (`evid = 2`, negative
-  `cmt`): the amount is held and nothing flows out of or into it, as in the same
-  model written as ODEs, in the values and all derivatives.  It needs an rxode2
+  `cmt`): the amount (0, or a constant initial amount) is held and the other
+  compartments see it empty, as in the same model written as ODEs, in the values
+  and all derivatives.  It needs an rxode2
   that gives `ind->on` to rxode2lincmt (`"compOff"`) (#58).
 
 - The second derivatives (`which1 = -20`, `-21`) and the eta-space carry
@@ -102,9 +103,15 @@
 
 - The lag reads (`which1 = -3`, `-9`, `-12` to `-14`) serve a regimen with a
   steady-state infusion, one that doses a lagged and an unlagged compartment, and
-  nonzero initial amounts beside lagged doses.  `-9` is still `NA` with
-  `ss = 2`, and so are the others where unlagged doses sit beside the lagged
-  ones; `-12` and `-13` are `NA` for a parameter outside the `ndiff` mask (#58).
+  nonzero initial amounts beside lagged doses.  `-3` and `-9` also follow
+  replace and multiply records, `ss = 2` and turned-off compartments, by the jump
+  rule of `-16` (with an rxode2 that has `"doseSens"`).  `-12` to `-14` are `NA`
+  there, but for `ss = 2` without infusions and for replace and multiply records
+  that share the lag of all doses, and for a parameter outside the `ndiff` mask
+  (#58).
+
+- The eta-space carry follows a multiply record of a compartment with a modeled
+  bioavailability (#58).
 
 - `which1 = -15` reads the part of the amounts' Jacobian that a steady state
   brought (#58).

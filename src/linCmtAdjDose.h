@@ -8,6 +8,9 @@
 // One event moves the amounts and the infusion rates b at the time t:
 //   x+ = (1 - drop) x- + d e_cmt,   b+ = b- + r,   with d, drop, r and t functions of the lanes of its compartment;
 // between two events the amounts follow x' = K x + b, so a lane also enters through b while an infusion runs.
+// A steady state is an event too (DoseSs): it adds the periodic state x = M x + r of one interval of its regimen, whose
+// starts and stops are events and steps like all others.
+#include "linCmtKernel.h"
 #include "linCmtTape.h"
 #include <algorithm>
 #include <cmath>
@@ -25,11 +28,19 @@ namespace lck {
   // duration) before f(), or the rate of a fixed infusion before f(); rate: the rate of a modeled infusion; on: the
   // start of the infusion a STOP ends (-1: none is running)
   struct DoseRec {
-    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP, ON, ZERO_DUR };
+    enum { BOLUS, REPLACE, MULT, OFF, RESET, FIXED_RATE, FIXED_DUR, MODEL_RATE, MODEL_DUR, STOP, ON, ZERO_DUR,
+           STEADY, PUSHED };                            // a steady state; a record that is part of one
     int at, type, cmt;
     double amt, rate;
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
+  };
+  // a steady state: equal doses r at (the time of its record) + lag - k ii, k = 0, 1, ...
+  struct SsDose {
+    DoseRec r;
+    double ii = 0.0, lag = 0.0, len = 0.0;              // len: of an infusion; 0: a bolus
+    // lagged: the record's own dose is a later record of the table; adds: to what is there (ss = 2)
+    bool lagged = false, constant = false, adds = false;
   };
   struct DoseEv {
     int cmt = 0, n = 0, rec = -1;                       // rec: DoseRec::at
@@ -40,15 +51,29 @@ namespace lck {
     double t2[4][4] = {{0.0}};                          // second derivatives of the time (d, drop linear), n <= 4
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
     bool drops = false;                                 // any drop
-    int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central)
+    int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central; STILL)
   };
-  // the events [e0, e1), a steady state (ss: its record, -1 without), then a step of dt at rates b
+  enum { STILL = 4 };                                   // nothing flows
+  // a steady state (ss: its number, -1 without), the events [e0, e1), then a step of dt at rates b
   struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1, off = 0; };
+  // A constant infusion is steady over an interval of any length; over a short one a compartment without exchange
+  // (q = 0) stays as empty as it is
+  constexpr double CONSTANT_II = 1e-12;
+  // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, taken on by the steps [c1, c2)
+  // (none in a list with dose lanes), is added to the amounts; what it replaces has been dropped before.  arrive: the
+  // event that moves it in time (-1: none)
+  struct DoseSs {
+    double ii = 0.0;
+    int c0 = 0, c1 = 0, c2 = 0, arrive = -1;
+    bool constant = false, depot = false;               // depot: central is off, nothing but the depot
+  };
 
   struct DoseSeq {
     int mk = 0, m = 0;                                  // kernel lanes (first), all lanes
-    std::vector<DoseSeg> seg;
+    std::vector<DoseSeg> seg, cyc;                      // cyc: the intervals of the steady states
     std::vector<DoseEv> ev;
+    std::vector<DoseSs> ss;
+    bool iterated = false;                              // rxode2 came to one of them by iteration, to its tolerance
     // sets of rates: value, lanes, pairs of lanes; each (depot, central)
     std::vector<double> rb;
     size_t width() const { return 2 * (size_t)(1 + (m - mk) + (m - mk) * (m - mk)); }
@@ -59,27 +84,75 @@ namespace lck {
   };
 
   // the records of a solve without an estimated dose parameter (their doses and rates hold f(), lag and length): events
-  // without lanes
-  inline void doseSeqOf(const std::vector<Rec>& R, int nSlot, DoseSeq& q) {
-    q.mk = q.m = nSlot;
-    q.seg.resize(R.size()); q.ev.clear(); q.rb.resize(2 * R.size());
-    auto put = [&](const Rec& r, int cmt, double d, bool drops) {
+  // without lanes.  row[k]: the step that record k ends with
+  class RecSeq {
+    DoseSeq& q;
+    void event(int cmt, double d, const double *drop = nullptr) {
       q.ev.emplace_back();
       DoseEv& e = q.ev.back();
-      e.cmt = cmt; e.d = d; e.drops = drops;
-      if (drops) std::copy(r.drop, r.drop + 4, e.drop);
-    };
-    for (size_t k = 0; k < R.size(); ++k) {
-      const Rec& r = R[k];
-      DoseSeg& s = q.seg[k];
-      s.dt = r.dt; s.b = (int)k; s.off = r.off & 3; s.ss = r.ss != 0 ? (int)k : -1; s.e0 = (int)q.ev.size();
-      q.rb[2 * k] = r.rd; q.rb[2 * k + 1] = r.rc;
-      const bool drops = hasDrop(r);
-      if (drops || (r.ss == 0 && r.amt != 0.0)) put(r, r.cmt, r.ss == 0 ? r.amt : 0.0, drops);
-      for (int i = 0; i < TAPE_N && r.ss == 0; ++i) if (r.more[i] != 0.0) put(r, i, r.more[i], false);
-      s.e1 = (int)q.ev.size();
+      e.cmt = cmt; e.d = d; e.drops = drop != nullptr;
+      if (drop) std::copy(drop, drop + 4, e.drop);
     }
-  }
+    // the events so far that no step has yet, then dt at the rates (depot, central)
+    void step(double dt, double rd, double rc, int off, std::vector<DoseSeg>& to) {
+      DoseSeg s;
+      s.dt = dt; s.b = (int)(q.rb.size() / 2); s.off = off & 3; s.e0 = first; s.e1 = first = (int)q.ev.size();
+      s.ss = ss; ss = -1;
+      q.rb.push_back(rd); q.rb.push_back(rc);
+      to.push_back(s);
+    }
+    void stage(const Stage& s, int cmt, int off, std::vector<DoseSeg>& to) {
+      if (s.d != 0.0) event(cmt, s.d);
+      step(s.dt, s.b[0], s.b[1], off, to);
+    }
+    // the interval of a closed form: a bolus; an infusion, with those of it that always overlap; a constant one
+    static std::vector<Stage> closed(const Rec& r) {
+      if (r.ss == 1) return {Stage{r.tau, {0.0, 0.0}, r.amt}};
+      if (r.ss == 3) return {Stage{CONSTANT_II, {r.rd, r.rc}, 0.0}};
+      const double n = r.tau > 0.0 && r.tinf > r.tau ? std::floor(r.tinf / r.tau) : 0.0, rest = r.tinf - n * r.tau;
+      return {Stage{rest, {(n + 1.0) * r.rd, (n + 1.0) * r.rc}, 0.0},
+              Stage{std::max(r.tau - rest, 0.0), {n * r.rd, n * r.rc}, 0.0}};
+    }
+    // the steady state of r and the way from there to its record; what it replaces goes first
+    void steady(const Rec& r) {
+      static const double all[4] = {1.0, 1.0, 1.0, 1.0};
+      const bool iterated = !r.cyc.empty();
+      if (!r.carry || hasDrop(r)) event(r.cmt, 0.0, r.carry ? r.drop : all);
+      step(0.0, 0.0, 0.0, 0, q.seg);
+      DoseSs k;
+      k.constant = r.ss == 3 && !iterated;
+      k.ii = k.constant ? CONSTANT_II : r.tau;
+      k.depot = r.off == OFF_SS;
+      k.c0 = (int)q.cyc.size();
+      for (const Stage& s : iterated ? r.cyc : closed(r)) stage(s, r.cmt, 0, q.cyc);
+      k.c1 = (int)q.cyc.size();
+      if (r.ss == 1 && !iterated) event(r.cmt, r.amt);  // the closed form is the state right after the bolus
+      for (const Stage& s : r.tail) stage(s, r.cmt, r.off, q.cyc);
+      if (first < (int)q.ev.size()) step(0.0, 0.0, 0.0, 0, q.cyc);
+      k.c2 = (int)q.cyc.size();
+      ss = (int)q.ss.size();
+      q.ss.push_back(k);
+    }
+    int first = 0, ss = -1;
+
+  public:
+    RecSeq(const std::vector<Rec>& R, int nSlot, DoseSeq& s, std::vector<int>& row) : q(s) {
+      q.mk = q.m = nSlot;
+      q.seg.clear(); q.cyc.clear(); q.ev.clear(); q.ss.clear(); q.rb.clear();
+      row.resize(R.size());
+      for (size_t k = 0; k < R.size(); ++k) {
+        const Rec& r = R[k];
+        if (r.ss != 0) {
+          steady(r);
+        } else {
+          if (hasDrop(r) || r.amt != 0.0) event(r.cmt, r.amt, hasDrop(r) ? r.drop : nullptr);
+          for (int i = 0; i < TAPE_N; ++i) if (r.more[i] != 0.0) event(i, r.more[i]);
+        }
+        step(r.dt, r.rd, r.rc, r.off, q.seg);
+        row[k] = (int)q.seg.size() - 1;
+      }
+    }
+  };
 
   // x+(t) = D x-(t) + d at the time t of the event; at a fixed time next to it, with f the flow on either side,
   //   T_s+ = D (T_s- + t_s f-) + D_s x- + d_s - t_s f+
@@ -127,6 +200,10 @@ namespace lck {
     int cur = 0;                                        // the running rates
     double clock = 0.0;
     int held = 0;                                       // turned-off compartments (DoseEv::off0)
+    int first = 0, ssNext = -1;                         // of the next step: its first event, its steady state
+    // the starts and stops of steady states still to come: r at the time `at` and n - 1 more, ii apart
+    struct Due { double at, len; DoseRec r; double ii, n; };
+    std::vector<Due> due;
     int bit(int cmt) const { return oral && cmt == 0 ? 1 : (cmt == oral ? 2 : 0); }
     // relative: the lanes of f(), rate() and dur() are derivatives in the logarithm, each dose with its own value, so a
     // parameter that changes between the doses by a factor needs no more than its relative derivative
@@ -255,6 +332,71 @@ namespace lck {
       lanes(e, f.w.data(), f.t1, f.t2, none, none);
     }
 
+    // Where in [0, ii) the regimen's doses fall after the record, to tol: just before ii counts as just before 0
+    static double phase(const SsDose& p, double t, double tol) {
+      t = std::fmod(t, p.ii);
+      return t >= p.ii - tol ? t - p.ii : t;
+    }
+    static double tolOf(const SsDose& p) { return 1e-10 * (1.0 + p.ii); }
+    // the regimen from now on: `starts` doses, and the infusions that run already (as one, each with its stop)
+    void schedule(const SsDose& p, double starts) {
+      const double tol = tolOf(p), at = phase(p, p.lag, tol), last = p.len + at - p.ii;  // the stop of the youngest
+      if (starts > 0.0) due.push_back(Due{clock + std::max(at, 0.0), p.len, p.r, p.ii, starts});
+      if (!(p.len > 0.0) || last < -tol) return;
+      const double end = phase(p, last, tol), n = std::floor((last - end) / p.ii + 0.5) + 1.0;
+      DoseRec stop = p.r;
+      stop.type = DoseRec::STOP; stop.on = (int)inf.size();
+      running(p.r, p.len - end, n, p.ii);
+      due.push_back(Due{clock + end, 0.0, stop, p.ii, n});
+    }
+    // the steps and events of one interval, from its own clock and rates; k: where they are
+    void interval(const SsDose& p, DoseSs& k) {
+      const int cur0 = cur, held0 = held;
+      const double clock0 = clock, end = p.constant ? CONSTANT_II : p.ii;
+      const size_t n = inf.size();
+      std::vector<Due> later;
+      later.swap(due);
+      cur = 0; held = 0; clock = 0.0;
+      k.c0 = (int)q.cyc.size(); k.ii = end; k.constant = p.constant;
+      if (p.constant) running(p.r, 0.0, 1.0, 0.0);
+      else schedule(p, 1.0);
+      DoseRec r;
+      for (double t; (t = nextDue()) < end - tolOf(p);) {
+        if (t > clock) step(t - clock, q.cyc);
+        while (isDue(r)) event(r);
+      }
+      step(end - clock, q.cyc);
+      k.c1 = (int)q.cyc.size();
+      due.swap(later);
+      inf.resize(n); kind.resize(n);
+      cur = cur0; held = held0; clock = clock0;
+    }
+    // an infusion that started `age` ago, in a state that holds it already (a steady state); one record, as event().
+    // n: that many equal ones as one, each `every` younger than the one before; each has its stop
+    void running(const DoseRec& r, double age, double n, double every) {
+      static const double none[4] = {0.0, 0.0, 0.0, 0.0};
+      Inf f = start(r);
+      f.t0 = clock - age;
+      f.n = n;
+      f.every = every;
+      DoseEv e;                                         // of the rates alone
+      e.cmt = r.cmt; e.rec = r.at; e.b0 = cur; e.off0 = e.off1 = held;
+      addRate(f, n);
+      e.b1 = cur;
+      lanes(e, f.w.data(), none, nullptr, none, none);
+      q.ev.push_back(e);
+      inf.push_back(f);
+      kind.push_back(r.type);
+    }
+    void step(double dt, std::vector<DoseSeg>& to) {
+      DoseSeg s;
+      s.dt = dt; s.b = cur; s.off = held; s.e0 = first; s.e1 = first = (int)q.ev.size();
+      s.ss = ssNext;
+      ssNext = -1;
+      to.push_back(s);
+      clock += dt;
+    }
+
   public:
     // lane, value: the subject's lanes and the values of the dose parameters among them.  dirs > 0: the m = dirs
     // lanes are directions, every parameter moves with them by weights(), and no derivative is in the logarithm.
@@ -298,19 +440,64 @@ namespace lck {
     }
     double now() const { return clock; }
     const double *rateNow() const { return q.rate(cur); }
-    // an infusion that started `age` ago, in a state that holds it already (a steady state); one record, as event().
-    // n: that many equal ones as one, each `every` younger than the one before; each has its stop
-    void running(const DoseRec& r, double age, double n = 1.0, double every = 0.0) {
-      Inf f = start(r);
-      f.t0 = clock - age;
-      f.n = n;
-      f.every = every;
-      addRate(f, n);
-      inf.push_back(f);
-      kind.push_back(r.type);
+    // The steady state p of a record: what is there goes unless p adds to it, the infusions end with their stops, and
+    // the periodic state comes in (DoseSs, at the next step).  A constant infusion's arrives at the lagged time of its
+    // record and so moves with the lag; the doses of any other are due at their own times (nextDue(), isDue())
+    void steady(const SsDose& p) {
+      static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
+      const int cmt = p.r.cmt;
+      DoseSs k;
+      DoseEv e;
+      e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
+      k.depot = oral && cmt == 0 && (held & 2);
+      if (!p.adds) std::fill(e.drop, e.drop + 4, 1.0);
+      e.drops = !p.adds;
+      off(-1);
+      due.erase(std::remove_if(due.begin(), due.end(),
+                               [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());
+      held &= ~bit(cmt);
+      e.b1 = cur; e.off1 = held;
+      if (p.constant) lanes(e, weightsOf(cmt), lag, nullptr, none, none);
+      q.ev.push_back(e);
+      step(0.0);
+      if (e.n > 0) {                                    // K y alone: the rates are with the event above
+        e.drops = false;
+        std::fill(e.drop, e.drop + 4, 0.0);
+        e.b0 = e.b1 = 0; e.off0 = STILL;
+        k.arrive = first++;
+        q.ev.push_back(e);
+      }
+      interval(p, k);
+      ssNext = (int)q.ss.size();
+      q.ss.push_back(k);
+      if (p.constant) return;
+      // the doses up to the lag; the last of a lagged bolus is its own record
+      const double at = phase(p, p.lag, tolOf(p));
+      schedule(p, std::floor((p.lag - at) / p.ii + 0.5) + (p.lagged && !(p.len > 0.0) ? 0.0 : 1.0));
     }
-    // a steady state into cmt ends the infusions and turns on its own compartment
-    void steady(int cmt) { off(-1); held &= ~bit(cmt); }
+    // the time of the next start or stop of a steady state
+    double nextDue() const {
+      double t = INFINITY;
+      for (const Due& d : due) t = std::min(t, d.at);
+      return t;
+    }
+    // is one due now?  r: it, for the next event()
+    bool isDue(DoseRec& r) {
+      size_t i = 0;
+      while (i < due.size() && due[i].at > clock + 1e-10 * (1.0 + std::fabs(due[i].at))) ++i;
+      if (i == due.size()) return false;
+      const Due d = due[i];
+      r = d.r;
+      if (d.n > 1.0) { due[i].at += d.ii; due[i].n -= 1.0; }
+      else due.erase(due.begin() + i);
+      if (d.len > 0.0) {
+        DoseRec stop = r;
+        stop.type = DoseRec::STOP; stop.on = (int)inf.size();
+        due.push_back(Due{d.at + d.len, 0.0, stop, 0.0, 1.0});
+      }
+      return true;
+    }
+    size_t records() const { return inf.size(); }       // so far, those of event() and of running infusions
     int heldNow() const { return held; }
     void event(const DoseRec& r) {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
@@ -334,7 +521,7 @@ namespace lck {
         break;
       case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
       case DoseRec::ON: e.d = r.amt; break;             // an initial amount, or nothing
-      case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
+      case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); due.clear(); break;
       case DoseRec::STOP: stopOf(r, e); break;
       default:
         f = start(r);
@@ -348,12 +535,7 @@ namespace lck {
       q.ev.push_back(e);
     }
     // the step after the events so far
-    void step(double dt) {
-      DoseSeg s;
-      s.dt = dt; s.b = cur; s.off = held; s.e0 = q.seg.empty() ? 0 : q.seg.back().e1; s.e1 = (int)q.ev.size();
-      q.seg.push_back(s);
-      clock += dt;
-    }
+    void step(double dt) { step(dt, q.seg); }
     // the last step done again, over another dt (a model that mixes linCmt() with ODEs)
     void restep(double dt) {
       clock += dt - q.seg.back().dt;

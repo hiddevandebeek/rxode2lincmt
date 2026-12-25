@@ -53,7 +53,6 @@ namespace {
     if (!hookShapeOk(nc, o, INTEGER(trans)[0], nl, th, rec)) (Rf_error)("lcAdjObs: bad model, lanes, sets or records");
     if (!hookLanesOk(lane, 2 * nc + o)) (Rf_error)("lcAdjObs: lane out of range");
   }
-  // filled in place: in.rec points into h
   void hookIn(HookIn& h, SEXP ncmt, SEXP oral, SEXP trans, SEXP th, SEXP lane, SEXP rec) {
     h.in.ncmt = INTEGER(ncmt)[0];
     h.in.oral = INTEGER(oral)[0];
@@ -72,7 +71,6 @@ namespace {
         if (nc > 13) h.rec[k].more[i] = m[(size_t)(13 + i) * nr + k];
       }
     for (int k = 0; k < nr && nc > 17; ++k) h.rec[k].off = (int)m[(size_t)17 * nr + k];
-    h.in.rec = &h.rec;
   }
 
   SEXP vec(const std::vector<double>& v, int nr, int nc) {
@@ -160,14 +158,15 @@ namespace {
     return true;
   }
   // the events rebuilt here have to give the amounts of the solve (end: NaN where it has none)
-  bool sameAmounts(const std::vector<double>& y, const double *end) {
+  // to tol: 1e-5 for a steady state that rxode2 iterated, as in linCmtFwdSame()
+  bool sameAmounts(const std::vector<double>& y, const double *end, double tol) {
     double top = 0.0, off = 0.0;
     for (size_t i = 0; i < y.size(); ++i) {
       if (std::isnan(end[i])) continue;
       top = std::max(top, std::fabs(end[i]));
       off = std::isnan(y[i]) ? INFINITY : std::max(off, std::fabs(y[i] - end[i]));
     }
-    return off <= 1e-8 * top;
+    return off <= tol * top;
   }
   bool allFinite(const double *v, size_t n) {
     for (size_t i = 0; i < n; ++i)
@@ -175,8 +174,8 @@ namespace {
     return true;
   }
   // what the forward run alone tells: 6 the events do not give the solve's amounts, 4 a derivative that is not finite
-  int forwardWhy(const std::vector<double>& y, const double *end, const std::vector<double>& g) {
-    if (end && !sameAmounts(y, end)) return 6;
+  int forwardWhy(const std::vector<double>& y, const double *end, const std::vector<double>& g, bool iterated) {
+    if (end && !sameAmounts(y, end, iterated ? 1e-5 : 1e-8)) return 6;
     return allFinite(g.data(), g.size()) ? 0 : 4;
   }
   // both runs over the events q; row: the step of every observation (-1: none); end (NULL: no check): the solve's
@@ -192,7 +191,7 @@ namespace {
     std::vector<double> y(end || got ? q.seg.size() : 0);
     k.run(row, w.g.data(), y.empty() ? nullptr : y.data());
     if (got) std::copy(y.begin(), y.end(), got);
-    const int bad = forwardWhy(y, end, w.g);
+    const int bad = forwardWhy(y, end, w.g, q.iterated);
     if (bad != 0) return bad;
     if (!a->seed(a->ctx, w.g.data(), w.wH.data(), w.wA.data())) return 5;
     k.sweep(row, w.wH.data(), w.wA.data(), a->H, a->p);
@@ -211,15 +210,10 @@ namespace {
   // refused: a steady state with such a compartment or with no interval, such a compartment while central is off
   struct Sinks { bool refused, wide; };
   Sinks sinks(const lck::AdjIn& in, const lck::DoseSeq& q, const lck::Micro<double>& m) {
-    bool held = false, ss = false, noTau = false;
-    for (const lck::DoseSeg& a : q.seg) {
-      held = held || (a.off & 2) != 0;
-      if (a.ss < 0) continue;
-      const lck::Rec& r = (*in.rec)[a.ss];
-      ss = true;
-      noTau = noTau || (r.ss != 3 && !(r.tau > 0.0));
-    }
-    return Sinks{noTau || (fedSink(in.ncmt, m) && (ss || held)), held && slowReturn(in.ncmt, m)};
+    bool held = false, noTau = false;
+    for (const lck::DoseSeg& a : q.seg) held = held || (a.off & 2) != 0;
+    for (const lck::DoseSs& k : q.ss) noTau = noTau || !(k.ii > 0.0);
+    return Sinks{noTau || (fedSink(in.ncmt, m) && (!q.ss.empty() || held)), held && slowReturn(in.ncmt, m)};
   }
   // the same sweep in both cases: in double-double where the eigenbasis is close to singular
   template <int n> int obsRunN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
@@ -272,24 +266,46 @@ namespace {
     const int nObs;
     const lck::DoseRec *ev;
     int nEv, e, o;
+    const lck::SsDose *ss;    // the steady states (DoseRec::on of a STEADY one)
     lck::DoseSeq& q;
     lck::DoseBuild& b;
     std::vector<int> row;     // [obs]: its step
     std::vector<double> end;  // [step]: the solve's central amount, NaN without a row
-    // the events before the step that ends at position idx; their number
-    int events(int idx) {
-      const int e0 = e;
-      for (; e < nEv && ev[e].at + (ev[e].type == lck::DoseRec::RESET ? 0 : 1) <= idx; ++e) {
-        if (!std::isnan(ev[e].f)) b.applied(ev[e], ev[e].f);  // the record's own f(), as the forward run has it
-        b.event(ev[e]);
+    std::vector<int> num;     // [record of ev]: its number among those of b, which has the doses of steady states too
+    void event(const lck::DoseRec& r) {
+      if (!std::isnan(r.f)) b.applied(r, r.f);  // the record's own f(), as the forward run has it
+      b.event(r);
+    }
+    // what a steady state has due now
+    void due() { for (lck::DoseRec r; b.isDue(r);) event(r); }
+    void one(lck::DoseRec r) {
+      num.push_back((int)b.records());
+      if (r.type == lck::DoseRec::STEADY) {
+        const lck::SsDose& p = ss[r.on];
+        if (!std::isnan(p.r.f)) b.applied(p.r, p.r.f);
+        b.steady(p);
+      } else if (r.type != lck::DoseRec::PUSHED) {
+        if (r.on >= 0) r.on = num[r.on];
+        event(r);
       }
+      due();
+    }
+    // the events before the step that ends at position idx (own: with those of idx); their number
+    int events(int idx, bool own = false) {
+      const int e0 = e;
+      for (; e < nEv && ev[e].at + (own || ev[e].type == lck::DoseRec::RESET ? 0 : 1) <= idx; ++e) one(ev[e]);
       return e - e0;
+    }
+    void step(double dt, double amount) {
+      b.step(dt);
+      end.resize(q.seg.size(), NAN);
+      end.back() = amount;
     }
     // the observations before position idx
     bool obs(int idx) {
       for (; o < nObs && obsRow[o] < idx; ++o) {
         if (o > 0 && obsRow[o] < obsRow[o - 1]) return false;
-        if (events(obsRow[o]) > 0) { b.step(0.0); end.push_back(NAN); }
+        if (events(obsRow[o]) > 0) step(0.0, NAN);
         row[o] = (int)q.seg.size() - 1;
       }
       return true;
@@ -299,18 +315,18 @@ namespace {
       for (int k = 0; k < nt; ++k) {
         if (!obs(tr[k].idx)) return 1;
         if (o == nObs) return 0;  // nothing behind the last observation is read, as in the list of dosing records
-        if (tr[k].rec.ss != 0) return 4;
-        events(tr[k].idx);
-        b.step(tr[k].rec.dt);
-        end.push_back(tr[k].after[central]);
+        events(tr[k].idx, tr[k].rec.ss != 0);
+        q.iterated = q.iterated || !tr[k].rec.cyc.empty();
+        if (tr[k].rec.dt > 0.0) due();
+        step(tr[k].rec.dt, tr[k].after[central]);
       }
       return obs(INT_MAX) ? 0 : 1;
     }
   };
   // the model of a call; its slots are the first mk lanes
-  template <class Args> lck::AdjIn modelIn(const Args *a, int mk, const std::vector<lck::Rec> *rec) {
+  template <class Args> lck::AdjIn modelIn(const Args *a, int mk) {
     lck::AdjIn in;
-    in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = mk; in.rec = rec;
+    in.ncmt = a->ncmt; in.oral = a->oral; in.trans = a->trans; in.nLane = mk;
     std::copy(a->th, a->th + 2 * a->ncmt + a->oral, in.th);
     std::copy(a->lane, a->lane + mk, in.lane);
     return in;
@@ -318,7 +334,8 @@ namespace {
   // run(in, q, row, end) over the tape as events and steps; the reason when refused.  ev NULL: only slots among the
   // lanes, the doses of the rows are the amounts the solve added; else the dosing records apart, with their lanes
   template <class Args, class Run>
-  int overTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const Args *a, Run run) {
+  int overTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss, const Args *a,
+               Run run) {
     const lck::TapeRow *tr = (const lck::TapeRow*)rows;
     if (nt < 1 || a->nObs < 1 || !a->obsRow || !a->lane || !modelOk(a)) return 1;
     if (ev != nullptr) {
@@ -326,28 +343,30 @@ namespace {
       if (a->nLane < 1 || !doseLanesOk(a, &mk)) return 1;
       lck::DoseSeq q;
       lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
-      DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, q, b, std::vector<int>(a->nObs), std::vector<double>()};
+      DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, ss, q, b, std::vector<int>(a->nObs), {}, {}};
       const int bad = m.tape(tr, nt, a->oral);
-      return bad != 0 ? bad : run(modelIn(a, mk, nullptr), q, m.row, m.end.data());
+      return bad != 0 ? bad : run(modelIn(a, mk), q, m.row, m.end.data());
     }
     static thread_local std::vector<lck::Rec> rec;  // kept between subjects
-    static thread_local std::vector<int> row;
+    static thread_local std::vector<int> row, step;
     static thread_local lck::DoseSeq q;
     if (!lanesOk(a)) return 1;
     rec.resize(nt); row.resize(a->nObs);
     const int bad = tapeRecs(tr, nt, a->ncmt + a->oral, rec);
     if (bad != 0) return bad;
     if (!obsRows(a->obsRow, a->nObs, tr, nt, row)) return 1;
-    lck::doseSeqOf(rec, a->nLane, q);
-    return run(modelIn(a, a->nLane, &rec), q, row, nullptr);
+    lck::RecSeq(rec, a->nLane, q, step);
+    for (int& k : row) if (k >= 0) k = step[k];
+    return run(modelIn(a, a->nLane), q, row, nullptr);
   }
 }  // namespace
 
-extern "C" int linCmtAdjObsTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a) {
+extern "C" int linCmtAdjObsTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                                linCmtAdjObsArgs *a) {
   a->why = 1;
   if (!a->seed || !a->H || !a->p) return 0;
-  a->why = overTape(rows, nt, ev, nEv, a, [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
-                                             const double *end) { return obsRun(in, q, row, end, a, nullptr); });
+  a->why = overTape(rows, nt, ev, nEv, ss, a, [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
+                                                 const double *end) { return obsRun(in, q, row, end, a, nullptr); });
   return a->why == 0;
 }
 
@@ -380,13 +399,12 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   HookIn h;
   hookIn(h, ncmt, oral, trans, th, lane, rec);
   std::vector<double> H((size_t)nL * nL), p(nL), g2((size_t)n * nL), H2((size_t)nL * nL, 0.0), p2(nL, 0.0);
-  std::vector<int> row(n);
-  for (int k = 0; k < n; ++k) row[k] = k;
+  std::vector<int> row;
   ObsHook o{REAL(wH), REAL(wA), std::vector<double>(), n, nL};
   linCmtAdjObsArgs a = linCmtAdjObsArgs();
   a.seed = obsHookSeed; a.ctx = &o; a.H = H.data(); a.p = p.data();
   lck::DoseSeq q;
-  lck::doseSeqOf(h.rec, nL, q);
+  lck::RecSeq(h.rec, nL, q, row);
   const int why = obsRun(h.in, q, row, nullptr, &a, nullptr);
   lck::Disp<lck::AdjJet2> dp;
   lck::makeDisp(dp, lck::adjSlotMicro(h.in));
@@ -522,7 +540,7 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
     lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, nL);
     std::vector<int> row(n);
     hookEvents(ev, dt, b, row);
-    obsHookWhy(r, obsRun(modelIn(&a, q.mk, nullptr), q, row, nullptr, &a, y.data()), o, H, p);
+    obsHookWhy(r, obsRun(modelIn(&a, q.mk), q, row, nullptr, &a, y.data()), o, H, p);
     SET_VECTOR_ELT(r, 0, vec(o.g, n, nL)); SET_VECTOR_ELT(r, 1, vec(H, nL, nL)); SET_VECTOR_ELT(r, 2, vec(p, 1, nL));
     SET_VECTOR_ELT(r, 3, vec(y, 1, n));
   }

@@ -2175,19 +2175,15 @@ static inline bool linCmtVarySame(const linCmtVary &v, const Eigen::Matrix<doubl
 }
 
 // Move `v` to the parameters `th`, from the rows O as they were when the
-// parameters changed (NULL: the change moves with the dose, no difference; lost:
-// they are not known, and neither is the difference).  A relative difference
-// below 1e-9 is the rounding of the scaled finite-difference parameters, not a
-// change.
+// parameters changed (NULL: the change moves with the dose, no difference).  A
+// relative difference below 1e-9 is the rounding of the scaled finite-difference
+// parameters, not a change.
 static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
                                 const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
-                                const double *O, int m, bool lost) {
+                                const double *O, int m) {
   const int n = (int)th.size();
   if (v.have != 0.0 && linCmtVarySame(v, th)) return;
-  if (v.have != 0.0 && lost) {
-    std::fill(v.e, v.e + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, NA_REAL);
-    v.rows = (double)((1 << m) - 1);
-  } else if (v.have != 0.0 && O != NULL) {
+  if (v.have != 0.0 && O != NULL) {
     Eigen::Matrix<double, Eigen::Dynamic, 1> th0(n), a(m), d0(m), d1(m);
     for (int k = 0; k < n; ++k) th0(k, 0) = v.th[k];
     const Eigen::Matrix<double, Eigen::Dynamic, 2> g0 =
@@ -2209,13 +2205,25 @@ static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
   v.have = 1.0;
 }
 
-// The same for an advance, before the doses are booked: one at the change is delayed under the new parameters.  The
+// The same of a decomposition that may be lost (its state is 2): the rows are not known then, nor is the difference
+static inline void linCmtVaryOf(stan::math::linCmtStan &lc, linCmtVary &v,
+                                const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O, int m,
+                                int seeded) {
+  if (seeded == 2 && v.have != 0.0 && !linCmtVarySame(v, th)) {
+    std::fill(v.e, v.e + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, NA_REAL);
+    v.rows = (double)((1 << m) - 1);
+    O = NULL;
+  }
+  linCmtVaryTo(lc, v, th, trans, O, m);
+}
+
+// For an advance, before the doses are booked: one at the change is delayed under the new parameters.  The
 // passes of a steady state meet at an infusion's start or stop, which moves with the lag; its closed form starts over.
 static inline void linCmtVaryStep(stan::math::linCmtStan &lc, rx_solving_options_ind *ind, linCmtVary &v,
                                   const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O,
-                                  int m, bool lost) {
+                                  int m, int seeded) {
   if (IND(ind, linSS) != 0) v = linCmtVary();
-  if ((int)th.size() == 2*lc.ncmt_ + lc.oral0_) linCmtVaryTo(lc, v, th, trans, IND(ind, doSS) ? NULL : O, m, lost);
+  if ((int)th.size() == 2*lc.ncmt_ + lc.oral0_) linCmtVaryOf(lc, v, th, trans, IND(ind, doSS) ? NULL : O, m, seeded);
 }
 
 // Attribute whatever entered the compartments since the last advance, then
@@ -2311,7 +2319,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
       })) {
     sIn = 2;
   }
-  linCmtVaryStep(lc, ind, b.varyOut, th, trans, O, m, sIn == 2);
+  linCmtVaryStep(lc, ind, b.varyOut, th, trans, O, m, sIn);
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
   } else if (sIn == 2) {
@@ -3376,7 +3384,7 @@ static inline double linCmtVaryRead(stan::math::linCmtStan &lc, linCmtOriginView
       !linCmtFillTheta(th, lc.ncmt_, lc.oral0_, p1, v1, p2, p3, p4, p5, ka)) {
     return 0.0;
   }
-  linCmtVaryTo(lc, v.vary, th, trans, v.base, m, v.seeded == 2);
+  linCmtVaryOf(lc, v.vary, th, trans, v.base, m, v.seeded);
   if (((int)v.vary.rows & mask) == 0) return 0.0;
   if (second) return NA_REAL;
   double sum = 0.0;
@@ -3615,7 +3623,7 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
 }
 
 // Where the decomposition does not give the dose-time derivative (NA: a replace, a multiply, ss = 2, a compartment
-// turned off): that of the jump rule, the sum of the lanes of alag() (-16) of the compartments that a -3 or -9 is about.
+// turned off): that of the jump rule, the sum of the lanes of alag() (-16) of the compartments a -3 or -9 is about.
 static double linCmtBlagLanes(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
                               int ncmt, int oral0, int which1, int which2, int trans, double p1, double v1, double p2,
                               double p3, double p4, double p5, double ka) {

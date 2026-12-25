@@ -92,8 +92,8 @@ static int linCmtStarts(int whI) {
 }
 
 // What the record d does to the amounts of the m compartments, as a kind of DoseRec: a dose, STOP for the stop of a
-// modeled infusion, PUSHED for a record that a steady state replaces, -1: nothing, -2: not known.  A steady state has the
-// kind of its dose, or STEADY when that follows after a lag.
+// modeled infusion, PUSHED for a record that a steady state replaces, -1: nothing, -2: not known.  A steady state has
+// the kind of its dose, or STEADY when that follows after a lag.
 static int linCmtKind(const linCmtDose &d, int m) {
   if (d.evid == 3) return lck::DoseRec::RESET;
   if (d.cmt < 0 || d.cmt >= m || d.wh0 == EVID0_PHANTOM) return -1;
@@ -133,9 +133,9 @@ static int linCmtKind(const linCmtDose &d, int m) {
 // linear system, and neither does a plain zero bolus: it puts nothing into
 // the compartment, so it cannot break the shared-delay assumption and must
 // not be allowed to refuse an otherwise answerable regimen.  ONLY that shape
-// (and a record that is no dose, such as a turn-off) is skipped -- a zero `amt` on a rate/duration record is an infinite
-// infusion, and on a replace or multiply record it sets the compartment to
-// zero; both genuinely dose.
+// (and a record that is no dose, such as a turn-off) is skipped -- a zero
+// `amt` on a rate/duration record is an infinite infusion, and on a replace or
+// multiply record it sets the compartment to zero; both genuinely dose.
 //
 // The scan covers the individual's WHOLE regimen: an EVID 3 reset between a
 // lagged and an unlagged dose means the two never coexist in the system, but
@@ -158,25 +158,27 @@ static int linCmtKind(const linCmtDose &d, int m) {
 //   a compartment turned off, or an infusion that an ss = 2 record can end (4)
 //     at a time of the data: what is left of the doses does not move with them
 //     any more.
+static inline int linCmtUnsplit(const linCmtDose &d, int kind) {  // of one record; 8: an infusion
+  if (kind == lck::DoseRec::OFF) return 4;
+  if (kind == -1 || kind == lck::DoseRec::ON) return 0;
+  const bool rewrites = d.whI == EVIDF_REPLACE || d.whI == EVIDF_MULT;
+  return (rewrites ? 1 : 0) | (d.ss.adds ? 2 : 0) | (!rewrites && d.whI != EVIDF_NORMAL ? 8 : 0);
+}
 static inline int linCmtDoseScan(rx_solving_options_ind *ind,
                                  rx_solving_options *op, int *unsplit = NULL) {
   const int nLin = OPT(op, numLin) < 31 ? OPT(op, numLin) : 31;
   int mask = 0, rm = 0;
-  bool inf = false;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     const linCmtDose d = linCmtDoseOf(ind, IND(ind, idose)[i], OPT(op, linOffset));
     const int kind = linCmtKind(d, nLin);
-    if (kind == lck::DoseRec::OFF) rm |= 4;
-    if (kind == -1 || kind == lck::DoseRec::OFF || kind == lck::DoseRec::ON) continue;  // no dose of the linear system
-    if (d.whI == EVIDF_REPLACE || d.whI == EVIDF_MULT) rm |= 1;
-    if (d.ss.adds) rm |= 2;
-    inf = inf || (d.whI != EVIDF_NORMAL && d.whI != EVIDF_REPLACE && d.whI != EVIDF_MULT);
+    rm |= linCmtUnsplit(d, kind);
+    if (kind == -1 || kind == lck::DoseRec::OFF || kind == lck::DoseRec::ON) continue;  // no dose of the system
     if (!(d.whI == EVIDF_NORMAL && d.wh0 == EVID0_REGULAR &&
           getDoseNumber(ind, i) == 0.0)) {
       mask |= (1 << d.cmt);
     }
   }
-  if (unsplit != NULL) *unsplit = rm | ((rm & 2) != 0 && inf ? 4 : 0);
+  if (unsplit != NULL) *unsplit = (rm & 7) | ((rm & 2) != 0 && (rm & 8) != 0 ? 4 : 0);
   return mask;
 }
 
@@ -213,13 +215,11 @@ static inline double *linCmtBRateSlot(rx_solving_options_ind *ind, int idx, int 
   return IND(ind, linCmtRateHist) + (size_t)idx * width;
 }
 
-// What the dose-time derivative of each decomposition row has beside -dA/dt
-// once a parameter changed between records.  With K1 before the change and K2
-// after it, the derivative stays -(K1 A + r) there while -dA/dt becomes
-// -(K2 A + r): e takes the difference (K2 - K1) A and decays like the amounts
-// (linCmtVaryTo()).  A plain array of doubles: a cache slot holds one.
+// Which decomposition rows held an amount when a parameter changed between records.  The dose-time derivative of such
+// a row is not -dA/dt any more (it stays -(K A + r) of before the change there), so the lag reads that rest on that are
+// NA, and the first-order ones come from the jump rule (linCmtBlagLanes()).  A plain array of doubles: a cache slot
+// holds one.
 struct linCmtVary {
-  double e[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double rows = 0.0;  // bit q: row q held an amount at a change
   double have = 0.0;  // th is set
   double th[7] = {0}; // the parameters of the last advance
@@ -412,7 +412,8 @@ static inline int linCmtApplied(rx_solving_options_ind *ind, int at, double *f) 
 // Record d (linCmtKind()) as an event of the list with the f() the solve gave it, or of kind -1: the solve did not
 // apply it (never a steady state, whose record rxode2 lists with the doses it replaces).  rxode2 holds a
 // turned-off compartment at op->inits (not cmt(0)).
-static lck::DoseRec linCmtEvent(rx_solving_options_ind *ind, rx_solving_options *op, int at, const linCmtDose &d, int m) {
+static lck::DoseRec linCmtEvent(rx_solving_options_ind *ind, rx_solving_options *op, int at, const linCmtDose &d,
+                                int m) {
   lck::DoseRec r{at, linCmtKind(d, m), max2(d.cmt, 0), 0.0, 0.0, -1};
   if (r.type < 0 || r.type == lck::DoseRec::RESET || r.type == lck::DoseRec::ON) return r;
   if (linCmtApplied(ind, at, &r.f) == 0 && !d.ss.any) r.type = -1;
@@ -1867,6 +1868,10 @@ static inline double linCmtOriginIni0(rx_solving_options_ind *ind,
   return OPT(op, inits) != NULL ? OPT(op, inits)[OPT(op, linOffset) + j] : 0.0;
 }
 
+static inline void linCmtOriginIni(rx_solving_options_ind *ind, rx_solving_options *op, int m, double *a) {
+  for (int j = 0; j < m; ++j) a[j] = linCmtOriginIni0(ind, op, j);
+}
+
 // The propagator before any advance: the identity.
 static inline void linCmtOriginPident(double *P) {
   const int st = RX_LINCMT_ORIGIN_MAX;
@@ -1930,6 +1935,11 @@ static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double 
 // with a modeled input on the compartment, when rxode2 does not tell its f() or the caller differentiates in that
 // input (evOwn); for evTold, any replace or multiply rxode2 does not tell of.
 enum linCmtEvNeed { evKernel, evOwn, evTold };
+static inline bool linCmtEvKnown(const lck::DoseRec &r, linCmtEvNeed need, bool modeled) {
+  const bool told = !std::isnan(r.f) || r.type == lck::DoseRec::OFF;
+  if (!told && need == evTold) return false;
+  return r.type != lck::DoseRec::MULT || !modeled || (told && need != evOwn);
+}
 template <class F>
 static inline bool linCmtWalkShares(rx_solving_options_ind *ind, rx_solving_options *op,
                                     int from, int last, int idx, int m, linCmtEvNeed need, F f) {
@@ -1941,10 +1951,7 @@ static inline bool linCmtWalkShares(rx_solving_options_ind *ind, rx_solving_opti
     if (kind != lck::DoseRec::OFF && kind != lck::DoseRec::REPLACE && kind != lck::DoseRec::MULT) return true;
     const lck::DoseRec r = linCmtEvent(ind, op, j, rec, m);
     if (r.type < 0) return true;
-    const bool told = !std::isnan(r.f) || kind == lck::DoseRec::OFF;
-    if (!told && need == evTold) return false;
-    const bool modeled = OPT(op, linCmtOriginMask) & (1 << r.cmt);
-    if (kind == lck::DoseRec::MULT && modeled && (!told || need == evOwn)) return false;
+    if (!linCmtEvKnown(r, need, (OPT(op, linCmtOriginMask) & (1 << r.cmt)) != 0)) return false;
     double keep, d;
     lck::doseMap(r, std::isnan(r.f) ? 1.0 : r.f, keep, d);
     f(r.cmt, keep);
@@ -2165,34 +2172,20 @@ static inline bool linCmtVarySame(const linCmtVary &v, const Eigen::Matrix<doubl
   return true;
 }
 
-// Move `v` to the parameters `th`, from the rows O as they were when the
-// parameters changed (NULL: the change moves with the dose, no difference).  A
-// relative difference below 1e-9 is the rounding of the scaled finite-difference
+// Move `v` to the parameters `th`; O: the rows as they were when the
+// parameters changed (NULL: the change moves with the dose).  A relative
+// difference below 1e-9 is the rounding of the scaled finite-difference
 // parameters, not a change.
-static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
-                                const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans,
-                                const double *O, int m) {
-  const int n = (int)th.size();
+static inline void linCmtVaryTo(linCmtVary &v, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, const double *O,
+                                int m) {
   if (v.have != 0.0 && linCmtVarySame(v, th)) return;
-  if (v.have != 0.0 && O != NULL) {
-    Eigen::Matrix<double, Eigen::Dynamic, 1> th0(n), a(m), d0(m), d1(m);
-    for (int k = 0; k < n; ++k) th0(k, 0) = v.th[k];
-    const Eigen::Matrix<double, Eigen::Dynamic, 2> g0 =
-      stan::math::macros2micros(th0, lc.ncmt_, trans), g1 =
-      stan::math::macros2micros(th, lc.ncmt_, trans);
-    const double none[RX_LINCMT_ORIGIN_MAX] = {0};
-    int rows = (int)v.rows;
-    for (int q = 0; q < m; ++q) {
-      for (int j = 0; j < m; ++j) a(j, 0) = O[q*RX_LINCMT_ORIGIN_MAX + j];
-      if (a.isZero(0.0)) continue;
-      lc.dAdt(a, g0, lc.oral0_ ? th0(n - 1, 0) : 0.0, none, d0);
-      lc.dAdt(a, g1, lc.oral0_ ? th(n - 1, 0) : 0.0, none, d1);
-      for (int j = 0; j < m; ++j) v.e[q*RX_LINCMT_ORIGIN_MAX + j] += d1(j, 0) - d0(j, 0);
-      rows |= 1 << q;
-    }
-    v.rows = (double)rows;
+  int rows = (int)v.rows;
+  for (int q = 0; v.have != 0.0 && O != NULL && q < m; ++q) {
+    const double *a = O + q*RX_LINCMT_ORIGIN_MAX;
+    if (std::any_of(a, a + m, [](double x) { return x != 0.0; })) rows |= 1 << q;
   }
-  for (int k = 0; k < n; ++k) v.th[k] = th(k, 0);
+  v.rows = (double)rows;
+  std::copy(th.data(), th.data() + th.size(), v.th);
   v.have = 1.0;
 }
 
@@ -2219,7 +2212,7 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   // before the doses are booked: one at the change is delayed under the new parameters.  The
   // passes of a steady state meet at an infusion's start or stop, which moves with the lag.
   if ((int)th.size() == 2*ncmt + oral0) {
-    linCmtVaryTo(lc, vary, th, trans, IND(ind, doSS) ? NULL : O, m);
+    linCmtVaryTo(vary, th, IND(ind, doSS) ? NULL : O, m);
   }
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
@@ -2237,9 +2230,6 @@ static inline int linCmtOriginStep(stan::math::linCmtStan &lc,
   for (int q = 0; q < m; ++q) {
     linCmtOriginCarryRow(lc, g, ka, O + q*st, linCmtOriginRateIdx(q, oral0), rate,
                          oral0, m);
-    if ((int)vary.rows & (1 << q)) {
-      linCmtOriginCarryRow(lc, g, ka, vary.e + q*st, -1, rate, oral0, m);
-    }
   }
   for (int k = 0; k < m; ++k) {
     linCmtOriginCarryRow(lc, g, ka, P + k*st, -1, rate, oral0, m);
@@ -2296,7 +2286,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
     b.varyOut = linCmtVary();
-    if ((int)th.size() == 2*ncmt + oral0) linCmtVaryTo(lc, b.varyOut, th, trans, O, m);
+    if ((int)th.size() == 2*ncmt + oral0) linCmtVaryTo(b.varyOut, th, O, m);
   } else if (sIn == 2) {
     // Poisoned by an earlier record whose origin could not be identified;
     // there is nothing to attribute the amounts to any more.
@@ -3346,27 +3336,16 @@ static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_
   v.lagMixed = IND(ind, linCmtOriginSeeded) == 0 ? -1 : linCmtBindGet(ind).lagMixed;
 }
 
-// What the dose-time reads add to -dA/dt for the rows in `mask` after a
-// parameter change: linCmtVary::e as of this record's own parameters, as the
-// concentration (out < 0) or an amount.  NA for a second-order read (they
-// differentiate -dA/dt itself) once one of the rows held an amount at a change.
-static inline double linCmtVaryRead(stan::math::linCmtStan &lc, linCmtOriginView &v,
-                                    int m, int mask, int out, int trans, bool second,
-                                    double p1, double v1, double p2, double p3,
-                                    double p4, double p5, double ka) {
+// Did one of the rows in `mask` hold an amount at a parameter change (linCmtVary), as of this record's own parameters?
+static inline bool linCmtVaried(stan::math::linCmtStan &lc, linCmtOriginView &v, int m, int mask,
+                                double p1, double v1, double p2, double p3, double p4, double p5, double ka) {
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (v.base == NULL || v.seeded != 1 || v.vary.have == 0.0 ||
       !linCmtFillTheta(th, lc.ncmt_, lc.oral0_, p1, v1, p2, p3, p4, p5, ka)) {
-    return 0.0;
+    return false;
   }
-  linCmtVaryTo(lc, v.vary, th, trans, v.base, m);
-  if (((int)v.vary.rows & mask) == 0) return 0.0;
-  if (second) return NA_REAL;
-  double sum = 0.0;
-  for (int q = 0; q < m; ++q) {
-    if (mask & (1 << q)) sum += v.vary.e[q*RX_LINCMT_ORIGIN_MAX + (out < 0 ? lc.oral0_ : out)];
-  }
-  return out < 0 ? sum/lc.getVc(th) : sum;
+  linCmtVaryTo(v.vary, th, v.base, m);
+  return ((int)v.vary.rows & mask) != 0;
 }
 
 // which1 = -9/-10 dispatch: find this row's decomposition and rate, then read
@@ -3391,10 +3370,8 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
   const double val = linCmtBorigin(lcb.lc, ind, op, v.O, v.seeded, v.rate, ncmt, oral0,
                                    which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
   if (which1 != -9 || !std::isfinite(val)) return val;
-  const int out = which2 % RX_LINCMT_ORIGIN_W2;
-  return val + linCmtVaryRead(lcb.lc, v, ncmt + oral0, 1 << (which2 / RX_LINCMT_ORIGIN_W2),
-                              out == RX_LINCMT_ORIGIN_CONC ? -1 : out, trans, false,
-                              p1, v1, p2, p3, p4, p5, ka);
+  const int q = which2 / RX_LINCMT_ORIGIN_W2;
+  return linCmtVaried(lcb.lc, v, ncmt + oral0, 1 << q, p1, v1, p2, p3, p4, p5, ka) ? NA_REAL : val;
 }
 
 // The lagged doses' state of a mixed regimen, lagged doses beside unlagged ones or initial
@@ -3491,10 +3468,8 @@ static double linCmtBoriginLag2(linB_t &lcb, rx_solving_options_ind *ind, rx_sol
   const int b = linCmtLagBlockOf(OPT(op, linCmtLagMask), m, q);
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
   if (b < 0 || !linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  const double val = linCmtBlag2Row(lcb.lc, v.O + q*RX_LINCMT_ORIGIN_MAX, v.LJ + b*m*7, v.rate, th, trans,
-                                    q, which1, out, k);
-  return val + linCmtVaryRead(lcb.lc, v, m, 1 << q, out == RX_LINCMT_ORIGIN_CONC ? -1 : out, trans, true,
-                              p1, v1, p2, p3, p4, p5, ka);
+  if (linCmtVaried(lcb.lc, v, m, 1 << q, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  return linCmtBlag2Row(lcb.lc, v.O + q*RX_LINCMT_ORIGIN_MAX, v.LJ + b*m*7, v.rate, th, trans, q, which1, out, k);
 }
 
 // The reads by compartment: which1 = -9 .. -11, and -17 / -18.
@@ -3542,8 +3517,7 @@ static double linCmtBlagQuery(linB_t &lcb, rx_solving_options_ind *ind, rx_solvi
   if (OPT(op, linCmtOriginMask) != 0 && std::isfinite(out)) {
     linCmtOriginView v;
     linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-    out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), which2, trans,
-                           which1 != -3, p1, v1, p2, p3, p4, p5, ka);
+    if (linCmtVaried(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   }
   return out;
 }
@@ -3598,7 +3572,8 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
 }
 
 // Where the decomposition does not give the dose-time derivative (NA: a replace, a multiply, ss = 2, a compartment
-// turned off): that of the jump rule, the sum of the lanes of alag() (-16) of the compartments that a -3 or -9 is about.
+// turned off, a parameter that changed under it): that of the jump rule, the sum of the lanes of alag() (-16) of the
+// compartments that a -3 or -9 is about.
 static double linCmtBlagLanes(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
                               int ncmt, int oral0, int which1, int which2, int trans, double p1, double v1, double p2,
                               double p3, double p4, double p5, double ka) {
@@ -4832,7 +4807,8 @@ static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, const linCmtBind &wsp, rx
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   // no advance yet, or none since a reset: the initial amount
-  const double a = wsp.seqRec < 0 || IND(ind, linCmtOriginIdx) == -1 ? linCmtOriginIni0(ind, RXS(rx, op), oral0) : IND(ind, linCmtSave)[oral0];
+  const bool ini = wsp.seqRec < 0 || IND(ind, linCmtOriginIdx) == -1;
+  const double a = ini ? linCmtOriginIni0(ind, RXS(rx, op), oral0) : IND(ind, linCmtSave)[oral0];
   return a / lc.getVc(th);
 }
 
@@ -5214,9 +5190,9 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   if (r.type < 0 || r.type == lck::DoseRec::RESET) return;
   const int c = r.cmt;
   const bool anyF = linCmtBetaAnyF(wsp, c, nE), mult = r.type == lck::DoseRec::MULT;
-  if (r.type >= lck::DoseRec::FIXED_RATE && r.type <= lck::DoseRec::STOP && anyF) wsp.etaValid = 0;
-  const bool told = !std::isnan(r.f);
-  if (mult && !told && (anyF || (OPT(op, linCmtOriginMask) & (1 << c)) != 0)) wsp.etaValid = 0;
+  const bool inf = r.type >= lck::DoseRec::FIXED_RATE && r.type <= lck::DoseRec::STOP, told = !std::isnan(r.f);
+  const bool modeled = anyF || (OPT(op, linCmtOriginMask) & (1 << c)) != 0;
+  if ((inf && anyF) || (mult && !told && modeled)) wsp.etaValid = 0;
   double keep, d, keep0, d0;
   lck::doseMap(r, 0.0, keep0, d0);
   lck::doseMap(r, 1.0, keep, d);
@@ -5224,8 +5200,9 @@ static inline void linCmtBetaEvent(linCmtBind &wsp, rx_solving_options_ind *ind,
   keep = keep0 + dk*(told ? r.f : 1.0);
   double *S1 = &wsp.etaS1[c*E], *S2 = &wsp.etaS2[c*E*E];
   const double *F1 = &wsp.etaF1[c*E], *F2 = &wsp.etaF2[c*E*E];
-  for (int a = 0; a < nE; a++) for (int b = 0; b < nE; b++)
-    S2[a*E + b] = keep*S2[a*E + b] + df*F2[a*E + b] + dk*(F1[a]*S1[b] + F1[b]*S1[a]);
+  for (int a = 0; a < nE; a++) {
+    for (int b = 0; b < nE; b++) S2[a*E + b] = keep*S2[a*E + b] + df*F2[a*E + b] + dk*(F1[a]*S1[b] + F1[b]*S1[a]);
+  }
   for (int a = 0; a < nE; a++) S1[a] = keep*S1[a] + df*F1[a];
 }
 
@@ -5385,7 +5362,7 @@ static inline void linCmtBetaAdvance(rx_solving_options_ind *ind, rx_solving_opt
   if (nE > 0 && wsp.etaValid) {
     lc.linCmtEtaConc(th, An[oral0], nE, E, cur.G, cur.GG,
                      wsp.etaS1.data(), wsp.etaS2.data(), wsp.etaC1.data(), wsp.etaC2.data());
-    if (from == idx) for (int i = 0; i < ncmt + oral0; i++) An[i] = linCmtOriginIni0(ind, op, i);  // nothing before it
+    if (from == idx) linCmtOriginIni(ind, op, ncmt + oral0, An);  // nothing before it
     linCmtBetaEvent(wsp, ind, op, idx, ncmt + oral0, nE, An);
   }
   // after the step has used the previous row's model

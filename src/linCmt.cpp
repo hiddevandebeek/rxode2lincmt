@@ -614,6 +614,7 @@ typedef struct linCmtBind_s {
   // carried), 1 yes, decided again at the first advance of each solve.
   double lagJ[RX_LINCMT_LAGJ_MAX] = {0};
   double lagJOut[RX_LINCMT_LAGJ_MAX] = {0};
+  int lagN = 0;  // the doubles of both in use
   int lagMixed = -1;
   linCmtVary vary, varyOut;
   int originFrom = -1; // record the decomposition is advanced from
@@ -1983,7 +1984,7 @@ static inline void linCmtOriginRollForward(rx_solving_options_ind *ind, linCmtBi
     memcpy(IND(ind, linCmtOrigin), IND(ind, linCmtOriginOut), sizeof(IND(ind, linCmtOrigin)));
     IND(ind, linCmtOriginSeeded) = IND(ind, linCmtOriginOutSeeded);
     memcpy(b.originP, b.originPOut, sizeof(b.originP));
-    memcpy(b.lagJ, b.lagJOut, sizeof(b.lagJ));
+    std::copy(b.lagJOut, b.lagJOut + b.lagN, b.lagJ);
     b.vary = b.varyOut;
   }
   b.originFrom = IND(ind, linCmtOriginIdx);
@@ -2247,7 +2248,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   // decided again at the first advance of each solve: the initial amounts can change with theta
   if (b.lagMixed < 0 || IND(ind, linCmtOriginSeeded) == 0) b.lagMixed = linCmtLagMixed(ind, op, m);
   double *lj = linCmtLagCarried(b.lagMixed, nj, ndiff) ? b.lagJOut : NULL;
-  memcpy(b.lagJOut, b.lagJ, sizeof(b.lagJOut));
+  b.lagN = nj*m*7;
+  std::copy(b.lagJ, b.lagJ + b.lagN, b.lagJOut);
   double *O = IND(ind, linCmtOriginOut);
   memcpy(O, IND(ind, linCmtOrigin), sizeof(IND(ind, linCmtOriginOut)));
   double *P = b.originPOut;
@@ -3212,7 +3214,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[w - 1] == 2.0) return 2;
   std::fill(O, O + st*st, 0.0);
-  std::fill(LJ, LJ + RX_LINCMT_LAGJ_MAX, 0.0);
+  std::fill(LJ, LJ + m*7*nj, 0.0);
   linCmtOriginPident(P);
   if (slot != NULL) {
     std::copy(slot, slot + m*st, O);
@@ -3225,7 +3227,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
   if (!linCmtWalkEvents(ind, op, start, idx, idx, m, evOwn, [&](int c, double keep) {
         linCmtOriginEvent(O, P, m, c, keep);
-        if (c < 0) std::fill(LJ, LJ + RX_LINCMT_LAGJ_MAX, 0.0);  // nothing lagged is left
+        if (c < 0) std::fill(LJ, LJ + m*7*nj, 0.0);  // nothing lagged is left
       })) {
     return 2;
   }

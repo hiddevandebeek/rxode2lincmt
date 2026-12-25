@@ -20,9 +20,7 @@ namespace lck {
   // `before` are the amounts the row was advanced from (the dose that rxode2 added is in them), `after` the amounts
   // the interval ended with (before the next dose), idx the record (observation) index.
   // A steady-state row that is solved again keeps its latest entry.
-  // A steady-state dose solved in closed form: its kind enters the record's zero-length row (dt = 0, after = the
-  // steady state), written when the next solve starts from it; trough: the extra advances rxode2 makes after it.
-  struct TapeSs { int on = 0, idx = -1, trough = 0; Rec rec; };
+  // A steady-state dose solved in closed form has a row of no length (dt = 0, after = the steady state).
   struct TapeRow {
     Rec rec;
     int idx;

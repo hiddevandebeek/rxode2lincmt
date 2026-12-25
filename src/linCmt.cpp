@@ -1959,18 +1959,21 @@ static inline void linCmtOriginCacheRow(rx_solving_options_ind *ind, int idx, in
   std::copy(P, P + m*RX_LINCMT_ORIGIN_MAX, slot + RX_LINCMT_ORIGIN_SLOTP(m));
 }
 
-// linCmtWalkShares() on the decomposition: compartment c of every row takes the
-// factor of its amount; a reset (c = -1) drops the rows and starts over.
-static inline void linCmtOriginEvent(double *O, double *P, int m, int c, double keep) {
+// linCmtWalkShares() on the decomposition: compartment c of every row, and of
+// what its dose-time derivative has beside -dA/dt, takes the factor of its
+// amount; a reset (c = -1) drops the rows and starts over.
+static inline void linCmtOriginEvent(double *O, double *P, linCmtVary &v, int m, int c, double keep) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   if (c < 0) {
     std::fill(O, O + st*m, 0.0);
     linCmtOriginPident(P);
+    v = linCmtVary();
     return;
   }
   for (int q = 0; q < m; ++q) {
     O[q*st + c] *= keep;
     P[q*st + c] *= keep;
+    v.e[q*st + c] *= keep;
   }
 }
 
@@ -2354,10 +2357,8 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   // a reset, replace or multiply record acts on the rows as on the amounts
   const int from = b.originFrom >= 0 ? b.originFrom : linCmtOriginStart(ind, idx);
   if (!linCmtWalkShares(ind, op, from, idx - 1, idx, m, evOwn, [&](int c, double keep) {
-        linCmtOriginEvent(O, P, m, c, keep);
-        if (c >= 0) return;
-        b.varyOut = linCmtVary();
-        if (sIn == 2) sIn = 1;
+        linCmtOriginEvent(O, P, b.varyOut, m, c, keep);
+        if (c < 0 && sIn == 2) sIn = 1;
       })) {
     sIn = 2;
   }
@@ -3289,21 +3290,20 @@ static inline int linCmtOriginCached(rx_solving_options_ind *ind, int i, int w, 
 // cached decomposition to build on, stays NA.  Writes the decomposition to O
 // and the initial-amount propagator to P (each RX_LINCMT_ORIGIN_MAX squared;
 // no advance since the cached record leaves the propagator as it was);
-// *base is the cached record's slot (NULL: none); returns the seeded state (0
-// or 2: NA).
+// B: the rows before those doses, vary: the cached record's; returns the seeded
+// state (0 or 2: NA).
 static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_options *op,
                                        int idx, int m, double *O, double *P,
-                                       double *LJ, int *lagMixed, const double **base) {
+                                       double *LJ, int *lagMixed, double *B, linCmtVary &vary) {
   const int st = RX_LINCMT_ORIGIN_MAX;
   const int nj = linCmtLagBlocks(OPT(op, linCmtLagMask), m);
   const int w = RX_LINCMT_ORIGIN_SLOTW(m, nj);
   *lagMixed = -1;
-  *base = NULL;
   if (OPT(op, linCmtOriginMask) == 0) return 0;
   bool reset;
   const int from = linCmtOriginCached(ind, idx, w, w - 1, &reset);
   const double *slot = linCmtOriginSlot(ind, from, w, 0);
-  *base = slot;
+  if (slot != NULL) memcpy((void*)&vary, slot + RX_LINCMT_ORIGIN_SLOTV(m), sizeof(vary));
   const bool first = reset || getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[w - 1] == 2.0) return 2;
@@ -3320,11 +3320,12 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   // the reset, replace and multiply records since the cached one
   const int start = from >= 0 ? from : linCmtOriginStart(ind, idx);
   if (!linCmtWalkShares(ind, op, start, idx, idx, m, evOwn, [&](int c, double keep) {
-        linCmtOriginEvent(O, P, m, c, keep);
+        linCmtOriginEvent(O, P, vary, m, c, keep);
         if (c < 0) std::fill(LJ, LJ + m*7*nj, 0.0);  // nothing lagged is left
       })) {
     return 2;
   }
+  std::copy(O, O + st*st, B);
   const double *A = getAdvan(idx);
   for (int j = 0; j < m; ++j) {
     double sum = linCmtOriginIniAmt(ind, op, P, m, j);
@@ -3366,7 +3367,7 @@ struct linCmtOriginView {
   int seeded, lagMixed;  // lagMixed: the row's decision (-1 not known)
   const double *base;    // the rows after the last advance, before the doses since (NULL: none)
   linCmtVary vary;       // as of that advance
-  double uO[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
+  double uO[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX], uB[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX] = {0};
   double uP[RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX];
   double uJ[RX_LINCMT_LAGJ_MAX];
 };
@@ -3382,8 +3383,10 @@ static inline void linCmtOriginViewCached(rx_solving_options_ind *ind, rx_solvin
   v.LJ = v.O == NULL ? NULL : v.O + RX_LINCMT_ORIGIN_SLOTJ(m);
   v.lagMixed = v.O == NULL ? -1 : (int)v.O[RX_LINCMT_ORIGIN_SLOTF(m)];
   v.base = v.O;
+  if (v.O != NULL) memcpy((void*)&v.vary, v.O + RX_LINCMT_ORIGIN_SLOTV(m), sizeof(v.vary));
   if (v.seeded != 0 || m <= 0 || m > RX_LINCMT_ORIGIN_MAX) return;
-  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, v.uJ, &v.lagMixed, &v.base);
+  v.seeded = linCmtOriginUnsolved(ind, op, idx, m, v.uO, v.uP, v.uJ, &v.lagMixed, v.uB, v.vary);
+  v.base = v.uB;
   v.O = v.uO;
   v.P = v.uP;
   v.LJ = v.uJ;
@@ -3400,7 +3403,6 @@ static inline void linCmtOriginViewFill(rx_solving_options_ind *ind, rx_solving_
   if (reQuery || tied) {
     const int m = ncmt + oral0;
     linCmtOriginViewCached(ind, op, idx, m, v);
-    if (v.base != NULL) memcpy((void*)&v.vary, v.base + RX_LINCMT_ORIGIN_SLOTV(m), sizeof(v.vary));
     return;
   }
   v.O = IND(ind, linCmtOriginOut);

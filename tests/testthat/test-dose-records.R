@@ -662,8 +662,14 @@ test_that("a lagged dose that a reset or a steady-state dose cancels before it a
   expect_equal(z$g, fd(om, "cl", "cp"), tolerance = 1e-5)
   expect_equal(z$h, fd(lm, "cl", "g"), tolerance = 1e-5)
   expect_false(anyNA(z$hp))
-  if ("tF" %in% names(p)) expect_equal(z$sF, fd(om, "tF", "cp"), tolerance = 1e-5)
-  if (lag) for (n in c("sL", "d3", "d9")) expect_equal(z[[n]], fd(om, "tL", "cp"), tolerance = 1e-5, info = n)
+  if ("tF" %in% names(p)) {
+    expect_equal(z$sF, fd(om, "tF", "cp"), tolerance = 1e-5)
+  }
+  if (lag) {
+    for (n in c("sL", "d3", "d9")) {
+      expect_equal(z[[n]], fd(om, "tL", "cp"), tolerance = 1e-5, info = n)
+    }
+  }
 }
 .drP2 <- c(cl = 0.4, v = 3, q = 0.5, vp = 4)
 
@@ -691,8 +697,10 @@ test_that("the dose sensitivities do not depend on the second derivatives read b
 test_that("a record that a steady-state dose cancels changes no derivative", {
   .drSkip("compOff")
   off <- .drRec(9, 2, cmt = "-central")
-  for (ss in 1:3) for (rate in c(0, 25)) {
-    .drAll(.drEv(off, .drDose(9, 50, rate, ss, 6), .drObs(10, 12)), "alag(central)=tL", c(.drP2, tL = 0.3))
+  for (ss in 1:3) {
+    for (rate in c(0, 25)) {
+      .drAll(.drEv(off, .drDose(9, 50, rate, ss, 6), .drObs(10, 12)), "alag(central)=tL", c(.drP2, tL = 0.3))
+    }
   }
 })
 
@@ -708,4 +716,20 @@ test_that("what was dosed before a compartment is turned off does not move with 
   .drSkip("compOff")
   e <- .drEv(.drDose(0), .drRec(4, 2, cmt = "-central"), .drDose(9), .drObs(2, 5, 8, 11, 15))
   .drAll(e, "alag(central)=tL", c(.drP2, tL = 0.9))
+})
+
+test_that("the lag reads follow a replace after a parameter changed under the dose", {
+  .drSkip()
+  e <- .drEv(.drDose(0), .drRec(5, 5, 30), .drObs(1, 3, 6.5, 9, 14))
+  e$WT <- c(1, 1.3, 0.8, 1.2, 0.7, 1.1)
+  p <- c(TCL = 0.4, v = 3, tL = 0.7)
+  l <- c("cl=TCL*WT", paste0("cp=", .drLin(-1, -1)), "alag(central)=tL")
+  m <- rxode2::rxode2(paste(c(l, paste0("d3=", .drLin(-3, -3)), paste0("d9=", .drLin(-9, 7))), collapse = "\n"))
+  o <- rxode2::rxode2("cl=TCL*WT\nd/dt(central)=-cl/v*central\ncp=central/v\nalag(central)=tL")
+  for (ci in c("locf", "nocb")) {
+    cp <- function(d) .drRun(o, replace(p, "tL", 0.7 + d), e, covsInterpolation = ci)$cp
+    z <- .drRun(m, p, e, covsInterpolation = ci)
+    expect_equal(z$d3, (cp(1e-4) - cp(-1e-4)) / 2e-4, tolerance = 1e-5)
+    expect_equal(z$d9, z$d3, tolerance = 1e-8)
+  }
 })

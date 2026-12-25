@@ -196,24 +196,14 @@ namespace {
     // never a NaN with success
     return allFinite(a->H, (size_t)q.m * q.m) && allFinite(a->p, q.m) ? 0 : 4;
   }
-  // a peripheral compartment that is fed and returns nothing (k21 = 0 or k31 = 0): no steady state, and no eigenbasis
-  // while central is turned off
-  bool fedSink(int ncmt, const lck::Micro<double>& m) {
-    return (ncmt > 1 && m.k12 != 0.0 && m.k21 == 0.0) || (ncmt > 2 && m.k13 != 0.0 && m.k31 == 0.0);
-  }
-  // a return far slower than the feed: the basis of the system with central turned off is then close to singular
-  bool slowReturn(int ncmt, const lck::Micro<double>& m) {
-    return (ncmt > 1 && m.k12 > 100.0 * m.k21) || (ncmt > 2 && m.k13 > 100.0 * m.k31);
-  }
   bool intervalsOk(const lck::DoseSeq& q) {
     return std::all_of(q.ss.begin(), q.ss.end(), [](const lck::DoseSs& k) { return k.ii > 0.0; });
   }
-  // refused: a steady state with such a compartment or with no interval, such a compartment while central is off
-  struct Sinks { bool refused, wide; };
-  Sinks sinks(const lck::AdjIn& in, const lck::DoseSeq& q, const lck::Micro<double>& m) {
-    bool held = false;
-    for (const lck::DoseSeg& a : q.seg) held = held || (a.off & 2) != 0;
-    return Sinks{!intervalsOk(q) || (fedSink(in.ncmt, m) && (!q.ss.empty() || held)), held && slowReturn(in.ncmt, m)};
+  // refused: a steady state with no interval, or beside a peripheral compartment that is fed and returns nothing
+  // (k21 = 0 or k31 = 0)
+  bool steadyOk(int ncmt, const lck::DoseSeq& q, const lck::Micro<double>& m) {
+    const bool sink = (ncmt > 1 && m.k12 != 0.0 && m.k21 == 0.0) || (ncmt > 2 && m.k13 != 0.0 && m.k31 == 0.0);
+    return intervalsOk(q) && (!sink || q.ss.empty());
   }
   // the same sweep in both cases: in double-double where the eigenbasis is close to singular
   template <int n> int obsRunN(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
@@ -222,9 +212,8 @@ namespace {
     lck::makeEig(lck::adjMicroD(in.ncmt, in.oral, in.trans, in.th), eig);
     // complex rates (a negative micro constant) have no real eigenbasis
     if (!allFinite(eig.mu, n) && !lck::closeEig(eig)) return 4;
-    const Sinks s = sinks(in, q, eig.mc);
-    if (s.refused) return 4;
-    const bool dd = n > 1 && (lck::closeEig(eig) || (s.wide && !lck::signedExchange(eig)));
+    if (!steadyOk(in.ncmt, q, eig.mc)) return 4;
+    const bool dd = n > 1 && lck::closeEig(eig);
     // the double-double eigenbasis takes no rate above 0, which a negative k10 gives
     if (dd && eig.mc.k10 < 0.0) return 4;
     if (dd) return obsRunF<n, lck::D2>(in, eig, q, row, end, a, got);
@@ -272,21 +261,15 @@ namespace {
     std::vector<int> row;     // [obs]: its step
     std::vector<double> end;  // [step]: the solve's central amount, NaN without a row
     std::vector<int> num;     // [record of ev]: its number among those of b, which has the doses of steady states too
-    void event(const lck::DoseRec& r) {
-      if (!std::isnan(r.f)) b.applied(r, r.f);  // the record's own f(), as the forward run has it
-      b.event(r);
-    }
     // what a steady state has due now
-    void due() { for (lck::DoseRec r; b.isDue(r);) event(r); }
+    void due() { for (lck::DoseRec r; b.isDue(r);) b.event(r); }
     void one(lck::DoseRec r) {
       num.push_back((int)b.records());
       if (r.type == lck::DoseRec::STEADY) {
-        const lck::SsDose& p = ss[r.on];
-        if (!std::isnan(p.r.f)) b.applied(p.r, p.r.f);
-        b.steady(p);
+        b.steady(ss[r.on]);
       } else if (r.type != lck::DoseRec::PUSHED) {
         if (r.on >= 0) r.on = num[r.on];
-        event(r);
+        b.event(r);
       }
       due();
     }

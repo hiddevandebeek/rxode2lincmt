@@ -453,7 +453,7 @@ namespace lck {
       compose(ce, k, e);
       compose(ch, k, h);
     }
-    // A step with compartments turned off (off: bit 0 depot, bit 1 central), whose rows and columns of the system are zero
+    // A step with compartments turned off (off: bit 0 depot, bit 1 central): their rows and columns are zero
     void held(double dt, const Ser3& rd, const Ser3& rc, int off) {
       const bool depot = oral && (off & 1), central = (off & 2) != 0;
       Ser3 ka, q, e, h;

@@ -420,8 +420,8 @@ static const double *linCmtNaBlock() {
 }
 
 // While rxode2 is asked for something it can evaluate the model's f(), alag(), rate() or dur(), which calls linCmtB()
-// again and leaves ind->_rxFlag at that evaluation; for a time it also leaves ind->cmt at the record's compartment.  Such
-// a call is no step of the solve (linCmtBsolveNo()), and the one that asks goes on as what it was.
+// again and leaves ind->_rxFlag at that evaluation; for a time it also leaves ind->cmt at the record's compartment.
+// Such a call is no step of the solve (linCmtBsolveNo()), and the one that asks goes on as what it was.
 static bool &linCmtAsks(rx_solving_options_ind *ind);
 struct linCmtAsk {
   rx_solving_options_ind *ind;

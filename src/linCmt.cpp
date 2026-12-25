@@ -4628,8 +4628,8 @@ static inline void linCmtTapeSsLag(const stan::math::linCmtStan::etaSs &ss, int 
   }
 }
 
-// An iterated steady state (ss, or the cycles made of one that stopped early): the cycle as it was made, the stages after
-// it, and the dose of the record itself
+// An iterated steady state (ss, or the cycles made of one that stopped early): the cycle as it was made, the stages
+// after it, and the dose of the record itself
 static inline bool linCmtTapeSsIterated(const stan::math::linCmtStan::etaSs &ss, int oral0, bool lagged,
                                         lck::Rec &k) {
   if (ss.cycle.size() > (size_t)lck::CYC_N) return false;
@@ -4685,8 +4685,8 @@ static bool linCmtTapeSsMade(linCmtBind &wsp, rx_solving_options_ind *ind, const
     linCmtTapeSsSame(k, th, w.before, w.after, n, oral0, wsp.tapeTrans);
 }
 
-// The amounts of the solve before and behind the steady-state record of row w.  Before: those at the end of its interval
-// (own: it has a row), else the previous record's or the initial ones
+// The amounts of the solve before and behind the steady-state record of row w.  Before: those at the end of its
+// interval (own: it has a row), else the previous record's or the initial ones
 static inline void linCmtTapeSsFound(const linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op,
                                      bool own, int n, lck::TapeRow &w) {
   const double *b = own ? wsp.tape.back().after : w.idx > 0 ? getAdvan(w.idx - 1) : NULL, *a = getAdvan(w.idx);
@@ -4694,9 +4694,9 @@ static inline void linCmtTapeSsFound(const linCmtBind &wsp, rx_solving_options_i
   std::copy(a, a + n, w.after);
 }
 
-// The row of a steady-state record, written once the next solve starts: no interval (dt = 0), its end the
-// amounts the solve had right behind the record, so an observation at the dose's time reads it.  It replaces the
-// record's own row (the advance to the dose) for ss = 1 and follows it where the amounts the record found matter.  Records at its time
+// The row of a steady-state record, written once the next solve starts: no interval (dt = 0), its end the amounts the
+// solve had right behind the record, so an observation at the dose's time reads it.  It replaces the record's own row
+// (the advance to the dose) for ss = 1 and follows it where the amounts the record found matter. Records at its time
 // act in the order of the solve: those behind it belong to the next row; those before a carried one (without an own
 // row) get a row of no length that ends with the solve's amounts before the steady state.
 static inline void linCmtTapeSsRow(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int n,

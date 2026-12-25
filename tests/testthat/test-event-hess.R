@@ -99,10 +99,10 @@ test_that("dose lag and bioavailability sensitivities follow the event records",
       (.solve(p + h)$cp - .solve(p - h)$cp) / 2e-6
     }
     expect_equal(r$dbio, .fd(2), tolerance = 1e-6, info = paste("evid", evid))
-    if (lag) {
+    if (lag || "doseSens" %in% .linCmtCapabilities()) {
       expect_equal(r$dlag, .fd(1), tolerance = 1e-6, info = paste("evid", evid))
     } else {
-      # the dose-time derivative does not follow a rewritten amount
+      # the decomposition's dose-time derivative does not follow a rewritten amount; the dose sensitivities do
       expect_true(all(is.na(r$dlag)))
     }
   }

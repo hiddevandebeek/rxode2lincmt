@@ -54,6 +54,9 @@ namespace lck {
   struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1, off = 0; };
   // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, is added to the amounts; what
   // it replaces has been dropped before.  arrive: the event that moves it in time (-1: none)
+  // A constant infusion is steady over an interval of any length; over a short one a compartment without exchange
+  // (q = 0) stays as empty as it is
+  constexpr double CONSTANT_II = 1e-12;
   struct DoseSs {
     double ii = 0.0;
     int c0 = 0, c1 = 0, arrive = -1;
@@ -272,7 +275,7 @@ namespace lck {
     // the steps and events of one interval, from its own clock and rates; k: where they are
     void interval(const SsDose& p, DoseSs& k) {
       const int cur0 = cur, held0 = held;
-      const double clock0 = clock, end = p.constant ? 1.0 : p.ii;  // a constant infusion: any length
+      const double clock0 = clock, end = p.constant ? CONSTANT_II : p.ii;
       const size_t n = inf.size();
       std::vector<Due> later;
       later.swap(due);
@@ -440,7 +443,7 @@ namespace lck {
         lanes(e, wc, lag, nullptr, d1, m1);
         break;
       case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
-      case DoseRec::ON: break;
+      case DoseRec::ON: e.d = r.amt; break;             // an initial amount, or nothing
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); due.clear(); break;
       case DoseRec::STOP: stopOf(r, e); break;
       default:

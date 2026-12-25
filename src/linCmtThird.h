@@ -722,8 +722,8 @@ namespace lck {
         }
       }
     }
-    // out[l][.] = sum_o w[l][o] C(o) with its derivatives; false: an amount that is not smooth here.  amounts (NULL: not
-    // wanted) [step]: the central one after every step up to the last observation
+    // out[l][.] = sum_o w[l][o] C(o) with its derivatives; false: an amount that is not smooth here.  amounts (NULL:
+    // not wanted) [step]: the central one after every step up to the last observation
     bool run(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW, double *out,
              std::vector<double> *amounts = nullptr) {
       mid = amounts;

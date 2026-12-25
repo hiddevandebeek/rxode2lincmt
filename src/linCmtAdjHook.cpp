@@ -439,13 +439,19 @@ namespace {
     return a->trans == 1 && order && a->nW > 0 && a->w && a->out && a->nLane <= lck::Ser3::MAXN;
   }
   // q: the events and steps; its lanes, the slots (those of in) first
-  // end: as in obsRunF()
+  // false: not smooth here, or the events do not give the solve's amounts (end, as in obsRunF())
+  bool thirdMixed(lck::ThirdMix& mix, const lck::DoseSeq& q, const std::vector<int>& row, const double *end,
+                  linCmtThirdArgs *a) {
+    if (end == nullptr) return mix.run(q, row, a->w, a->nW, a->out);
+    std::vector<double> y(end, end + q.seg.size());
+    return mix.run(q, row, a->w, a->nW, a->out, &y) && sameAmounts(y, end, q.iterated ? 1e-5 : 1e-8);
+  }
   int thirdRun(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end,
                linCmtThirdArgs *a) {
     static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
     static thread_local std::vector<double> M;
     double lam[3], ka;
-    for (const lck::DoseSs& k : q.ss) if (!(k.ii > 0.0)) return 4;
+    if (!intervalsOk(q)) return 4;
     if (!lck::thirdRates(in, lam, ka)) return 6;
     const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
     lck::ThirdRun run(in, lam, ka, kaSlot, rows);
@@ -454,9 +460,7 @@ namespace {
     const size_t nOut = (size_t)a->nW * alg.len;
     if (lck::thirdMixes(q, in)) {
       lck::ThirdMix mix(run, map, q.m > q.mk ? a->lane : nullptr, q.m > q.mk ? a->laneVal : nullptr);
-      std::vector<double> y(end, end + (end ? q.seg.size() : 0));
-      const bool ok = mix.run(q, row, a->w, a->nW, a->out, end ? &y : nullptr) && allFinite(a->out, nOut);
-      return ok && (!end || sameAmounts(y, end, q.iterated ? 1e-5 : 1e-8)) ? 0 : 6;
+      return thirdMixed(mix, q, row, end, a) && allFinite(a->out, nOut) ? 0 : 6;
     }
     M.assign((size_t)a->nW * in.ncmt * 16, 0.0);
     run.run(q, row, a->w, a->nW, M.data());
@@ -469,8 +473,10 @@ extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev,
                                linCmtThirdArgs *a) {
   a->why = 1;
   if (!thirdArgsOk(a)) return 0;
-  a->why = overTape(rows, nt, ev, nEv, ss, a, [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row,
-                                                 const double *end) { return thirdRun(in, q, row, end, a); });
+  const auto run = [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end) {
+    return thirdRun(in, q, row, end, a);
+  };
+  a->why = overTape(rows, nt, ev, nEv, ss, a, run);
   return a->why == 0;
 }
 

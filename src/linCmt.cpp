@@ -4312,7 +4312,9 @@ static inline int linCmtBrecord(const linCmtBind &wsp, rx_solving_options_ind *i
   if (!IND(ind, doSS)) return idx;
   const int solved = IND(ind, solvedIdx);
   if (solved != 0) return solved + 1;
-  return linCmtDoseOf(ind, IND(ind, ix)[0]).ss.any && !wsp.seqFirstDone ? 0 : 1;
+  // the first record is also finished once an interval behind it has been solved
+  const bool first = !wsp.seqFirstDone && wsp.seqRec <= 0;
+  return first && linCmtDoseOf(ind, IND(ind, ix)[0]).ss.any ? 0 : 1;
 }
 
 // The history of the solve before belongs to its parameters: start over.
@@ -4498,7 +4500,6 @@ static inline void linCmtBseqNote(linCmtBind &wsp, rx_solving_options_ind *ind,
     return;
   }
   const double *a = IND(ind, linCmtAlast) == NULL ? getAdvan(solved) : IND(ind, linCmtAlast);
-  if (!IND(ind, doSS) && idx > 0) wsp.seqFirstDone = true;  // an interval behind the first record
   wsp.sameStep = !linCmtBseqStep(wsp, ind, linCmtBrecord(wsp, ind, idx), a, getLinRate, m, oral0);
   if (!wsp.sameStep && !IND(ind, doSS) &&
       !(solved < (int)wsp.rateAfterHave.size() && wsp.rateAfterHave[solved])) {

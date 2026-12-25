@@ -14,7 +14,6 @@ namespace lck {
     int ncmt = 1, oral = 0, trans = 1;
     double th[7] = {0, 0, 0, 0, 0, 0, 0};  // slots in the theta layout
     int nLane = 0, lane[ADJ_MAXQ] = {0, 0, 0, 0, 0, 0, 0};
-    const std::vector<Rec> *rec = nullptr;
   };
 
   using AdjJet2 = stan::math::jet<ADJ_MAXQ, 2>;

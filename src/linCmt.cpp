@@ -417,6 +417,9 @@ struct LinCmtDoseList {
   void initial(int at) {
     for (lck::DoseRec r : ini) { r.at = at; rec.push_back(r); }
   }
+  std::vector<lck::SsDose> ss;             // the steady states (the adjoint)
+  std::vector<int> skip;                   // the raw records that belong to a steady state (linCmtFwdSsRead())
+  bool skips(int raw) const { return std::find(skip.begin(), skip.end(), raw) != skip.end(); }
 
   // the start of the infusion that the stop at sorted position `at` ends, by the solve's own pairing (infusions of
   // one rate can overlap, and a shorter one stops first); -1 without
@@ -479,17 +482,6 @@ struct LinCmtDoseList {
     rec.push_back(r);
     return true;
   }
-  // the m initial amounts and the records before sorted position `end`; false: as add()
-  bool all(rx_solving_options *op, int m, int end) {
-    for (int c = 0; c < m; ++c) {
-      const double v = linCmtOriginIni0(ind, op, c);
-      if (v != 0.0) ini.push_back(lck::DoseRec{-1, lck::DoseRec::ON, c, v, 0.0, -1});
-    }
-    initial(-1);
-    for (int j = 0; j < end; ++j)
-      if (!add(j, linCmtDoseOf(ind, IND(ind, ix)[j], OPT(op, linOffset)), op, m)) return false;
-    return true;
-  }
 };
 
 // The sensitivities to the dose parameters (which1 = -16): one tangent of the amounts per modeled f(), alag(), rate()
@@ -511,11 +503,6 @@ struct LinCmtDoseFwd {
   int at = -1, solved = -1;               // the record the state stands at, the last solved one
   int done = -1;                          // the last record whose own events have acted
   bool bad = false;                       // a record the list does not follow, or amounts that differ from the solve's
-  // steady state: the starts and stops still to come (at: DoseBuild::now()), and the records of the table they replace
-  // n of them, ii apart
-  struct Due { double at, len; lck::DoseRec r; double ii = 0.0, n = 1.0; };
-  std::vector<Due> due;
-  std::vector<int> skip;
   int trans = 1;
   double from = NAN, end = NAN;           // the last solved interval, on the solve's clock
   bool ss = false;                        // a steady state was seen: the records rxode2 pushed are its own
@@ -5646,11 +5633,9 @@ static int linCmtTapeObsRow(rx_solving_options_ind *ind, rx_solving_options *op,
   return 1;
 }
 
-// The rows of the subject's tape with those, and the row of a last steady-state dose no solve started from.  0, or why
-// it is refused.
+// The rows of the subject's tape with those.  0, or why it is refused.
 static int linCmtTapeObs(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int m, int central,
                          const int *obsRow, int nObs, std::vector<lck::TapeRow> &rows) {
-  if (wsp.tapeSs >= 0 && obsRow[nObs - 1] > wsp.tapeSs) linCmtTapeSsRow(wsp, ind, op, m, central);
   size_t k = 0;    // the next row of the solve
   int added = 0;   // the last row is no row of the solve: the next one drops what follows it
   bool bad = wsp.tapeBad != 0;
@@ -5690,26 +5675,29 @@ template <class Args> static bool linCmtDoseLanes(const Args *a) {
 // records come apart, up to the last observation.
 template <class Args>
 static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
-                         int (*run)(const void *, int, const lck::DoseRec *, int, Args *)) {
+                         int (*run)(const void *, int, const lck::DoseRec *, int, const lck::SsDose *, Args *)) {
   a->why = 1;
   const int m = a->ncmt + a->oral;
   if (m < 1 || m > lck::TAPE_N || (a->oral & ~1) != 0 || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
   linCmtBind &wsp = linCmtBindGet(ind);
   rx_solving_options *op = RXS(getRxSolve_(), op);
+  if (wsp.tapeSs >= 0 && a->obsRow[a->nObs - 1] > wsp.tapeSs) linCmtTapeSsRow(wsp, ind, op, m, a->oral);
   if (!linCmtDoseLanes(a)) {
     static thread_local std::vector<lck::TapeRow> rows;
     a->why = linCmtTapeObs(wsp, ind, op, m, a->oral, a->obsRow, a->nObs, rows);
-    return a->why == 0 ? run(rows.data(), (int)rows.size(), NULL, 0, a) : 0;
+    return a->why == 0 ? run(rows.data(), (int)rows.size(), NULL, 0, NULL, a) : 0;
   }
   // a record the tape does not follow, or no tape
-  a->why = wsp.tapeBad || wsp.tapeSs >= 0 || _lcDoseRec == NULL ? 4 : 3;
+  a->why = wsp.tapeBad || _lcDoseRec == NULL ? 4 : 3;
   if (a->why == 4 || wsp.tape.empty()) return 0;
   LinCmtDoseList l{ind, {}, {}, true};
-  if (!l.all(op, m, a->obsRow[a->nObs - 1])) { a->why = 4; return 0; }
+  if (!linCmtFwdAll(l, wsp, op, m, a->oral, a->obsRow[a->nObs - 1])) { a->why = 4; return 0; }
   l.rec.reserve(1);  // never NULL: that is the sweep without dose parameters
-  return run(wsp.tape.data(), (int)wsp.tape.size(), l.rec.data(), (int)l.rec.size(), a);
+  return run(wsp.tape.data(), (int)wsp.tape.size(), l.rec.data(), (int)l.rec.size(),
+             l.ss.data(), a);
 }
-extern "C" int linCmtAdjObsTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, linCmtAdjObsArgs *a);
+extern "C" int linCmtAdjObsTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                                linCmtAdjObsArgs *a);
 extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   return linCmtTapeRun(ind, a, linCmtAdjObsTape);
 }

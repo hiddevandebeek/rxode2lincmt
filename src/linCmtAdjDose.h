@@ -52,11 +52,11 @@ namespace lck {
   enum { STILL = 4 };                                   // nothing flows
   // a steady state (ss: its number, -1 without), the events [e0, e1), then a step of dt at rates b
   struct DoseSeg { double dt = 0.0; int b = 0, e0 = 0, e1 = 0, ss = -1, off = 0; };
-  // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, is added to the amounts; what
-  // it replaces has been dropped before.  arrive: the event that moves it in time (-1: none)
   // A constant infusion is steady over an interval of any length; over a short one a compartment without exchange
   // (q = 0) stays as empty as it is
   constexpr double CONSTANT_II = 1e-12;
+  // The periodic state of an interval of length ii, the steps [c0, c1) of DoseSeq::cyc, is added to the amounts; what
+  // it replaces has been dropped before.  arrive: the event that moves it in time (-1: none)
   struct DoseSs {
     double ii = 0.0;
     int c0 = 0, c1 = 0, arrive = -1;

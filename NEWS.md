@@ -37,7 +37,8 @@
   FOCEi gradient needs, from one forward and one backward pass over a tape of the
   solved intervals.  One to three compartments, with or without a depot, every
   dosing record, turned-off compartments and initial amounts; `f()`, `alag()`,
-  `rate()` and `dur()` can be parameters next to the kernel's.  Zero, equal and
+  `rate()` and `dur()` can be parameters next to the kernel's, also at a steady
+  state, whose doses and stops then move with them.  Zero, equal and
   nearly equal rates are served in double-double arithmetic by the same sweep.
   Every steady state is read from the solve's own record of it: closed forms, a
   dose that follows after a fixed lag (`ss = 1` and `2`), the iterated ones (a

@@ -50,8 +50,8 @@ RXLC_HOST_FNS(LC_FT_)
 #define LC_FE_(n, r, a) extern lcHostFn_##n _lcHost_##n;
 RXLC_HOST_FNS(LC_FE_)
 
-/* rxode2 can evaluate the model's f(), alag(), rate() or dur() here, which leaves ind->_rxFlag at that (4 to 7): the call
-   the time is asked in goes on as what it was */
+/* rxode2 can evaluate the model's f(), alag(), rate() or dur() here, which leaves ind->_rxFlag at that (4 to 7): the
+   call the time is asked in goes on as what it was */
 static inline double getTime(int idx, rx_solving_options_ind *ind) {
   const int flag = IND(ind, _rxFlag);
   const double t = _lcHost_getTime(idx, ind);

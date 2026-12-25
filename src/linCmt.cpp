@@ -591,6 +591,8 @@ typedef struct linCmtBind_s {
   // pushed into its interval, and the passes of a steady state.
   int seqSolved = -1, seqRec = -1, seqSs = 0, seqDoSS = 0;
   bool asks = false;  // rxode2 is being asked something (linCmtAsk)
+  // linCmtDoseScan() of the first scanN doses, once per solve (linCmtDosed()); -1: not yet
+  int scanN = -1, scanMask = 0, scanUnsplit = 0;
   // The solve everything here is of (linCmtBsolveNo())
   unsigned int solveNo = 0;
   // This call repeats the advance the one before started (linCmtBseqStep()), for example
@@ -744,6 +746,17 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
 }
 
 static bool &linCmtAsks(rx_solving_options_ind *ind) { return linCmtBindGet(ind).asks; }
+
+// linCmtDoseScan(), read again only when rxode2 has pushed doses, or at every call without the solves' number
+static inline int linCmtDosed(rx_solving_options_ind *ind, rx_solving_options *op, int *unsplit = NULL) {
+  linCmtBind &b = linCmtBindGet(ind);
+  if (b.scanN != IND(ind, ndoses) || _lcIndSolveNo == NULL) {
+    b.scanMask = linCmtDoseScan(ind, op, &b.scanUnsplit);
+    b.scanN = IND(ind, ndoses);
+  }
+  if (unsplit != NULL) *unsplit = b.scanUnsplit;
+  return b.scanMask;
+}
 
 // rxode2 calls this both to reset the subject's state at a steady-state solve
 // and, after linCmtFreeInd(), to release it.  A reset drops what belongs to one row: the
@@ -1718,7 +1731,7 @@ static inline bool linCmtBlagGate(stan::math::linCmtStan &lc, int nAmt,
     return true;
   }
   int unsplit;
-  const int dosed = linCmtDoseScan(ind, op, &unsplit);
+  const int dosed = linCmtDosed(ind, op, &unsplit);
   // Does this individual's regimen actually satisfy the one-shared-delay
   // assumption the -dA/dt identity rests on (nlmixr2/rxode2#1237)?  Which
   // compartments carry a modeled alag() is model information
@@ -2150,7 +2163,7 @@ static inline void linCmtOriginCarryRow(stan::math::linCmtStan &lc,
 // nonzero initial amount (neither moves with the lag, so the lag reads need the lagged doses'
 // own amounts and Jacobian)?
 static inline int linCmtLagMixed(rx_solving_options_ind *ind, rx_solving_options *op, int m) {
-  const int dosed = linCmtDoseScan(ind, op);
+  const int dosed = linCmtDosed(ind, op);
   const int lm = OPT(op, linCmtLagMask);
   if (lm == 0 || (dosed & lm) == 0) return 0;
   if ((dosed & ~lm) != 0) return 1;
@@ -2440,7 +2453,7 @@ static inline bool linCmtOriginDecode(stan::math::linCmtStan &lc, const double *
 static inline bool linCmtOriginFollows(rx_solving_options_ind *ind,
                                        rx_solving_options *op, bool doseTime) {
   int unsplit;
-  linCmtDoseScan(ind, op, &unsplit);
+  linCmtDosed(ind, op, &unsplit);
   // the amounts follow a replace or multiply; their dose-time derivative does
   // not (the amounts it discards moved with the delay too)
   return doseTime ? unsplit == 0 : (unsplit & 2) == 0;
@@ -4383,6 +4396,7 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
   std::fill(wsp.hessHave.begin(), wsp.hessHave.end(), (unsigned char)0);
   wsp.hessCur = -1;
   wsp.hessLast = -1;
+  wsp.scanN = -1;
   wsp.hessUnsupported = -1;
   wsp.hessSs = -1;
   for (linCmtBind::iv_s &x : wsp.iv) x.have = x.off = x.haveAfter = 0;
@@ -4891,8 +4905,7 @@ static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, const linCmtBind &wsp, rx
   double out;
   if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) && linCmtBread(lcb, which1, which2, &out)) return out;
   if (which1 != -1 || which2 != -1) return NA_REAL;
-  stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
-  Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
+  Eigen::Matrix<double, Eigen::Dynamic, 1> th(2*ncmt + oral0);
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   // of a finished record its own amount; no advance yet, or none since a reset: the initial one
   const int idx = IND(ind, idx);
@@ -4901,7 +4914,8 @@ static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, const linCmtBind &wsp, rx
   if (idx >= 0 && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) save = getAdvan(idx);
   const bool ini = wsp.seqRec < 0 || IND(ind, linCmtOriginIdx) == -1;
   const double a = ini ? linCmtOriginIni0(ind, op, oral0) : save[oral0];
-  return a / lc.getVc(th);
+  if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return a / lcb.lc.getVc(th);
+  return a / stan::math::linCmtStan(ncmt, oral0, trans, true, linCmtNormal, 0).getVc(th);
 }
 
 // linCmtB() past the value memo: sentinels and reads, a reshape, the thin

@@ -418,14 +418,37 @@ static const double *linCmtNaBlock() {
   return blk;
 }
 
-// rxode2's own account of the dosing record at sorted position at (_lcDoseRec, -1 without).  It evaluates the model's
-// f(), which leaves ind->_rxFlag at that: the call this is asked in goes on as what it was.
+// While rxode2 is asked for something it can evaluate the model's f(), alag(), rate() or dur(), which calls linCmtB()
+// again and leaves ind->_rxFlag at that evaluation.  Such a call is no step of the solve (linCmtBsolveNo()), and the
+// one that asks goes on as what it was.
+static bool &linCmtAsks(rx_solving_options_ind *ind);
+struct linCmtAsk {
+  rx_solving_options_ind *ind;
+  const int flag;
+  const bool was;
+  explicit linCmtAsk(rx_solving_options_ind *i) : ind(i), flag(IND(i, _rxFlag)), was(linCmtAsks(i)) {
+    linCmtAsks(ind) = true;
+  }
+  ~linCmtAsk() {
+    linCmtAsks(ind) = was;
+    IND(ind, _rxFlag) = flag;
+  }
+  linCmtAsk(const linCmtAsk&) = delete;
+  linCmtAsk& operator=(const linCmtAsk&) = delete;
+};
+
+// the time of raw record raw
+static inline double linCmtTime(rx_solving_options_ind *ind, int raw) {
+  const linCmtAsk ask(ind);
+  return getTime(raw, ind);
+}
+
+// rxode2's own account of the dosing record at sorted position at (_lcDoseRec, -1 without), *f its f()
 static inline int linCmtTold(rx_solving_options_ind *ind, int at, double *f) {
   *f = NA_REAL;
   if (_lcDoseRec == NULL) return -1;
-  const int flag = IND(ind, _rxFlag), rec = _lcDoseRec(ind, at, f);
-  IND(ind, _rxFlag) = flag;
-  return rec;
+  const linCmtAsk ask(ind);
+  return _lcDoseRec(ind, at, f);
 }
 
 // What the solve did with the dosing record at sorted position at, as rxode2 tells it: 1 applied, *f its f(); 0 not
@@ -602,6 +625,7 @@ typedef struct linCmtBind_s {
   // then the advance being taken.  One record can take several: the pieces between doses rxode2
   // pushed into its interval, and the passes of a steady state.
   int seqSolved = -1, seqRec = -1, seqSs = 0, seqDoSS = 0;
+  bool asks = false;  // rxode2 is being asked something (linCmtAsk)
   // The solve everything here is of (linCmtBsolveNo())
   unsigned int solveNo = 0;
   // This call repeats the advance the one before started (linCmtBseqStep()), for example
@@ -757,6 +781,8 @@ static inline __attribute__((always_inline)) linCmtBind &linCmtBindGet(rx_solvin
   }
   return *((linCmtBind*)(IND(ind, linCmtBind)));
 }
+
+static bool &linCmtAsks(rx_solving_options_ind *ind) { return linCmtBindGet(ind).asks; }
 
 // rxode2 calls this both to reset the subject's state at a steady-state solve
 // and, after linCmtFreeInd(), to release it.  A reset drops what belongs to one row: the
@@ -2250,11 +2276,12 @@ static inline void linCmtVaryTo(stan::math::linCmtStan &lc, linCmtVary &v,
   v.have = 1.0;
 }
 
-// The same of a decomposition that may be lost (its state is 2): the rows are not known then, nor is the difference
+// The same where the rows are not known (seeded 2: a lost decomposition; the solve of an added steady state, whose
+// passes are not what the amounts there do): neither is what a change adds, or has added before
 static inline void linCmtVaryOf(stan::math::linCmtStan &lc, linCmtVary &v,
                                 const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O, int m,
                                 int seeded) {
-  if (seeded == 2 && v.have != 0.0 && !linCmtVarySame(v, th)) {
+  if (seeded == 2 && v.have != 0.0 && (v.rows != 0.0 || !linCmtVarySame(v, th))) {
     std::fill(v.e, v.e + RX_LINCMT_ORIGIN_MAX*RX_LINCMT_ORIGIN_MAX, NA_REAL);
     v.rows = (double)((1 << m) - 1);
     O = NULL;
@@ -2262,12 +2289,16 @@ static inline void linCmtVaryOf(stan::math::linCmtStan &lc, linCmtVary &v,
   linCmtVaryTo(lc, v, th, trans, O, m);
 }
 
+static inline int linCmtSsKind(rx_solving_options_ind *ind, int idx);
+
 // For an advance, before the doses are booked: one at the change is delayed under the new parameters.  The
 // passes of a steady state meet at an infusion's start or stop, which moves with the lag; its closed form starts over.
-static inline void linCmtVaryStep(stan::math::linCmtStan &lc, rx_solving_options_ind *ind, linCmtVary &v,
+static inline void linCmtVaryStep(stan::math::linCmtStan &lc, rx_solving_options_ind *ind, int idx, linCmtVary &v,
                                   const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int trans, const double *O,
                                   int m, int seeded) {
-  if (IND(ind, linSS) != 0) v = linCmtVary();
+  const bool ss = IND(ind, linSS) != 0;
+  if ((ss || IND(ind, doSS)) && linCmtSsKind(ind, idx) == 2) seeded = 2;
+  else if (ss) v = linCmtVary();
   if ((int)th.size() == 2*lc.ncmt_ + lc.oral0_) linCmtVaryOf(lc, v, th, trans, IND(ind, doSS) ? NULL : O, m, seeded);
 }
 
@@ -2362,7 +2393,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
       })) {
     sIn = 2;
   }
-  linCmtVaryStep(lc, ind, b.varyOut, th, trans, O, m, sIn);
+  linCmtVaryStep(lc, ind, idx, b.varyOut, th, trans, O, m, sIn);
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
   } else if (sIn == 2) {
@@ -2740,7 +2771,7 @@ static inline double linCmtBtransition(linB_t &lcb, rx_solve *rx,
   if (IND(ind, doSS)) {
     dt = IND(ind, tout) - IND(ind, tprior);
   } else {
-    dt = idx > 0 ? _t - getTime(IND(ind, ix)[idx - 1], ind) : 0.0;
+    dt = idx > 0 ? _t - linCmtTime(ind, IND(ind, ix)[idx - 1]) : 0.0;
   }
   lcb.lc.setDt(dt);
   lcb.lc.setRate(const_cast<double*>(linCmtBcarryRate(ind, op, idx)));
@@ -3315,7 +3346,7 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   const int from = linCmtOriginCached(ind, idx, w, w - 1, &reset);
   const double *slot = linCmtOriginSlot(ind, from, w, 0);
   if (slot != NULL) memcpy((void*)&vary, slot + RX_LINCMT_ORIGIN_SLOTV(m), sizeof(vary));
-  const bool first = reset || getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
+  const bool first = reset || linCmtTime(ind, IND(ind, ix)[idx]) == linCmtTime(ind, IND(ind, ix)[0]);
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[w - 1] == 2.0) return 2;
   std::fill(O, O + st*st, 0.0);
@@ -3647,7 +3678,7 @@ static double linCmtBssPart(linB_t &lcb, linCmtBind &wsp, rx_solving_options_ind
   const double x = J(row, col);
   if (kind == 1 || idx == 0) return x;
   // added: less what the interval before it ended in
-  if (getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[idx - 1], ind)) {
+  if (linCmtTime(ind, IND(ind, ix)[idx]) == linCmtTime(ind, IND(ind, ix)[idx - 1])) {
     lcb.lc.restoreJacTo(getAdvan(idx - 1), J);
     return x - J(row, col);
   }
@@ -4421,8 +4452,7 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
 
 // Start over when rxode2's number of the subject's solve is another one than that of what is kept: the first thing a
 // call does.  false: the call is no step of the solve -- rxode2 only looks at the rates of a steady state (number 0),
-// evaluates them at a dose it pushed itself, which has no record (idx < 0), or evaluates f(), alag(), rate() or dur()
-// (_rxFlag 4 to 7), also when it is asked what a dose got (linCmtApplied()).
+// evaluates them at a dose it pushed itself, which has no record (idx < 0), or answers a question (linCmtAsk).
 static inline bool linCmtBsolveNo(linCmtBind &wsp, rx_solving_options_ind *ind) {
   if (_lcIndSolveNo != NULL) {
     const unsigned int no = _lcIndSolveNo(ind);
@@ -4433,8 +4463,7 @@ static inline bool linCmtBsolveNo(linCmtBind &wsp, rx_solving_options_ind *ind) 
       linCmtBpubHess(wsp);
     }
   }
-  const int flag = IND(ind, _rxFlag);
-  return (IND(ind, idx) >= 0 || IND(ind, doSS)) && (flag < 4 || flag > 7);
+  return (IND(ind, idx) >= 0 || IND(ind, doSS)) && !wsp.asks;
 }
 
 // With an rxode2 that does not number the solves: has it started a new one since the last call?  It marks
@@ -5133,9 +5162,13 @@ static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, const linCmtBind &wsp, rx
   stan::math::linCmtStan lc(ncmt, oral0, trans, true, linCmtNormal, 0);
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
-  // no advance yet, or none since a reset: the initial amount
+  // of a finished record its own amount; no advance yet, or none since a reset: the initial one
+  const int idx = IND(ind, idx);
+  const double *save = IND(ind, linCmtSave);
+  rx_solving_options *op = RXS(rx, op);
+  if (idx >= 0 && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) save = getAdvan(idx);
   const bool ini = wsp.seqRec < 0 || IND(ind, linCmtOriginIdx) == -1;
-  const double a = ini ? linCmtOriginIni0(ind, RXS(rx, op), oral0) : IND(ind, linCmtSave)[oral0];
+  const double a = ini ? linCmtOriginIni0(ind, op, oral0) : save[oral0];
   return a / lc.getVc(th);
 }
 

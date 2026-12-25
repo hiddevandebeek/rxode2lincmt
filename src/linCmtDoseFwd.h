@@ -245,7 +245,7 @@ static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::S
   const bool model = p.r.type == lck::DoseRec::MODEL_RATE || p.r.type == lck::DoseRec::MODEL_DUR;
   const int stop = linCmtFwdStopOf(ind, at, start, whI);
   if (stop < 0) return false;
-  p.len = getTime(stop, ind) - getTime(start, ind);
+  p.len = linCmtTime(ind, stop) - linCmtTime(ind, start);
   if (model) p.r.rate = -getDose(ind, stop);
   l.skip.push_back(stop);
   if (p.lagged) l.skip.push_back(start);
@@ -290,7 +290,7 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options
   if (p.constant) return linCmtFwdSsConstant(linCmtFwdSolved(b, j), oral, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, linCmtDoseOf(ind, raw).cmt, rec.whI, p.r.amt) : raw;
   if (p.r.type == lck::DoseRec::STOP || start < 0 || !(p.ii > 0.0) || !R_FINITE(p.ii)) return false;
-  p.lag = p.lagged ? getTime(start, ind) - getTime(raw, ind) : 0.0;
+  p.lag = p.lagged ? linCmtTime(ind, start) - linCmtTime(ind, raw) : 0.0;
   if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
   return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
 }
@@ -437,7 +437,7 @@ static inline void linCmtFwdEnd(LinCmtDoseFwd &d) {
 // from the record before sorted record idx to idx, by the event table; 0 for the first record and at one time
 static inline double linCmtFwdSpan(rx_solving_options_ind *ind, int idx) {
   if (idx <= 0) return 0.0;
-  const double t = getTime(IND(ind, ix)[idx], ind), from = getTime(IND(ind, ix)[idx - 1], ind);
+  const double t = linCmtTime(ind, IND(ind, ix)[idx]), from = linCmtTime(ind, IND(ind, ix)[idx - 1]);
   return isSameTime(t, from) ? 0.0 : t - from;  // as the solve
 }
 
@@ -573,12 +573,12 @@ static bool linCmtFwdTie(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_
   LinCmtDoseFwd &d = b.fwd;
   if (idx <= d.at) return false;
   const int *ix = IND(ind, ix);
-  const double t = getTime(ix[idx], ind);
-  if (t != getTime(ix[std::max(d.at, 0)], ind)) {
+  const double t = linCmtTime(ind, ix[idx]);
+  if (t != linCmtTime(ind, ix[std::max(d.at, 0)])) {
     // the solve steps no interval up to a reset: its rows are read from the reset, which leaves nothing of before
     int j = idx;
-    while (j > d.at && getTime(ix[j], ind) == t && getEvid(ind, ix[j]) != 3) --j;
-    if (j <= d.at || getTime(ix[j], ind) != t) return false;
+    while (j > d.at && linCmtTime(ind, ix[j]) == t && getEvid(ind, ix[j]) != 3) --j;
+    if (j <= d.at || linCmtTime(ind, ix[j]) != t) return false;
   }
   linCmtFwdEnd(d);
   linCmtFwdTo(b, ind, op, idx, o);

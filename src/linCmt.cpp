@@ -583,8 +583,8 @@ typedef struct linCmtBind_s {
   } etaEntry;
   // How the solve found each record's steady state (linCmtBssRecord()), the one source of its second derivatives
   // (linCmtBssSolve()).  state 0 none, 1 the calls of a closed form, 2 iterated: the last whole cycle and what
-  // followed it, with the amounts it ended in; of an iteration the cycles made (turns), each with the amounts it started
-  // from (its bolus among them), the time before it and its stages (kinds: the different ones; an infusion longer than
+  // followed it, with the amounts it ended in; of an iteration the cycles made (turns), each with the amounts it
+  // started from (its bolus among them), the time before it and its stages (kinds: the different ones; an infusion longer than
   // its interval takes some cycles to overlap), how long the whole ones took (span), and the amounts' Jacobian at the
   // first (startJ).
   struct ssRec_s {
@@ -3570,10 +3570,10 @@ static inline void linCmtBssKeepJ(const linB_t &lcb, linCmtBind &wsp,
 static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_options_ind *ind, int idx) {
   linCmtBssKeepJ(lcb, wsp, ind, idx);
   const int at = wsp.ssRecIdx;
-  if (!IND(ind, doSS) || at < 0 || at >= (int)wsp.ssRec.size() || wsp.ssRec[at].state != 2) return;
+  if (!IND(ind, doSS) || at < 0 || at >= (int)wsp.ssRec.size() || wsp.ssRec[at].state == 0) return;
   linCmtBind::ssRec_s &rec = wsp.ssRec[at];
   for (int i = 0; i < 4 && i < lcb.fx.size(); i++) rec.end[i] = lcb.fx(i);
-  rec.ss.seq.back().dt = lcb.lc.dt_;  // beside ODEs a call can stop within the step: the last one has it all
+  if (rec.state == 2) rec.ss.seq.back().dt = lcb.lc.dt_;  // beside ODEs a call can stop within the step: the last has all
 }
 
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
@@ -3871,8 +3871,8 @@ static inline void linCmtSsTurn(linCmtBind::ssRec_s &rec, double from) {
   seq.clear();
 }
 
-// A cycle starts from the m amounts a.  Those of an earlier one: rxode2 went back to it (its accelerated iteration found
-// no steady state), so what came after that one led nowhere.
+// A cycle starts from the m amounts a.  Those of an earlier one: rxode2 went back to it (its accelerated iteration
+// found no steady state), so what came after that one led nowhere.
 static inline void linCmtSsTurnFrom(linCmtBind::ssRec_s &rec, const double *a, int m) {
   size_t i = 0;
   while (i < rec.turns.size() && !linCmtSameBitsN(rec.turns[i].a, a, m)) ++i;
@@ -3881,6 +3881,20 @@ static inline void linCmtSsTurnFrom(linCmtBind::ssRec_s &rec, const double *a, i
   linCmtBind::ssRec_s::turn_s t = {{0.0, 0.0, 0.0, 0.0}, rec.span, -1};
   std::copy(a, a + m, t.a);
   rec.turns.push_back(t);
+}
+
+// An iteration takes a step from the amounts a at the time `from` of its clock
+static inline void linCmtSsTurns(const stan::math::linCmtStan &lc, linCmtBind::ssRec_s &rec, double from,
+                                 const double *a) {
+  linCmtSsTurn(rec, from);
+  if (rec.turns.empty()) lc.restoreJacTo(a, rec.startJ);
+  if (rec.ss.seq.empty()) linCmtSsTurnFrom(rec, a, lc.ncmt_ + lc.oral0_);
+}
+
+// Has rxode2 dropped the closed form it asked for?  The next call does not start from its amounts then (it iterates for
+// a dose below zero, whose closed form it does not take)
+static inline bool linCmtSsDropped(const linCmtBind::ssRec_s &rec, const double *a, int m) {
+  return rec.state == 1 && rec.ss.seq.size() == 1 && !linCmtSameBitsN(a, rec.end, m);
 }
 
 // Record a call of a steady state's solution (linCmtBind::ssRec): a closed form starts it, a later call at the same
@@ -3897,7 +3911,7 @@ static inline void linCmtBssRecord(const stan::math::linCmtStan &lc, linCmtBind 
   }
   if ((int)wsp.ssRec.size() <= idx) wsp.ssRec.resize(idx + 1);
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
-  if (idx != wsp.ssRecIdx || closed) {
+  if (idx != wsp.ssRecIdx || closed || linCmtSsDropped(rec, a, lc.ncmt_ + oral0)) {
     rec.ss = stan::math::linCmtStan::etaSs();
     rec.state = closed ? 1 : 2;
     rec.turns.clear();
@@ -3907,11 +3921,7 @@ static inline void linCmtBssRecord(const stan::math::linCmtStan &lc, linCmtBind 
   if (IND(ind, linSS) == linCmtSsBolus) { rec.ss.cmt = IND(ind, linSSbolusCmt); rec.ss.amt = IND(ind, linSSvar); }
   wsp.ssRecIdx = idx;
   lcSsStage st = linCmtSsStage(ind, dt, r, oral0, off, theta);
-  if (rec.state == 2) {
-    linCmtSsTurn(rec, st.from);
-    if (rec.turns.empty()) lc.restoreJacTo(a, rec.startJ);
-    if (rec.ss.seq.empty()) linCmtSsTurnFrom(rec, a, lc.ncmt_ + oral0);
-  }
+  if (rec.state == 2) linCmtSsTurns(lc, rec, st.from, a);
   st.dose = rec.state == 1 || rec.ss.seq.empty();
   rec.ss.seq.push_back(st);
 }
@@ -4140,6 +4150,21 @@ static inline bool linCmtBhessEntry(linCmtBind &wsp, rx_solving_options_ind *ind
   return wsp.hessFrom != -3;
 }
 
+// The derivatives S0 and H0 (zeros so far) of the amounts that steady-state record idx found, in the directions dir.
+// false: not known, or not needed (neither added nor iterated)
+static bool linCmtBhessFound(const stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solving_options_ind *ind,
+                             rx_solving_options *op, int idx, bool added, int *dir, double *S0, double *H0) {
+  const bool iterated = idx < (int)wsp.ssRec.size() && wsp.ssRec[idx].state == 2;
+  if (!(added || iterated) || !linCmtBhessEntry(wsp, ind, op, idx, lc.ncmt_, lc.oral0_)) return false;
+  const int m = lc.ncmt_ + lc.oral0_, n = 2*lc.ncmt_ + lc.oral0_;
+  const double *H = linCmtBhessPrev(wsp);
+  if (H != NULL) std::copy(H, H + (size_t)m*n*n, H0);
+  for (int k = lc.hessIndices(dir); iterated && k-- > 0;) {
+    for (int i = 0; i < m; ++i) S0[(size_t)i*n + dir[k]] = wsp.ssRec[idx].startJ(i, dir[k]);
+  }
+  return true;
+}
+
 // The Hessians of the steady state that was being solved, once it is complete: the second derivatives of
 // linCmtBssSolve() in the directions of the parameters, plus those before the record for an added one (ss = 2).  The
 // concentration's follow from the amounts at a read (hessCen, linCmtBhessRestore()).
@@ -4156,19 +4181,12 @@ static void linCmtBhessSs(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solvi
     Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, 1> >(wsp.hessTheta, n);
   double A[4];
   const bool added = linCmtSsKind(ind, idx) == 2;
-  // the derivatives of the amounts it found
-  const bool iterated = idx < (int)wsp.ssRec.size() && wsp.ssRec[idx].state == 2;
-  const bool found = (added || iterated) && linCmtBhessEntry(wsp, ind, op, idx, ncmt, oral0);
-  const double *H = found ? linCmtBhessPrev(wsp) : NULL;
   std::vector<double> S0((size_t)m*n, 0.0), H0((size_t)m*n*n, 0.0);
-  if (H != NULL) std::copy(H, H + H0.size(), H0.begin());
-  for (int k = lc.hessIndices(dir); found && iterated && k-- > 0;) {
-    for (int i = 0; i < m; ++i) S0[(size_t)i*n + dir[k]] = wsp.ssRec[idx].startJ(i, dir[k]);
-  }
+  const bool found = linCmtBhessFound(lc, wsp, ind, op, idx, added, dir, S0.data(), H0.data());
   const bool ok = linCmtBssSolve(lc, wsp, ind, op, idx, th, n, n, G.data(), GG.data(), NULL, NULL, A, S1.data(),
                                  S2.data(), found ? S0.data() : NULL, H0.data()) && (found || !added);
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
-  for (size_t k = 0; ok && k < S2.size(); k++) slot[k] = S2[k] + (added ? H0[k] : 0.0);
+  for (size_t k = 0; ok && k < S2.size(); k++) slot[k] = S2[k] + (double)added*H0[k];
   wsp.hessHave[idx] = ok ? 1 : 2;
   wsp.hessCen[idx] = NAN;
   wsp.hessLast = idx;
@@ -5263,8 +5281,8 @@ static inline void linCmtBetaSsStep(stan::math::linCmtStan &lc, linCmtBind &wsp,
   for (size_t i = 0; i < S2n.size(); i++) S2n[i] = keep*S2n[i] + S2s[i];
 }
 
-// The amounts a steady-state record finds (An, S1n, S2n), after its interval.  false: not known, which only an added one
-// and an iteration that stopped early need
+// The amounts a steady-state record finds (An, S1n, S2n), after its interval.  false: not known, which only an added
+// one and an iteration that stopped early need
 static inline bool linCmtBetaFound(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solving_options_ind *ind,
                                    rx_solving_options *op, int idx, int from, double dt, int nE, bool added,
                                    const lcEtaModel &cur, double *An, std::vector<double> &S1n,

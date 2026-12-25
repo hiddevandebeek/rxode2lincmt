@@ -583,10 +583,10 @@ typedef struct linCmtBind_s {
   } etaEntry;
   // How the solve found each record's steady state (linCmtBssRecord()), the one source of its second derivatives
   // (linCmtBssSolve()).  state 0 none, 1 the calls of a closed form, 2 iterated: the last whole cycle and what
-  // followed it, with the amounts it ended in; of an iteration the cycles made (turns), each with the amounts it
-  // started from (its bolus among them), the time before it and its stages (kinds: the different ones; an infusion longer than
-  // its interval takes some cycles to overlap), how long the whole ones took (span), and the amounts' Jacobian at the
-  // first (startJ).
+  // followed it, with the amounts it ended in.  Of an iteration also the cycles made (turns), each with the amounts it
+  // started from (its bolus among them), the time before it and its stages (kinds: the different ones; an infusion
+  // longer than its interval takes some cycles to overlap), how long the whole ones took (span), and the amounts'
+  // Jacobian at the first (startJ).
   struct ssRec_s {
     struct turn_s { double a[4], span; int kind; };
     std::vector<turn_s> turns;
@@ -3573,7 +3573,7 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
   if (!IND(ind, doSS) || at < 0 || at >= (int)wsp.ssRec.size() || wsp.ssRec[at].state == 0) return;
   linCmtBind::ssRec_s &rec = wsp.ssRec[at];
   for (int i = 0; i < 4 && i < lcb.fx.size(); i++) rec.end[i] = lcb.fx(i);
-  if (rec.state == 2) rec.ss.seq.back().dt = lcb.lc.dt_;  // beside ODEs a call can stop within the step: the last has all
+  if (rec.state == 2) rec.ss.seq.back().dt = lcb.lc.dt_;  // beside ODEs a call can stop within it
 }
 
 // Sentinel reads and carry calls (which1/which2 not both -1).  These assume
@@ -3893,7 +3893,8 @@ static inline void linCmtSsTurns(const stan::math::linCmtStan &lc, linCmtBind::s
 
 // Has rxode2 dropped the closed form it asked for?  The next call does not start from its amounts then (it iterates for
 // a dose below zero, whose closed form it does not take)
-static inline bool linCmtSsDropped(const linCmtBind::ssRec_s &rec, const double *a, int m) {
+static inline bool linCmtSsDropped(const linCmtBind::ssRec_s &rec, bool closed, const double *a, int m) {
+  if (closed) return true;                // for a new one
   return rec.state == 1 && rec.ss.seq.size() == 1 && !linCmtSameBitsN(a, rec.end, m);
 }
 
@@ -3911,7 +3912,7 @@ static inline void linCmtBssRecord(const stan::math::linCmtStan &lc, linCmtBind 
   }
   if ((int)wsp.ssRec.size() <= idx) wsp.ssRec.resize(idx + 1);
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
-  if (idx != wsp.ssRecIdx || closed || linCmtSsDropped(rec, a, lc.ncmt_ + oral0)) {
+  if (idx != wsp.ssRecIdx || linCmtSsDropped(rec, closed, a, lc.ncmt_ + oral0)) {
     rec.ss = stan::math::linCmtStan::etaSs();
     rec.state = closed ? 1 : 2;
     rec.turns.clear();

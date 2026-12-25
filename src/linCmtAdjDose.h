@@ -300,7 +300,7 @@ namespace lck {
         e.drop[r.cmt] = 1.0 - F * r.amt; m1[DOSE_F] = one * r.amt;
         lanes(e, wc, lag, nullptr, d1, m1);
         break;
-      case DoseRec::OFF: e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: rxode2 does not lag it
+      case DoseRec::OFF: e.d = r.amt; e.drop[r.cmt] = 1.0; off(r.cmt); break;  // at its data time: no alag()
       case DoseRec::ON: break;
       case DoseRec::RESET: std::fill(e.drop, e.drop + 4, 1.0); off(-1); break;
       case DoseRec::STOP: stopOf(r, e); break;

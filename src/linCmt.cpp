@@ -3423,8 +3423,7 @@ static double linCmtBlag2Row(stan::math::linCmtStan &lc, const double *row, cons
                              int out, int k) {
   const int m = lc.ncmt_ + lc.oral0_;
   typedef Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> RowJ;
-  const Eigen::Matrix<double, Eigen::Dynamic, 1> a = Eigen::Map<const Eigen::Matrix<double,
-                        Eigen::Dynamic, 1> >(row, m);
+  const Eigen::VectorXd a = Eigen::Map<const Eigen::VectorXd>(row, m);
   const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J = Eigen::Map<const RowJ>(lj, m, 7);
   if (!J.allFinite()) return NA_REAL;
   double rl[RX_LINCMT_ORIGIN_MAX];

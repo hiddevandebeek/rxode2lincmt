@@ -370,6 +370,9 @@ typedef struct linCmtBind_s {
   // step, and whether that one was part of a steady-state solve
   int hessLastAdv = -1, hessSolved = -1, hessInSS = 0;
   int rateIdx = -1; // record whose interval's rate linCmtBcacheRate() cached last
+  // records the solve did not advance to whose cached rate is the one in force
+  // after their event (cached by the solve's calc_lhs pass)
+  std::vector<unsigned char> rateAfter;
   // Set by linCmtFreeInd(): the subject is being released, not reset.
   int finalFree = 0;
   // The parameters of the last second-order step: the quadratic carry
@@ -484,6 +487,7 @@ extern "C" void linCmtBindFree(rx_solving_options_ind *ind) {
       keep.etaS1.swap(b->etaS1); keep.etaS2.swap(b->etaS2);
       keep.etaC1.swap(b->etaC1); keep.etaC2.swap(b->etaC2);
       keep.etaF1.swap(b->etaF1); keep.etaF2.swap(b->etaF2);
+      keep.rateAfter.swap(b->rateAfter);
       keep.solveTh.swap(b->solveTh); keep.solveThHave.swap(b->solveThHave);
       memcpy(keep.etaPprev, b->etaPprev, sizeof(keep.etaPprev));
       keep.etaGprev.swap(b->etaGprev); keep.etaGGprev.swap(b->etaGGprev);
@@ -2797,9 +2801,9 @@ static inline void linCmtOriginRestart(rx_solving_options_ind *ind, rx_solving_o
 // cached decomposition to build on, stays NA.  Writes the decomposition to O
 // and the initial-amount propagator to P (each RX_LINCMT_ORIGIN_MAX squared;
 // no advance since the cached record leaves the propagator as it was) and
-// *rateIdx the record whose cached rate
-// applies here: the next advanced one, whose rate is the one in force after
-// this time's events (-1: none); returns the seeded state (0 or 2: NA).
+// *rateIdx the record whose cached rate applies here: this one when the solve
+// cached it, else the next advanced one, whose rate is the one in force after
+// this time's events unless a dose arrives in between (-1: none); returns the seeded state (0 or 2: NA).
 static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_options *op,
                                        int idx, int m, double *O, double *P,
                                        int *rateIdx, linCmtOriginExt &X, double *D) {
@@ -2812,9 +2816,14 @@ static inline int linCmtOriginUnsolved(rx_solving_options_ind *ind, rx_solving_o
   const bool first = getTime(IND(ind, ix)[idx], ind) == getTime(IND(ind, ix)[0], ind);
   if (slot == NULL && !first) return 0;
   if (slot != NULL && slot[m*st] == 2.0) return 2;
-  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : INT_MAX;
-  *rateIdx = linCmtOriginCached(ind, idx + 1, 1, n, w, m*st);
-  if (*rateIdx < 0) *rateIdx = from;
+  const std::vector<unsigned char> &after = linCmtBindGet(ind).rateAfter;
+  if (idx < (int)after.size() && after[idx]) {
+    *rateIdx = idx;
+  } else {
+    const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : INT_MAX;
+    *rateIdx = linCmtOriginCached(ind, idx + 1, 1, n, w, m*st);
+    if (*rateIdx < 0) *rateIdx = from;
+  }
   std::fill(O, O + st*st, 0.0);
   linCmtOriginPident(P);
   if (slot != NULL) {
@@ -2884,7 +2893,7 @@ static inline double linCmtBoriginQuery(linB_t &lcb, rx_solving_options_ind *ind
     if (seeded == 1 && linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) {
       linCmtOriginEnter(lcb.lc, ind, op, stan::math::macros2micros(th, ncmt, trans), ka,
                         oral0, mOrig, D, rate, xCur.last >= 0.0 ? (int)xCur.last : 0,
-                        max2(rateIdx, idx), unsolved, xCur);
+                        rateIdx == idx ? idx + 1 : max2(rateIdx, idx), unsolved, xCur);
     }
   }
   if (which1 == -11) {
@@ -2961,7 +2970,12 @@ static inline void linCmtBcacheRate(rx_solving_options_ind *ind, rx_solving_opti
   if (OPT(op, numLin) > 0 && (IND(ind, doSS) ||
                               (IND(ind, solvedIdx) < idx &&
                                (IND(ind, _rxFlag) != 11 || linCmtBindGet(ind).rateIdx != idx)))) {
-    linCmtBindGet(ind).rateIdx = idx;
+    linCmtBind &b = linCmtBindGet(ind);
+    b.rateIdx = idx;
+    if (OPT(op, linCmtOriginMask) != 0 && idx >= 0) {
+      if ((int)b.rateAfter.size() <= idx) b.rateAfter.resize(idx + 1, 0);
+      b.rateAfter[idx] = !IND(ind, doSS) && IND(ind, _rxFlag) == 11;
+    }
     double *rslot = linCmtBRateSlot(ind, idx, OPT(op, numLin), 1);
     if (rslot != NULL) std::copy(r, r + OPT(op, numLin), rslot);
   }

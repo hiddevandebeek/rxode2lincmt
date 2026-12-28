@@ -71,6 +71,8 @@
   length `F` changes; for a steady-state infusion longer than its interval; and
   when the parameters change with time.  A stop that ends one of several
   running rate infusions gives `NA`, as the kernel cannot tell them apart.
+  A record at the time of another one uses the infusion rate in force there,
+  not that of the interval after it.
 - The second derivatives (`which1 = -20` and `-21`) start over at a reset
   record (EVID 3 or 4); they carried the curvature from before it.  They are
   kept for the records before a steady-state infusion, which read 0.

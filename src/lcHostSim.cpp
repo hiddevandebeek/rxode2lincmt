@@ -158,6 +158,8 @@ struct lcSim {
         evid[i] = lcSimEvid(doseCmt[i], inf);
         dose[i] = inf ? doseRate[i] : doseAmt[i];
         idose.push_back(i);
+      } else if (doseCmt[i] == -2) {
+        evid[i] = 3; // a reset
       }
     }
   }
@@ -302,7 +304,11 @@ struct lcSim {
     if (i > 0) std::copy(yp - neq, yp, yp);
     ind.idx = i;
     bool ssInf = setupSs(i, yp);
-    if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
+    if (doseCmt[i] == -2) {
+      // back to the initial amounts, all infusions off
+      std::copy(inits.begin(), inits.end(), yp);
+      std::fill(infRate.begin(), infRate.end(), 0.0);
+    } else if (t[i] != xp || ss[i] != 0) advance(i, xp, yp, val);
     if (!ssInf) applyDose(i, yp, false);
     if (lhsInSolve) {
       ind._rxFlag = 11;

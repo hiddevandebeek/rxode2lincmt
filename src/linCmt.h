@@ -1516,6 +1516,46 @@ namespace stan {
         else hessPass<7>(theta0, Hlast, quadCarry, idx, q, fx, Jout, Hout, HcOut);
       }
 
+      // Adds the Hessian of dA / Vc, for a parameter-free amount dA, to HcOut.
+      void linCmtDoseHess(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
+                          double dA, double *HcOut) {
+        int idx[7];
+        const int q = hessIndices(idx);
+        if (q <= 3) doseHessPass<3>(theta0, dA, idx, q, HcOut);
+        else if (q <= 5) doseHessPass<5>(theta0, dA, idx, q, HcOut);
+        else doseHessPass<7>(theta0, dA, idx, q, HcOut);
+      }
+
+      // The theta-only jets of a second-order pass, rebuilt when theta changes.
+      template <int NM>
+      ThetaCtx<stan::math::jet2<NM> >&
+      hessCtxAt(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0, const int *idx, int q) {
+        int n = ncmt_*2 + oral0_;
+        ThetaCtx<stan::math::jet2<NM> >& cx = hessCtx<NM>();
+        ctxKeyBegin();
+        ctxKey_.push_back(q);
+        for (int a = 0; a < q; a++) ctxKey_.push_back(idx[a]);
+        for (int i = 0; i < n; i++) ctxKey_.push_back(theta0(i));
+        if (ctxStale(cx)) hessCtxBuild<NM>(theta0, idx, q);
+        return cx;
+      }
+
+      template <int NM>
+      void doseHessPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
+                        double dA, const int *idx, int q, double *HcOut) {
+        typedef stan::math::jet2<NM> jet2t;
+        const int n = ncmt_*2 + oral0_;
+        jet2t cp = jet2t(dA) / hessCtxAt<NM>(theta0, idx, q).vc;
+        for (int a = 0; a < q; a++) {
+          for (int b = a; b < q; b++) {
+            const int k = idx[a], l = idx[b];
+            const double h = cp.h_[jet2t::at(a, b)];
+            HcOut[k + l*n] += h;
+            if (k != l) HcOut[l + k*n] += h;
+          }
+        }
+      }
+
       template <int NM>
       void hessPass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& theta0,
                     const double *Hlast, bool quadCarry, const int *idx, int q,
@@ -1527,7 +1567,7 @@ namespace stan {
         int n = ncmt_*2 + oral0_;
         Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> J;
         restoreJacTo(&A_[0], J);
-        ThetaCtx<jet2t>& cx = hessCtx<NM>();
+        ThetaCtx<jet2t>& cx = hessCtxAt<NM>(theta0, idx, q);
         Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret = cx.ret;
         Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ypf = cx.yp;
         ret.resize(m);
@@ -1536,11 +1576,6 @@ namespace stan {
         Jout = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>::Zero(m, n);
         std::fill(Hout, Hout + (size_t)m*n*n, 0.0);
         if (HcOut != NULL) std::fill(HcOut, HcOut + (size_t)n*n, 0.0);
-        ctxKeyBegin();
-        ctxKey_.push_back(q);
-        for (int a = 0; a < q; a++) ctxKey_.push_back(idx[a]);
-        for (int i = 0; i < n; i++) ctxKey_.push_back(theta0(i));
-        if (ctxStale(cx)) hessCtxBuild<NM>(theta0, idx, q);
         hessCarryYp<NM>(J, Hlast, quadCarry, idx, q, ypf);
         linCmtKernel<jet2t>(cx.dp, ypf, ret, &cx.pc);
         for (int c = 0; c < m; c++) fx(c) = ret(c).v_;

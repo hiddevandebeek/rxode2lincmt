@@ -2,7 +2,7 @@
 # linCmtA()/linCmtB() on stand-in solver structs (no rxode2).
 #
 # ev: data.frame(time, cmt, amt, rate) -- cmt is the linCmt state (0 = depot
-# when oral, else central), -1 for an observation; theta: one row of
+# when oral, else central), -1 for an observation, -2 for a reset; theta: one row of
 # (p1, v1, p2, p3, p4, p5, ka) per record, or one vector for every record.
 .hsTheta <- function(theta, n) {
   if (is.matrix(theta)) {

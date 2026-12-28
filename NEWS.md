@@ -66,6 +66,17 @@
 
 ## Bug fixes
 
+- The derivatives by a dose compartment's bioavailability and lag (`linCmtB()`
+  `which1 = -10` and `-9`) are right for an infusion given by rate, whose
+  length `F` changes; for a steady-state infusion longer than its interval; and
+  when the parameters change with time.  A stop that ends one of several
+  running rate infusions gives `NA`, as the kernel cannot tell them apart.
+- The second derivatives (`which1 = -20` and `-21`) start over at a reset
+  record (EVID 3 or 4); they carried the curvature from before it.  They are
+  kept for the records before a steady-state infusion, which read 0.
+- The concentration's second derivatives (`which1 = -21`) include a dose into
+  the central compartment at the record itself.
+
 - The eta-space carry (`linCmtB()` `which1 = -30 .. -39`) read the wrong
   derivatives from the first record after an infusion's stop when a parameter
   changed within the subject: the rate cache for the stop row was overwritten

@@ -142,6 +142,12 @@
   take the infusion rate in force after the record's own events; at the time of a
   reset nothing from before it is used (#58).
 
+- `linCmtB(which1 = -10)`, the read of a modeled `f()`, is right for infusions
+  given by their rate, whose length `f()` changes, with any rxode2.  Where it
+  cannot follow the regimen (a steady-state infusion given by its rate, one of
+  several running ones that stops, `ss = 2`) it takes `-16`, and is `NA`
+  without it; it gave a wrong number before (#107).
+
 - After a parameter changes between records, `-3` and `-9` keep the parameters
   under which each dose was delayed; `-12` to `-14` are `NA` from such a change on
   while lagged doses are in the system (#58).

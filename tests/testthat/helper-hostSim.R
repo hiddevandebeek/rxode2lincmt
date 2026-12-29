@@ -2,7 +2,7 @@
 # linCmtA()/linCmtB() on stand-in solver structs (no rxode2).
 #
 # ev: data.frame(time, cmt, amt, rate) -- cmt is the linCmt state (0 = depot
-# when oral, else central), -1 for an observation, -2 for a reset; theta: one row of
+# when oral, else central), -1 for an observation; theta: one row of
 # (p1, v1, p2, p3, p4, p5, ka) per record, or one vector for every record.
 .hsTheta <- function(theta, n) {
   if (is.matrix(theta)) {
@@ -32,7 +32,10 @@
   forwardMax = 2L,
   inits = numeric(0),
   opInits = numeric(0),
-  hostIni = TRUE
+  hostIni = TRUE,
+  steps = matrix(0, 0, 11),
+  before = NULL,
+  between = NULL
 ) {
   .n <- nrow(ev)
   if (is.null(ss)) {
@@ -65,7 +68,10 @@
     as.integer(forwardMax),
     as.double(inits),
     as.double(opInits),
-    hostIni
+    hostIni,
+    matrix(as.double(steps), ncol = 11),
+    if (!is.null(before)) .hsTheta(before, .n),
+    if (!is.null(between)) as.integer(between)
   )
 }
 
@@ -158,4 +164,19 @@
     },
     numeric(nrow(ev))
   )
+}
+
+# steady state at the first record, then observations from it
+.hsSsCase <- function(type, oral0) {
+  .ev <- data.frame(time = c(0, 1, 2, 4, 8, 12), cmt = -1L, amt = 0, rate = 0)
+  .ss <- data.frame(type = c(type, rep(0L, 5)), tau = c(12, rep(0, 5)), var = 0, cmt = 0L)
+  if (type == 3L) {
+    .ss$var[1] <- 100
+  } else {
+    # the infusion's rate is live in InfusionRate while the steady state is solved
+    .ev$cmt[1] <- oral0
+    .ev$rate[1] <- 25
+    .ss$var[1] <- 2
+  }
+  list(ev = .ev, ss = .ss)
 }

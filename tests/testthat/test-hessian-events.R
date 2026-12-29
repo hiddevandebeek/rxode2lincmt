@@ -20,7 +20,7 @@
 test_that("the second derivatives start over at a reset", {
   .ev <- data.frame(
     time = c(0, 3, 6, 6.5, 7, 9, 12),
-    cmt = c(0, -1, -2, -1, 0, -1, -1),
+    cmt = c(0, -1, -3, -1, 0, -1, -1),
     amt = c(100, 0, 0, 0, 80, 0, 0),
     rate = 0
   )

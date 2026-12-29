@@ -2110,6 +2110,7 @@ static inline void linCmtFixedStop(rx_solving_options_ind *ind, int raw, int on,
 
 // The start or stop (sorted record j) of a fixed-rate infusion into compartment rec.cmt, on linCmtFixed.
 static inline void linCmtFixedInf(rx_solving_options_ind *ind, int j, const linCmtDose &rec, int ri, linCmtFixed &x) {
+  if (ri < 0) return;  // no rate feeds a peripheral compartment
   const int raw = IND(ind, ix)[j], q = rec.cmt;
   const bool model = rec.whI != EVIDF_INF_RATE;
   const bool start = model ? rec.whI == EVIDF_MODEL_RATE_ON : getDose(ind, raw) > 0.0;
@@ -3856,7 +3857,9 @@ static double linCmtBlagQuery(linB_t &lcb, rx_solving_options_ind *ind, rx_solvi
   if (OPT(op, linCmtOriginMask) != 0 && std::isfinite(out)) {
     linCmtOriginView v;
     linCmtOriginViewFill(ind, op, idx, ncmt, oral0, v);
-    out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, OPT(op, linCmtLagMask), which2, trans,
+    // no modeled lag: a delay the caller gives every dose (linCmtBdoseTime())
+    const int lagged = OPT(op, linCmtLagMask), mask = lagged != 0 ? lagged : (1 << (ncmt + oral0)) - 1;
+    out += linCmtVaryRead(lcb.lc, v, ncmt + oral0, mask, which2, trans,
                            which1 != -3, p1, v1, p2, p3, p4, p5, ka);
   }
   return out;
@@ -3873,6 +3876,7 @@ static double linCmtBssPart(linB_t &lcb, linCmtBind &wsp, rx_solving_options_ind
                             rx_solving_options *op, int idx, int ncmt, int oral0, int which2) {
   const int m = linCmtCarryM(ncmt, oral0);
   if (m == 0 || which2 < 0 || which2 / m >= 2*ncmt + oral0) return NA_REAL;
+  if (lcb.lc.ncmt_ != ncmt || lcb.lc.oral0_ != oral0) return NA_REAL;  // the Jacobian has the kernel's shape
   const int kind = linCmtSsKind(ind, idx), row = which2 % m, col = which2 / m;
   // while the record is being solved its steady state is not in getAdvan() yet
   if (kind == 0 || IND(ind, doSS) || (IND(ind, solvedIdx) < idx && IND(ind, _rxFlag) != 11)) return 0.0;
@@ -3917,7 +3921,8 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
 static double linCmtBdoseLanes(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_solving_options_ind *ind, int idx,
                               int ncmt, int oral0, int which1, int which2, int trans, double p1, double v1, double p2,
                               double p3, double p4, double p5, double ka) {
-  if (which1 == -3 ? !linCmtBlagWhich2Ok(which1, which2, ncmt + oral0, 0) : which2 < 0) return NA_REAL;
+  if (which1 == -3 ? !linCmtBlagWhich2Ok(which1, which2, ncmt + oral0, 0) :
+      which2 < 0 || which2 / RX_LINCMT_ORIGIN_W2 >= ncmt + oral0) return NA_REAL;
   const int mask = which1 == -3 ? OPT(RXS(rx, op), linCmtLagMask) : 1 << which2 / RX_LINCMT_ORIGIN_W2;
   const int out = which1 == -3 && which2 == -3 ? RX_LINCMT_ORIGIN_CONC : which2 % RX_LINCMT_ORIGIN_W2;
   const int kind = which1 == -10 ? lck::DOSE_F : lck::DOSE_LAG;
@@ -5137,24 +5142,39 @@ static double linCmtBrow(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   return val;
 }
 
+// linCmtBread() before the first advance, or none since a reset: of the initial amounts, which no parameter moves.
+static double linCmtBreadIni(rx_solving_options_ind *ind, rx_solving_options *op, int ncmt, int oral0, int which1,
+                             int which2, int trans, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th) {
+  const int m = ncmt + oral0, n = 2*ncmt + oral0;
+  if (which1 >= m || which2 >= n) return NA_REAL;
+  if (which1 >= 0) return which2 == -2 ? linCmtOriginIni0(ind, op, which1) : 0.0;
+  Eigen::VectorXd a(m), Jg(n);
+  for (int c = 0; c < m; ++c) a(c) = linCmtOriginIni0(ind, op, c);
+  stan::math::linCmtStan(ncmt, oral0, trans, true, linCmtNormal, 0).getJacCp(Eigen::MatrixXd::Zero(m, n), a, th, Jg);
+  return Jg(which2);
+}
+
 // A call that is no step of the solve (linCmtBsolveNo(), linCmtBnoAdvance()) changes nothing.  A read of the row
-// standing in the thread slot is answered from it, the value with the concentration of the amounts just solved, and
-// any other read, which would need a step, with NA.
+// standing in the thread slot is answered from it if it is this individual's, the value with the concentration of the
+// amounts just solved, and any other read, which would need a step, with NA.
 static LINCMT_NOINLINE double linCmtBlook(linB_t &lcb, const linCmtBind &wsp, rx_solve *rx,
                                           rx_solving_options_ind *ind, int ncmt, int oral0,
                                           int which1, int which2, int trans, double p1, double v1, double p2,
                                           double p3, double p4, double p5, double ka) {
   double out;
-  if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) && linCmtBread(lcb, which1, which2, &out)) return out;
-  if (which1 != -1 || which2 != -1) return NA_REAL;
+  const bool ini = wsp.seqRec < 0 || IND(ind, linCmtOriginIdx) == -1, value = which1 == -1 && which2 == -1;
+  const bool row = (which1 >= 0 && which2 >= -2 && which2 != -1) || (which1 == -2 && which2 >= 0);  // linCmtBread()
+  if (!ini && lcb.memoOwner == &wsp && lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff)) &&
+      linCmtBread(lcb, which1, which2, &out)) return out;
+  if (!value && !(ini && row)) return NA_REAL;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(2*ncmt + oral0);
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
+  if (!value) return linCmtBreadIni(ind, RXS(rx, op), ncmt, oral0, which1, which2, trans, th);
   // of a finished record its own amount; no advance yet, or none since a reset: the initial one
   const int idx = IND(ind, idx);
   const double *save = IND(ind, linCmtSave);
   rx_solving_options *op = RXS(rx, op);
   if (idx >= 0 && !IND(ind, doSS) && IND(ind, solvedIdx) >= idx) save = getAdvan(idx);
-  const bool ini = wsp.seqRec < 0 || IND(ind, linCmtOriginIdx) == -1;
   const double a = ini ? linCmtOriginIni0(ind, op, oral0) : save[oral0];
   if (lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return a / lcb.lc.getVc(th);
   return a / stan::math::linCmtStan(ncmt, oral0, trans, true, linCmtNormal, 0).getVc(th);

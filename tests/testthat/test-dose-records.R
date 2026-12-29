@@ -407,7 +407,7 @@ test_that("the second solve of a subject gives what a first one gives", {
       collapse = "\n"
     ))
     for (n in names(es)) {
-      for (m in list(kinds, dirs)) {
+      for (m in c(list(kinds), if ("doseDirs" %in% .linCmtCapabilities()) list(dirs))) {
         first <- .drRun(m, p, es[[n]])
         z <- .twRun(m, list(replace(p, "tF", 0), p, p), es[[n]])
         expect_true(all(is.finite(first$s)), label = paste(nc, n))

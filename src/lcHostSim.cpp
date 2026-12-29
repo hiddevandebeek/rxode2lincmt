@@ -794,7 +794,7 @@ List linCmtHostResolve(NumericVector t0, NumericVector t, IntegerVector doseCmt,
                        NumericVector doseAmt, NumericMatrix theta, int ncmt,
                        IntegerMatrix calls, int resetAt, int ssAt) {
   const int n = t.size();
-  if (t0.size() != n || std::min(resetAt, ssAt) < 0 || std::max(resetAt, ssAt) > n) {
+  if (t0.size() != n || doseCmt.size() != n || std::min(resetAt, ssAt) < 0 || std::max(resetAt, ssAt) > n) {
     Rcpp::stop("linCmtHostResolve: inconsistent inputs");
   }
   IntegerVector cmt = clone(doseCmt);

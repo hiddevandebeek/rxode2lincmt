@@ -192,6 +192,8 @@ static void linCmtFwdPeriodic(const LinCmtDoseFwd &d, const lck::DoseSs &k, cons
     else lck::propagate(dp, e.data(), 0.0, 0.0, k.ii, y);
     for (int i = 0; i < m; ++i) A(i, c) = k.constant ? -y[i] : (i == c ? 1.0 : 0.0) - y[i];
   }
+  // a compartment nothing leaves or enters (q = 0) stays empty
+  for (int c = 0; c < m; ++c) if (A.row(c).isZero(0.0)) A(c, c) = 1.0;
   const Eigen::PartialPivLU<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> > lu(A);
   if (k.constant) {
     const double *b = d.s->q.rate(d.s->q.cyc[k.c0].b);
@@ -338,7 +340,8 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
   const lck::DoseSs &k = s.q.ss.back();
   lck::Disp<double> dp;
   linCmtFwdDisp(o, 0, dp);
-  linCmtFwdJumps(d, s.q.seg.back().e0, s.q.seg.back().e1, o, d.x, d.T);
+  // its own event alone: those before it in the segment, doses at the same time, have acted
+  linCmtFwdJumps(d, s.q.seg.back().e1 - 1, s.q.seg.back().e1, o, d.x, d.T);
   LinCmtDoseFwd::Vec x;
   std::vector<LinCmtDoseFwd::Vec> T;
   if (k.reps > 0) {
@@ -402,6 +405,7 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
   if (!d.bad) linCmtFwdStore(d, d.at, d.T);
+  else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
 }
 
 // the state at the end of the last solved interval, if its record's events have not acted yet
@@ -583,6 +587,7 @@ static bool linCmtFwdReady(linCmtBind &b, stan::math::linCmtStan &lc, rx_solving
   if (here && idx == d.at && d.done < idx && IND(ind, _rxFlag) == 11) {
     linCmtFwdEnd(d);
     linCmtFwdAfter(b, ind, op, o);
+    here = d.have[idx];
   }
   return here;
 }

@@ -140,7 +140,8 @@ test_that("which1 = -10 follows a modeled rate(), also past the stop of one that
   .dose <- data.frame(time = c(1, 14), amt = c(100, 60), rate = c(-1, 18), evid = 1, ss = 0, ii = 0)
   .ss <- data.frame(time = 9, amt = 40, rate = 0, evid = 1, ss = 1, ii = 8)
   .obs <- data.frame(time = c(3, 8, 11, 15, 15.5, 18, 25), amt = 0, rate = 0, evid = 0, ss = 0, ii = 0)
-  for (.e in list(rbind(.dose, .ss, .obs), rbind(.dose[1, ], .obs))) {
+  for (.alone in c(FALSE, TRUE)) {
+    .e <- if (.alone) rbind(.dose[1, ], .obs) else rbind(.dose, .ss, .obs)
     .e <- .e[order(.e$time), ]
     .r <- lapply(c(0, 1, -1), function(s) {
       .x <- .drRun(.m, replace(.p, "f1", 0.9 * (1 + s * 1e-4)), cbind(.e, cmt = 1))
@@ -148,7 +149,7 @@ test_that("which1 = -10 follows a modeled rate(), also past the stop of one that
     })
     .fd <- (.r[[2]]$cp - .r[[3]]$cp) / 2e-4
     .ok <- !is.na(.r[[1]]$b)
-    expect_true(all(.ok[.obs$time < 16]))
+    expect_true(all(.ok[.alone | .obs$time < 16]))
     expect_equal(.r[[1]]$b[.ok], .fd[.ok], tolerance = 1e-6)
   }
 })

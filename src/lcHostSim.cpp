@@ -68,7 +68,7 @@ static const double *lcSimRateCur = NULL;
 
 // rxode2's account of a dosing record: applied in full, f() = 1; the stop of the k-th infusion of a rate into a
 // compartment ends the k-th start
-static int lcSimDoseRec(rx_solving_options_ind *ind, int at, double *f) {
+static int lcSimDoseRec(rx_solving_options_ind *, int at, double *f) {
   *f = 1.0;
   const int cmt = lcSimCmtCur[at];
   const double r = lcSimRateCur[at];
@@ -78,7 +78,7 @@ static int lcSimDoseRec(rx_solving_options_ind *ind, int at, double *f) {
   for (int j = 0; j < at; ++j) if (lcSimCmtCur[j] == cmt && lcSimRateCur[j] == -r && k-- == 0) return j;
   return -1;
 }
-static double lcSimIi(rx_solving_options_ind *ind, int raw) { return lcSimIiCur == NULL ? 0.0 : lcSimIiCur[raw]; }
+static double lcSimIi(rx_solving_options_ind *, int raw) { return lcSimIiCur == NULL ? 0.0 : lcSimIiCur[raw]; }
 static std::vector<double> lcSimTimes;
 
 // Stand-ins for rxode2's carry accessors
@@ -93,7 +93,7 @@ static int lcSimLocf(rx_solving_options *op) {
 }
 // the number of the subject's solve; 0 while the model is only looked at (probeRates())
 static unsigned int lcSimSolve = 0;
-static unsigned int lcSimSolveNo(rx_solving_options_ind *ind) {
+static unsigned int lcSimSolveNo(rx_solving_options_ind *) {
   return lcSimSolve;
 }
 static int *lcSimCarryRow(rx_solving_options_ind *ind) {
@@ -385,30 +385,44 @@ struct lcSim {
     std::copy(save.begin(), save.begin() + neq, yp);
   }
 
+  // the steady-state stage the extra advance k runs in
+  void setupStep(int k) {
+    ind.idx = (int)steps(k, 1);
+    ind.doSS = (int)steps(k, 2);
+    ind.linSS = (int)steps(k, 3);
+    ind.linSStau = steps(k, 4);
+    ind.linSSvar = steps(k, 5);
+    ind.linSSbolusCmt = (int)steps(k, 9);
+  }
+
+  // the model's value call of the extra advance k of record i
+  void advanceStep(int i, int k, double *yp) {
+    if (!(steps(k, 7) > steps(k, 6))) return;
+    ind.linCmtAlast = yp;
+    ind.tprior = steps(k, 6);
+    ind.tout = tStep = steps(k, 7);
+    if (ind.doSS) linCmtBindFree((rx_solving_options_ind*)&ind);
+    call(i, -1, useB ? -1 : 0);
+    std::copy(save.begin(), save.begin() + neq, yp);
+    tStep = NA_REAL;
+  }
+
+  // the rate change or the bolus after the extra advance k
+  void doseStep(int k, double *yp) {
+    if (steps(k, 8) != 0.0) infRate[(int)steps(k, 9)] += steps(k, 8);
+    else if (steps(k, 9) >= 0) yp[(int)steps(k, 9)] += steps(k, 10);
+  }
+
   // rxode2's extra advances at record i, from time xp; returns the time reached.
   // *ssDone: they include the record's steady state and dose.
   double runSteps(int i, double xp, double *yp, bool *ssDone) {
     for (int k = 0; k < steps.nrow(); k++) {
       if (steps(k, 0) != i) continue;
-      ind.idx = (int)steps(k, 1);
-      ind.doSS = (int)steps(k, 2);
-      ind.linSS = (int)steps(k, 3);
-      ind.linSStau = steps(k, 4);
-      ind.linSSvar = steps(k, 5);
-      ind.linSSbolusCmt = (int)steps(k, 9);
-      if (steps(k, 7) > steps(k, 6)) {
-        ind.linCmtAlast = yp;
-        ind.tprior = steps(k, 6);
-        ind.tout = tStep = steps(k, 7);
-        if (ind.doSS) linCmtBindFree((rx_solving_options_ind*)&ind);
-        call(i, -1, useB ? -1 : 0);
-        std::copy(save.begin(), save.begin() + neq, yp);
-        tStep = NA_REAL;
-      }
+      setupStep(k);
+      advanceStep(i, k, yp);
       if (ind.doSS) *ssDone = true;
       else xp = steps(k, 7);
-      if (steps(k, 8) != 0.0) infRate[(int)steps(k, 9)] += steps(k, 8);
-      else if (steps(k, 9) >= 0) yp[(int)steps(k, 9)] += steps(k, 10);
+      doseStep(k, yp);
     }
     ind.idx = i;
     ind.doSS = 0;

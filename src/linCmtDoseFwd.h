@@ -192,8 +192,6 @@ static void linCmtFwdPeriodic(const LinCmtDoseFwd &d, const lck::DoseSs &k, cons
     else lck::propagate(dp, e.data(), 0.0, 0.0, k.ii, y);
     for (int i = 0; i < m; ++i) A(i, c) = k.constant ? -y[i] : (i == c ? 1.0 : 0.0) - y[i];
   }
-  // a compartment nothing leaves or enters (q = 0) stays empty
-  for (int c = 0; c < m; ++c) if (A.row(c).isZero(0.0)) A(c, c) = 1.0;
   const Eigen::PartialPivLU<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic> > lu(A);
   if (k.constant) {
     const double *b = d.s->q.rate(d.s->q.cyc[k.c0].b);

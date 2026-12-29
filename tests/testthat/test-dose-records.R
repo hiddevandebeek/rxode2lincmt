@@ -96,7 +96,7 @@ test_that("a steady state is rebuilt with its record's parameters", {
 })
 
 # d output / d direction of the f() (kind 0) or alag() (kind 1) weight der of central
-.drDirs <- function(e, mods, kind, der, p) {
+.drDirs <- function(e, mods, kind, der, p, ...) {
   m <- rxode2::rxode2(paste(
     c(
       mods,
@@ -106,7 +106,7 @@ test_that("a steady state is rebuilt with its record's parameters", {
     ),
     collapse = "\n"
   ))
-  .drRun(m, p, e)$s
+  .drRun(m, p, e, ...)$s
 }
 
 test_that("a direction read at the time of the only dose follows it", {
@@ -131,6 +131,10 @@ test_that("a record that cannot be followed leaves the rows before it", {
   # the dose arrives at 6.7
   expect_equal(s[1:3], fd[1:3], tolerance = 1e-5)
   expect_true(is.na(s[4]))
+  # its own row has its amount, so it cannot have the derivative of before it
+  z <- .drDirs(e, "alag(central)=exp(e1)*2*WT", 1, "exp(e1)*2*WT", p, addDosing = TRUE)
+  expect_equal(sum(is.na(z)), 2)
+  expect_equal(z[!is.na(z)][-1], s[1:3])
 })
 
 .drPk2 <- c(cl = 1, v = 10, q = 0, vp = 20, tF = 0)

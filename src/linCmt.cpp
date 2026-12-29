@@ -2076,6 +2076,9 @@ static inline int linCmtOriginStart(rx_solving_options_ind *ind, int idx) {
   return j;
 }
 
+// The z of row q is not known.
+static inline void linCmtFixedBad(linCmtFixed &x, int q) { x.bad = (double)((int)x.bad | (1 << q)); }
+
 // A reset or a steady state that replaces the amounts ends the running infusions.  mixed: the compartments that also
 // have infusions of another kind, where linCmtFixedCheck() could not tell that one went on.
 static inline void linCmtFixedClear(linCmtFixed &x, int mixed, int m, int oral0) {
@@ -2084,43 +2087,70 @@ static inline void linCmtFixedClear(linCmtFixed &x, int mixed, int m, int oral0)
     const int ri = linCmtOriginRateIdx(q, oral0);
     if (ri < 0) continue;
     y.lost[ri] = x.lost[ri] + x.n[ri];
-    if (x.n[ri] > 0.0 && (mixed & (1 << q))) y.bad = (double)((int)y.bad | (1 << q));
+    if (x.n[ri] > 0.0 && (mixed & (1 << q))) linCmtFixedBad(y, q);
   }
   x = y;
 }
 
-// The start or stop (sorted record j, kind) of a fixed-rate infusion into compartment r.cmt, on linCmtFixed.
+// The stop (record raw) of an infusion into compartment q, of this rate; on: the record of its start, -1: not told.
+static inline void linCmtFixedStop(rx_solving_options_ind *ind, int raw, int on, int q, int ri, double rate,
+                                   linCmtFixed &x) {
+  if (on < 0 && x.lost[ri] > 0.0) {
+    // the stop of one that was ended before, or of one that runs
+    if (x.n[ri] > 0.0) linCmtFixedBad(x, q);
+    else --x.lost[ri];
+    return;
+  }
+  if (!(x.n[ri] > 0.0)) return;
+  // which of several stops is not known without rxode2's own account
+  if (on < 0 && x.n[ri] > 1.0) linCmtFixedBad(x, q);
+  x.z[q*RX_LINCMT_ORIGIN_MAX + q] -= rate*(linCmtTime(ind, raw) - (on >= 0 ? linCmtTime(ind, on) : x.from[ri]));
+  x.rate[ri] = --x.n[ri] == 0.0 ? 0.0 : x.rate[ri] - rate;
+}
+
+// The start or stop (sorted record j) of a fixed-rate infusion into compartment rec.cmt, on linCmtFixed.
 static inline void linCmtFixedInf(rx_solving_options_ind *ind, int j, const linCmtDose &rec, int ri, linCmtFixed &x) {
   const int raw = IND(ind, ix)[j], q = rec.cmt;
   const bool model = rec.whI != EVIDF_INF_RATE;
   const bool start = model ? rec.whI == EVIDF_MODEL_RATE_ON : getDose(ind, raw) > 0.0;
-  double f, len = linCmtTime(ind, raw) - x.from[ri];
+  double f;
   const int on = linCmtTold(ind, j, &f);
   if (on == -2) return;  // a reset or a steady state cancelled it
   // a modeled rate is in the record of the stop, the next one of the table
   const int at = model && start ? raw + 1 : raw;  // getDose() is a macro
   const double rate = !model ? std::fabs(getDose(ind, raw)) : raw < 0 ? NA_REAL : -getDose(ind, at);
   if (!(rate > 0.0)) {
-    x.bad = (double)((int)x.bad | (1 << q));
+    linCmtFixedBad(x, q);
   } else if (start) {
-    if (linCmtWaited(ind, j)) x.bad = (double)((int)x.bad | (1 << q));
+    if (linCmtWaited(ind, j)) linCmtFixedBad(x, q);
     if (x.n[ri]++ == 0.0) x.from[ri] = linCmtTime(ind, raw);
     x.rate[ri] += rate;
-  } else if (on < 0 && x.lost[ri] > 0.0) {
-    // the stop of one that was ended before, or of one that runs
-    if (x.n[ri] > 0.0) x.bad = (double)((int)x.bad | (1 << q));
-    else --x.lost[ri];
-  } else if (x.n[ri] > 0.0) {
-    if (on >= 0) len = linCmtTime(ind, raw) - linCmtTime(ind, on);
-    // which of several stops is not known without rxode2's own account
-    else if (x.n[ri] > 1.0) x.bad = (double)((int)x.bad | (1 << q));
-    x.z[q*RX_LINCMT_ORIGIN_MAX + q] -= rate*len;
-    x.rate[ri] = --x.n[ri] == 0.0 ? 0.0 : x.rate[ri] - rate;
+  } else {
+    linCmtFixedStop(ind, raw, on, q, ri, rate, x);
   }
 }
 
 // Does the solver list the dosing records, so that the walk over them gives the derivatives by f()?
 static inline bool linCmtListed() { return _lcDoseRec != NULL && _lcIndIi != NULL; }
+
+// Does the record end what runs: a dose of a steady state that replaces the amounts?
+static inline bool linCmtFixedEnds(rx_solving_options_ind *ind, int raw, const linCmtDose &rec, int kind) {
+  return kind >= 0 && kind != lck::DoseRec::STOP && rec.ss.any && !rec.ss.adds && !(getDose(ind, raw) < 0.0);
+}
+// Is it the start or stop of a fixed-rate infusion that is not of a steady state?
+static inline bool linCmtFixedOne(const linCmtDose &rec, int kind) {
+  return !rec.ss.any && linCmtRateFixed(rec.whI) &&
+    (kind == lck::DoseRec::FIXED_RATE || kind == lck::DoseRec::MODEL_RATE || kind == lck::DoseRec::STOP);
+}
+// A turn-off, replace or multiply (sorted record j) scales z as it does the amounts.
+static inline void linCmtFixedKeep(rx_solving_options_ind *ind, rx_solving_options *op, int j, const linCmtDose &rec,
+                                   int m, linCmtFixed &x) {
+  const lck::DoseRec r = linCmtEvent(ind, op, j, rec, m);
+  if (r.type < 0) return;
+  double keep, d;
+  lck::doseMap(r, std::isnan(r.f) ? 1.0 : r.f, keep, d);
+  for (int q = 0; q < m; ++q) x.z[q*RX_LINCMT_ORIGIN_MAX + r.cmt] *= keep;
+}
 
 // linCmtFixed through the records as linCmtWalk() takes them.  A steady-state infusion is left to linCmtBfixed().
 static inline void linCmtFixedTo(rx_solving_options_ind *ind, rx_solving_options *op, int from, int last, int idx,
@@ -2133,30 +2163,24 @@ static inline void linCmtFixedTo(rx_solving_options_ind *ind, rx_solving_options
     const linCmtDose rec = linCmtDoseOf(ind, raw, OPT(op, linOffset));
     const int kind = linCmtKind(rec, m);
     if ((kind == lck::DoseRec::RESET) != own) return true;
-    if (own) { linCmtFixedClear(x, 0, m, oral0); return true; }
-    if (kind >= 0 && kind != lck::DoseRec::STOP && rec.ss.any && !rec.ss.adds && !(getDose(ind, raw) < 0.0)) {
+    if (own) {
+      linCmtFixedClear(x, 0, m, oral0);
+    } else if (linCmtFixedEnds(ind, raw, rec, kind)) {
       linCmtFixedClear(x, inf.fixed & inf.other, m, oral0);
-      return true;
-    }
-    const bool fixed = kind >= 0 && !rec.ss.any && linCmtRateFixed(rec.whI), stop = kind == lck::DoseRec::STOP;
-    if (fixed && (kind == lck::DoseRec::FIXED_RATE || kind == lck::DoseRec::MODEL_RATE || stop)) {
+    } else if (linCmtFixedOne(rec, kind)) {
       linCmtFixedInf(ind, j, rec, linCmtOriginRateIdx(rec.cmt, oral0), x);
     } else if (kind == lck::DoseRec::OFF || kind == lck::DoseRec::REPLACE || kind == lck::DoseRec::MULT) {
-      const lck::DoseRec r = linCmtEvent(ind, op, j, rec, m);
-      if (r.type < 0) return true;
-      double keep, d;
-      lck::doseMap(r, std::isnan(r.f) ? 1.0 : r.f, keep, d);
-      for (int q = 0; q < m; ++q) x.z[q*RX_LINCMT_ORIGIN_MAX + r.cmt] *= keep;
+      linCmtFixedKeep(ind, op, j, rec, m, x);
     }
     return true;
   });
 }
 
 // The rates of linCmtFixed beside those the solve used: equal where every infusion of the compartment has a fixed rate,
-// else no larger.
+// else no larger.  Not in a steady state.
 static inline void linCmtFixedCheck(rx_solving_options_ind *ind, rx_solving_options *op, const double *rate, int m,
                                     int oral0, linCmtFixed &x) {
-  if (linCmtListed()) return;
+  if (linCmtListed() || IND(ind, linSS) || IND(ind, doSS)) return;
   linCmtInfs inf;
   linCmtDosed(ind, op, NULL, &inf);
   const int allFixed = inf.fixed & ~inf.other;
@@ -2164,7 +2188,7 @@ static inline void linCmtFixedCheck(rx_solving_options_ind *ind, rx_solving_opti
     const int ri = linCmtOriginRateIdx(q, oral0);
     if (ri < 0 || rate == NULL) continue;
     const double off = rate[ri] - x.rate[ri], tol = 1e-8*(std::fabs(rate[ri]) + std::fabs(x.rate[ri]));
-    if (off < -tol || ((allFixed & (1 << q)) && off > tol)) x.bad = (double)((int)x.bad | (1 << q));
+    if (off < -tol || ((allFixed & (1 << q)) && off > tol)) linCmtFixedBad(x, q);
   }
 }
 
@@ -2527,9 +2551,7 @@ static inline void linCmtOriginAdvance(stan::math::linCmtStan &lc,
   }
   linCmtFixedTo(ind, op, from, idx - 1, idx, m, oral0, b.varyOut.fix);
   linCmtVaryStep(lc, ind, idx, b.varyOut, th, trans, O, m, sIn);
-  if (!IND(ind, linSS) && !IND(ind, doSS)) {
-    linCmtFixedCheck(ind, op, rate, m, oral0, b.varyOut.fix);
-  }
+  linCmtFixedCheck(ind, op, rate, m, oral0, b.varyOut.fix);
   if (IND(ind, linSS) != 0) {
     sOut = linCmtOriginSeedSs(lc, ind, op, O, P, fx, m, oral0, lj, rate, th, trans);
   } else if (sIn == 2) {

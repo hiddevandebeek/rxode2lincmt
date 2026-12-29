@@ -61,6 +61,24 @@ struct lcSimInd {
 #define LCSIM_OFF_(s, f, t, d) _lcOff[lcOff_##s##f] = offsetof(LCSIM_T_##s, f);
 
 static lcSimRx *lcSimRxCur = NULL;
+static const double *lcSimIiCur = NULL;  // ii per record
+
+static const int *lcSimCmtCur = NULL;  // doseCmt and doseRate per record
+static const double *lcSimRateCur = NULL;
+
+// rxode2's account of a dosing record: applied in full, f() = 1; the stop of the k-th infusion of a rate into a
+// compartment ends the k-th start
+static int lcSimDoseRec(rx_solving_options_ind *ind, int at, double *f) {
+  *f = 1.0;
+  const int cmt = lcSimCmtCur[at];
+  const double r = lcSimRateCur[at];
+  if (cmt < 0 || !(r < 0.0)) return -1;
+  int k = 0;
+  for (int j = 0; j < at; ++j) k += lcSimCmtCur[j] == cmt && lcSimRateCur[j] == r;
+  for (int j = 0; j < at; ++j) if (lcSimCmtCur[j] == cmt && lcSimRateCur[j] == -r && k-- == 0) return j;
+  return -1;
+}
+static double lcSimIi(rx_solving_options_ind *ind, int raw) { return lcSimIiCur == NULL ? 0.0 : lcSimIiCur[raw]; }
 static std::vector<double> lcSimTimes;
 
 // Stand-ins for rxode2's carry accessors
@@ -271,6 +289,9 @@ struct lcSim {
     _lcOff[lcOffOriginMax] = RXLC_ORIGIN_MAX;
     RXLC_HOST_FIELDS(LCSIM_OFF_)
     lcSimRxCur = &rx;
+    lcSimIiCur = ssTau.size() == 0 ? NULL : ssTau.begin();
+    lcSimCmtCur = doseCmt.begin();
+    lcSimRateCur = doseRate.begin();
     _lcHost_getTime = &lcSimGetTime;
     _lcHost_getRxSolve = &lcSimGetRxSolve;
     _lcIndNAllTimes = &lcSimNAll;
@@ -280,9 +301,9 @@ struct lcSim {
     _lcIndLinCmtIni = hostIni ? &lcSimLinCmtIni : NULL;
     // rxode2's thread-slot accessor would read past the stand-in subject
     _lcIndSolveThread = NULL;
-    // and so would the accessors of the dosing records
-    _lcDoseRec = NULL;
-    _lcIndIi = NULL;
+    // and so would the accessors of the dosing records: the stand-in's own
+    _lcDoseRec = &lcSimDoseRec;
+    _lcIndIi = &lcSimIi;
     _lcDoseCovMoves = NULL;
     _lcIndSolveNo = &lcSimSolveNo;
     _lcOpLocf = &lcSimLocf;
@@ -317,6 +338,9 @@ struct lcSim {
     _lcOpLocf = savedLocf;
     _lcIndSolveNo = savedSolveNo;
     lcSimRxCur = NULL;
+    lcSimIiCur = NULL;
+    lcSimCmtCur = NULL;
+    lcSimRateCur = NULL;
   }
 
   // a steady-state record: rxode2 switches the record's infusion on first,

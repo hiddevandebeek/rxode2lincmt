@@ -125,6 +125,14 @@
 
 ## Bug fixes
 
+- `linCmtB()` `which1 = -10` (the `f()` derivative by compartment) is right for
+  a subject with an infusion given by rate or with a modeled `rate()`, whose
+  stop moves with `f()`; it was a wrong number.  With an rxode2 that lists the
+  dose records it is read from the walk over them, as `-16` is, also with
+  `ss = 2`.  With one that does not, it is `NA` for a steady-state infusion given
+  by rate, after the stop of one of several running ones and with `ss = 2`
+  (#58, #107).
+
 - Second derivatives follow reset, replace and multiply records.  After a reset
   they were inherited from before it (a silently wrong FOCEi gradient), after the
   others they were `NA`.  At a dose into the central compartment, and at a record
@@ -141,12 +149,6 @@
   an interval.  At records that share a time, and at the first one, the lag reads
   take the infusion rate in force after the record's own events; at the time of a
   reset nothing from before it is used (#58).
-
-- `linCmtB(which1 = -10)`, the read of a modeled `f()`, is right for infusions
-  given by their rate, whose length `f()` changes, with any rxode2.  Where it
-  cannot follow the regimen (a steady-state infusion given by its rate, one of
-  several running ones that stops, `ss = 2`) it takes `-16`, and is `NA`
-  without it; it gave a wrong number before (#107).
 
 - With an rxode2 that does not tell which records were cancelled, the reads by
   compartment and the second derivatives are `NA` after a lagged replace,

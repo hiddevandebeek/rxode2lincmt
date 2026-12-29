@@ -62,13 +62,15 @@ test_that("which1 = -10 follows f() moving the end of a fixed-rate infusion", {
   }
 })
 
-test_that("which1 = -10 is NA when one of two running fixed-rate infusions stops", {
-  .ev <- .omEv(c(0, 2, 5, 7), 0L, 0, c(12, 12, -12, -12))
-  .b <- .omRun(.ev, .hsPar(1L, 0L), 1L, 0L, 0L)
-  .t <- .ev$time[.ev$cmt < 0]
-  .r <- .b$calls[.ev$cmt < 0, 2]
-  expect_false(anyNA(.r[.t < 5]))
-  expect_true(all(is.na(.r[.t > 5])))
+test_that("which1 = -10 is right when one of two running fixed-rate infusions stops", {
+  .move <- function(h) .omEv(c(0, 2, 5 + 5 * h, 7 + 5 * h), 0L, 0, c(12, 12, -12, -12))
+  .p <- .hsPar(1L, 0L)
+  .b <- .omRun(.move(0), .p, 1L, 0L, 0L)
+  # f() scales both lengths
+  .move <- function(h) .omEv(c(0, 2, 5 * (1 + h), 2 + 5 * (1 + h)), 0L, 0, c(12, 12, -12, -12))
+  .fd <- .omDiff(.move, .p, 1L, 0L)
+  .w <- .move(0)$cmt < 0
+  expect_equal(.b$calls[.w, 2], .fd[.w], tolerance = 1e-6)
 })
 
 test_that("which1 = -10 starts over at a reset that ends a fixed-rate infusion", {
@@ -116,6 +118,8 @@ test_that("which1 = -10 drops the infusions a steady state or a reset ends", {
     expect_equal(.r$b[.ok], .fd[.ok], tolerance = 1e-6)
   }
   .t <- .obs$time
+  # the first of two running infusions stops
+  .check(rbind(.dose(2, 80, rate = 8), .dose(5, 48, rate = 6)), .t > 10)
   # a running infusion ended by a steady-state bolus, by a steady-state infusion of a given length, and by a reset
   .check(rbind(.dose(2, 80, rate = 8), .dose(5, 40, ss = 1, ii = 8)), .t > 5)
   .check(rbind(.dose(2, 80, rate = 8), .dose(5, 40, dur = 2, ss = 1, ii = 8)), .t > 5)

@@ -125,6 +125,12 @@
 
 ## Bug fixes
 
+- `linCmtB()` `which1 = -10` (the `f()` derivative by compartment) is right for
+  a subject with an infusion given by rate or with a modeled `rate()`, whose
+  stop moves with `f()`: it is read from the walk over the records, as `-16`
+  is.  It needs an rxode2 that lists the dose records; with one that does not,
+  it is `NA` for such a subject (#107).
+
 - Second derivatives follow reset, replace and multiply records.  After a reset
   they were inherited from before it (a silently wrong FOCEi gradient), after the
   others they were `NA`.  At a dose into the central compartment, and at a record

@@ -167,18 +167,20 @@ static inline int linCmtUnsplit(const linCmtDose &d, int kind) {  // of one reco
 static inline int linCmtDoseScan(rx_solving_options_ind *ind,
                                  rx_solving_options *op, int *unsplit = NULL) {
   const int nLin = OPT(op, numLin) < 31 ? OPT(op, numLin) : 31;
-  int mask = 0, rm = 0;
+  int mask = 0, rm = 0, rated = 0;
   for (int i = 0; i < IND(ind, ndoses); ++i) {
     const linCmtDose d = linCmtDoseOf(ind, IND(ind, idose)[i], OPT(op, linOffset));
     const int kind = linCmtKind(d, nLin);
     rm |= linCmtUnsplit(d, kind);
+    // an infusion whose rate f() leaves alone, so f() moves its stop
+    if (d.cmt >= 0 && d.cmt < nLin && (d.whI == EVIDF_INF_RATE || d.whI == EVIDF_MODEL_RATE_ON)) rated = 8;
     if (kind == -1 || kind == lck::DoseRec::OFF || kind == lck::DoseRec::ON) continue;  // no dose of the system
     if (!(d.whI == EVIDF_NORMAL && d.wh0 == EVID0_REGULAR &&
           getDoseNumber(ind, i) == 0.0)) {
       mask |= (1 << d.cmt);
     }
   }
-  if (unsplit != NULL) *unsplit = (rm & 7) | ((rm & 2) != 0 && (rm & 8) != 0 ? 4 : 0);
+  if (unsplit != NULL) *unsplit = (rm & 7) | ((rm & 2) != 0 && (rm & 8) != 0 ? 4 : 0) | rated;
   return mask;
 }
 
@@ -2456,7 +2458,7 @@ static inline bool linCmtOriginFollows(rx_solving_options_ind *ind,
   linCmtDosed(ind, op, &unsplit);
   // the amounts follow a replace or multiply; their dose-time derivative does
   // not (the amounts it discards moved with the delay too)
-  return doseTime ? unsplit == 0 : (unsplit & 2) == 0;
+  return doseTime ? (unsplit & 7) == 0 : (unsplit & 2) == 0;
 }
 
 // The amounts that arrived through origin `q`, as the requested output.
@@ -3588,6 +3590,25 @@ static inline double linCmtBoriginDispatch(linB_t &lcb, rx_solving_options_ind *
   return linCmtBoriginLag2(lcb, ind, op, ndiff, idx, ncmt, oral0, which1, which2, trans, p1, v1, p2, p3, p4, p5, ka);
 }
 
+// Has the subject an infusion whose rate f() leaves alone?  Then the amounts that arrived through a compartment
+// (which1 = -10) are not its f() derivative: the stop moves with f(), which only the walk over the records follows.
+static inline bool linCmtFixedRate(rx_solving_options_ind *ind, rx_solving_options *op) {
+  int unsplit;
+  linCmtDosed(ind, op, &unsplit);
+  return (unsplit & 8) != 0;
+}
+
+// The compartments and kinds of the dose lanes: those the model reads by -16, and for such an infusion f() of the
+// compartments it reads by -10.
+static inline int linCmtFwdLanes(rx_solving_options_ind *ind, rx_solving_options *op, int m) {
+  const int origin = OPT(op, linCmtOriginMask);
+  int lanes = origin >> 8;
+  if ((origin & 0xFF) != 0 && linCmtFixedRate(ind, op)) {
+    for (int q = 0; q < m; ++q) if (origin & (1 << q)) lanes |= 1 << (4 * q + lck::DOSE_F);
+  }
+  return lanes;
+}
+
 #include "linCmtDoseFwd.h"
 
 static void linCmtBsolveStart(linCmtBind &wsp, rx_solving_options_ind *ind, int idx);
@@ -3596,7 +3617,7 @@ static double linCmtBdoseSens(linB_t &lcb, linCmtBind &wsp, rx_solve *rx, rx_sol
                               int ncmt, int oral0, int which2, int trans, double p1, double v1, double p2, double p3,
                               double p4, double p5, double ka) {
   // without the solves' number a row of the solve before could be read; the passes of a steady state have no row
-  if (_lcIndSolveNo == NULL || IND(ind, doSS) || !lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return NA_REAL;
+  if (_lcIndSolveNo == NULL || _lcDoseRec == NULL || _lcIndIi == NULL || IND(ind, doSS) || !lcb.lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) return NA_REAL;
   Eigen::Matrix<double, Eigen::Dynamic, 1> th(lcb.lc.getNpars());
   if (!linCmtFillTheta(th, ncmt, oral0, p1, v1, p2, p3, p4, p5, ka)) return NA_REAL;
   linCmtBsolveStart(wsp, ind, idx);
@@ -3710,6 +3731,11 @@ static inline bool linCmtBquery(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   } else if (which1 == -4) {
     *out = linCmtBtransition(lcb, rx, ind, op, idx, _t, ncmt, oral0, which2, trans,
                              p1, v1, p2, p3, p4, p5, ka);
+  } else if (which1 == -10 && which2 >= 0 && linCmtFixedRate(ind, op)) {
+    // which2 = q*8 + out is the f() lane of q in -16's (4*q + kind)*8 + out; NA with a solver that lists no records
+    const int q = which2 / RX_LINCMT_ORIGIN_W2;
+    *out = linCmtBdoseSens(lcb, wsp, rx, ind, idx, ncmt, oral0, which2 + 3*q*RX_LINCMT_ORIGIN_W2, trans,
+                           p1, v1, p2, p3, p4, p5, ka);
   } else if (linCmtBisOriginRead(which1)) {
     *out = linCmtBoriginDispatch(lcb, ind, op, RXS(rx, ndiff), idx, ncmt, oral0, which1, which2, trans,
                                  p1, v1, p2, p3, p4, p5, ka);
@@ -4827,10 +4853,10 @@ static void linCmtBoriginRow(linB_t &lcb, rx_solving_options_ind *ind,
     // before it) and must not be left without a decomposition.
     // trueTheta() takes a Matrix, and thetaSens is a Map over lcb's buffer.
     Eigen::Matrix<double, Eigen::Dynamic, 1> tsOrig = thetaSens;
-    if ((OPT(op, linCmtOriginMask) >> 8) != 0 && _lcDoseRec != NULL && _lcIndIi != NULL) {
+    if (linCmtFwdLanes(ind, op, ncmt + oral0) != 0 && _lcDoseRec != NULL && _lcIndIi != NULL) {
       const LinCmtFwdIv v{idx, IND(ind, tprior), dt, a, r, lcb.fx};
       linCmtFwdRow(linCmtBindGet(ind), lcb.lc, ind, op, v, lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans);
-      if (!origins) { IND(ind, linCmtOriginIdx) = idx; return; }
+      if (!origins && (OPT(op, linCmtOriginMask) >> 8) != 0) { IND(ind, linCmtOriginIdx) = idx; return; }
     }
     linCmtOriginAdvance(lcb.lc, ind, op, a, lcb.fx, r,
                         lcb.lc.trueTheta(tsOrig), ncmt, oral0, trans, ndiff);

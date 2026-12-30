@@ -5483,11 +5483,24 @@ static inline bool linCmtBetaRestart(linCmtBind &wsp, rx_solving_options_ind *in
   return true;
 }
 
+// The record whose advance covered the interval from record `from` to idx: the first one at idx's time.  The output
+// passes leave out a record that only turns a compartment on (rxode2), so the solve can have been at that time before.
+static inline int linCmtBetaIvRec(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int from) {
+  if (from < 0) return idx;
+  const int *ix = IND(ind, ix);
+  int k = idx;
+  while (k - 1 > from && k - 1 < (int)wsp.iv.size() && wsp.iv[k - 1].have &&
+         linCmtTime(ind, ix[k - 1]) == linCmtTime(ind, ix[idx])) k--;
+  return k;
+}
+
 // The interval the solve advanced to record idx, or NULL when there is no
 // carry to attribute (none, invalid, a zero interval, unknown).  added: it is
 // followed by an added steady state, which needs it.
-static inline const linCmtBind::iv_s *linCmtBetaSolveIv(linCmtBind &wsp, int idx, double dt, int nE, bool added) {
+static inline const linCmtBind::iv_s *linCmtBetaSolveIv(linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int from,
+                                                        double dt, int nE, bool added) {
   if (nE <= 0 || !wsp.etaValid || dt == 0.0 || idx < 0) return NULL;
+  idx = linCmtBetaIvRec(wsp, ind, idx, from);
   if (idx < (int)wsp.iv.size() && wsp.iv[idx].have) return &wsp.iv[idx];
   if (added) wsp.etaValid = 0;
   return NULL;
@@ -5587,7 +5600,7 @@ static inline void linCmtBetaInterval(stan::math::linCmtStan &lc, linCmtBind &ws
                                       rx_solving_options_ind *ind, rx_solving_options *op,
                                       int idx, int from, double dt, int nE, bool added, const lcEtaModel &cur,
                                       double *An, std::vector<double> &S1n, std::vector<double> &S2n) {
-  const linCmtBind::iv_s *iv = linCmtBetaSolveIv(wsp, idx, dt, nE, added);
+  const linCmtBind::iv_s *iv = linCmtBetaSolveIv(wsp, ind, idx, from, dt, nE, added);
   const lcEtaModel md = linCmtBetaPick(wsp, iv == NULL ? NULL : iv->th, cur, linCmtCovKind(op));
   if (!wsp.etaValid) return;
   // turned off as the solve had it over this interval (a steady state's stages set their own)

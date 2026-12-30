@@ -3912,7 +3912,10 @@ static inline void linCmtBssKeep(const linB_t &lcb, linCmtBind &wsp, rx_solving_
   if (!IND(ind, doSS) || at < 0 || at >= (int)wsp.ssRec.size() || wsp.ssRec[at].state == 0) return;
   linCmtBind::ssRec_s &rec = wsp.ssRec[at];
   for (int i = 0; i < 4 && i < lcb.fx.size(); i++) rec.end[i] = lcb.fx(i);
-  if (rec.state == 2) rec.ss.seq.back().dt = lcb.lc.dt_;  // beside ODEs a call can stop within it
+  if (rec.state != 2) return;
+  // beside ODEs a call can stop within it (a read in the same step may have closed the cycle, linCmtBssClose())
+  lcSsSeq &steps = rec.ss.seq.empty() ? rec.ss.cycle : rec.ss.seq;
+  if (!steps.empty()) steps.back().dt = lcb.lc.dt_;
 }
 
 // Where the decomposition does not give the derivative by alag() (-3, -9) or f() (-10) (NA: a replace, a multiply,

@@ -95,7 +95,7 @@ test_that("which1 = -10 drops the infusions a steady state or a reset ends", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   .l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, 0, 0, 0, 0, 0)", w1, w2)
-  .m <- rxode2::rxode2(paste(
+  .m <- .rx("rxode2")(paste(
     c("fc=f1", paste0("cp=", .l(-1, -1)), paste0("b=", .l(-10, 7)), "f(central)=fc"),
     collapse = "\n"
   ))
@@ -131,7 +131,7 @@ test_that("which1 = -10 follows a modeled rate(), also past the stop of one that
   skip_on_cran()
   skip_if_not_installed("rxode2")
   .l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, 0, 0, 0, 0, 0)", w1, w2)
-  .m <- rxode2::rxode2(paste(
+  .m <- .rx("rxode2")(paste(
     c("fc=f1", paste0("cp=", .l(-1, -1)), paste0("b=", .l(-10, 7)), "f(central)=fc", "rate(central)=rr"),
     collapse = "\n"
   ))
@@ -158,7 +158,7 @@ test_that("a lagged replace that a reset overtakes is no wrong number", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   .l <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, cl, v, 0, 0, 0, 0, ka)", w1, w2)
-  .m <- rxode2::rxode2(paste(
+  .m <- .rx("rxode2")(paste(
     c(
       "fc=f1",
       "lc=l1",

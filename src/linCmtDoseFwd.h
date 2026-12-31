@@ -129,7 +129,8 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   const lck::DoseRec &r = s.list.rec[k];
   const int on = IND(d.ind, ix)[r.at], kind = s.b.kindOf(k);
   const double r0 = s.b.rateOf(k), r1 = -getDose(d.ind, on + 1);
-  const bool same = std::fabs(r1 - r0) <= 1e-12 * r0;
+  // a steady state's stop record need not be the stop the solve has: another rate shows in the amounts (linCmtFwdSame())
+  const bool ss = linCmtDoseOf(d.ind, on).ss.any, same = ss || std::fabs(r1 - r0) <= 1e-12 * r0;
   const double *p = still;                               // no weight is given: it moves with no direction
   if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
     if (_lcReread == NULL) return false;
@@ -140,7 +141,7 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   } else if (same) {
     return true;
   }
-  if (linCmtDoseOf(d.ind, on).ss.any) return false;      // the list has the stops of a steady state already
+  if (ss) return false;                                  // the list has the stops of a steady state already
   s.b.moveInf(k, r1, linCmtTime(d.ind, on + 1) - linCmtTime(d.ind, IND(d.ind, ix)[j]), p);
   return true;
 }

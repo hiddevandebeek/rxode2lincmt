@@ -182,3 +182,35 @@ test_that("an infusion that starts as another one stops has the f() of its own r
     expect_equal(z[[paste0("s", i)]], (cp(1e-4) - cp(-1e-4)) / 2e-4, tolerance = 1e-5)
   }
 })
+
+test_that("a rate() of the next data record (nonmem) is right or NA", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(1.1, 3, 4.5, 9), evid = c(1, 0, 0, 0), amt = c(50, 0, 0, 0), rate = c(-1, 0, 0, 0))
+  e[c("cmt", "WT")] <- list("central", c(0.7, 0.4, 0.4, 0.4))
+  for (keep in c(FALSE, TRUE)) {
+    .covNa(e, 2L, nonmem = TRUE, addlKeepsCov = keep)
+  }
+})
+
+test_that("a lagged dose where the clearance changes with it (nonmem) is NA, not wrong", {
+  .covSkip()
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl0 * WT, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
+  }
+  lag <- "alag(central)=exp(t1)"
+  m <- c(lag, paste0("w1=", call(-37, -17, "exp(t1)")), paste0("cp=", call(-1, -1)), paste0("s1=", call(-16, 135)))
+  lin <- .rx("rxode2")(paste(m, collapse = "\n"))
+  ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*WT/v*central", "cp=central/v", lag), collapse = "\n"))
+  e <- data.frame(time = c(0, 3, 6, 9, 12), evid = c(1, 0, 1, 0, 0), amt = c(100, 0, 100, 0, 0), cmt = "central")
+  e$WT <- c(1, 1, 0.5, 2, 2)
+  p <- c(cl0 = 0.4, v = 3, t1 = -0.2)
+  for (nm in c(FALSE, TRUE)) {
+    cp <- function(d) .drRun(ode, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, nonmem = nm)$cp
+    s <- .drRun(lin, p, e, addDosing = FALSE, nonmem = nm)$s1
+    fd <- (cp(1e-4) - cp(-1e-4)) / 2e-4
+    if (!nm) {
+      expect_false(anyNA(s))
+    }
+    expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
+  }
+})

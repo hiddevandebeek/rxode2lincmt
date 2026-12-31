@@ -584,6 +584,11 @@ struct LinCmtDoseFwd {
   int trans = 1;
   double from = NAN, end = NAN;           // the last solved interval, on the solve's clock
   bool ssNew = false;                     // the last one is not yet compared with the solve's amounts
+  // the micro constants and ka of the last interval, and of the events since then that move in time (moved: there was
+  // one; met: it found amounts or rates)
+  Eigen::Matrix<double, Eigen::Dynamic, 2> gEnd, gJump;
+  double kaEnd = 0.0, kaJump = 0.0;
+  bool moved = false, met = false;
   Vec x, xEnd;                            // the amounts before and after the interval of record `solved`
   std::vector<Vec> T, tEnd;
   std::vector<double> hist;               // [record][lane][amount]

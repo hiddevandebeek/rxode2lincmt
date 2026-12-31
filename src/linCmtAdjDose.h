@@ -107,7 +107,7 @@ namespace lck {
   // o: the coordinates of an amount vector X (flow, hold, drop, add1, amount, axpy); T: its derivatives in the m lanes.
   // A turned-off compartment does not flow, and the others see it empty (hold() zeroes its coordinates).
   // One set of parameters serves both sides: a covariate changes them at a time of the data (rxode2 keeps the data time
-  // of a lagged dose as a record), never at the moving time of an event.
+  // of a lagged dose as a record), never at the moving time of an event, unless nonmem = TRUE (linCmtFwdTurned()).
   template <class X, class Ops> X flowOff(const Ops& o, X x, const double *b, int off) {
     if (off) o.hold(off, x);
     X f = o.flow(x, b);
@@ -383,10 +383,11 @@ namespace lck {
     double weight(int cmt, int kind, int z) const { return weightsOf(cmt)[(size_t)kind * nz + z]; }
     // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list
     // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they
-    // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal
-    bool rereads(const double *p) const {
+    // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal.
+    // have: the kinds p knows, a bit each
+    bool rereads(const double *p, int have = 15) const {
       for (const Inf& f : inf) {
-        if (!f.on || f.reread < 0) continue;
+        if (!f.on || f.reread < 0 || (have & (1 << f.reread)) == 0) continue;
         const double *a = f.w.data() + (size_t)f.reread * nz, *b = p + (size_t)(4 * f.cmt + f.reread) * DOSE_DIRS;
         if (!std::equal(a, a + nz, b)) return true;
       }

@@ -71,7 +71,12 @@
   `ssAtDoseTime = FALSE` (#86).
 
 - The derivatives by a dose parameter were wrong when an `mtime()` was the first
-  time after the first dose (#86).
+  time after the first dose, and at the record after an `mtime()` that the
+  states move; from there on they are now `NA` (#86).
+
+- The derivatives at the row of a steady-state dose with a modeled `rate()` were
+  wrong with `nonmem = TRUE` when the next record gives another rate; they are
+  now `NA` (#86).
 
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other

@@ -169,9 +169,14 @@ static void linCmtFwdMt(LinCmtDoseFwd &d) {
   }
 }
 
-static bool linCmtFwdMtMoved(const LinCmtDoseFwd &d) {
-  return std::any_of(d.mt.begin(), d.mt.end(),
-                     [&](const std::pair<int, double> &m) { return linCmtTime(d.ind, m.first) != m.second; });
+// has one moved?  Then nothing is followed, and what is kept from the record the state stands at on is of other records
+static void linCmtFwdMtMoved(LinCmtDoseFwd &d) {
+  if (d.bad || std::none_of(d.mt.begin(), d.mt.end(), [&](const std::pair<int, double> &m) {
+        return linCmtTime(d.ind, m.first) != m.second;
+      })) return;
+  d.bad = true;
+  const size_t at = std::max(d.at, 0);
+  if (at < d.have.size()) std::fill(d.have.begin() + at, d.have.end(), 0);
 }
 
 static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int m, int oral) {
@@ -707,10 +712,7 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
   LinCmtDoseFwd &d = wsp.fwd;
   if (!d.s) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
   d.trans = trans;
-  if (linCmtFwdMtMoved(d)) {
-    d.bad = true;
-    if (v.idx < (int)d.have.size()) std::fill(d.have.begin() + v.idx, d.have.end(), 0);
-  }
+  linCmtFwdMtMoved(d);
   if ((int)th.size() != 2 * ncmt + oral) d.bad = true;
   if (d.bad) { d.solved = std::max(d.solved, v.idx); return; }
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
@@ -762,15 +764,9 @@ static bool linCmtFwdReady(linCmtBind &b, stan::math::linCmtStan &lc, rx_solving
                            rx_solving_options *op, int idx, const Eigen::Matrix<double, Eigen::Dynamic, 1> &th,
                            int ncmt, int oral, int trans) {
   LinCmtDoseFwd &d = b.fwd;
+  linCmtFwdMtMoved(d);
   bool here = idx < (int)d.have.size() && d.have[idx];
   const bool own = idx == d.at && d.done < idx && IND(ind, _rxFlag) == 11;
-  // the doses of the record the state stands at have not acted: where a model time moves there, rxode2 can read the row
-  // before their parameters
-  if (idx == d.at && d.done < idx && getEvid(ind, IND(ind, ix)[idx]) >= 100 && (d.bad || linCmtFwdMtMoved(d))) {
-    d.bad = true;
-    d.have[idx] = 0;
-    return false;
-  }
   if (d.bad || (here && !own)) return here;
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};

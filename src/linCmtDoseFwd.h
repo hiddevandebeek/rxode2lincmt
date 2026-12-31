@@ -677,6 +677,7 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
                          rx_solving_options *op, const LinCmtFwdIv &v,
                          const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int ncmt, int oral, int trans) {
   if (IND(ind, linSS) != 0 || IND(ind, doSS)) return;  // the search for a steady state is no interval
+  if (IND(ind, _rxFlag) == 8) return;                  // nor is a model time read at the time it was solved to
   LinCmtDoseFwd &d = wsp.fwd;
   if (!d.s) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
   d.trans = trans;

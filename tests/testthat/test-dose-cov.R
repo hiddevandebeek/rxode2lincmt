@@ -159,3 +159,14 @@ test_that("an evid = 2 row tied with steady states is right or NA", {
   e$WT <- c(0.5, 0, 0.5, 0, 0, 0)
   .covNa(e, 1L, par = replace(.covPar, c("t1", "b1"), c(-0.3, 0.4)))
 })
+
+test_that("a model time right after the first dose keeps the interval up to it", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0, 3.2, 6), evid = c(1, 0, 0), amt = c(50, 0, 0), rate = c(20, 0, 0))
+  e$cmt <- "central"
+  for (wt in list(1, c(1, 0.3, 0.3))) {
+    e$WT <- wt
+    expect_equal(.covNa(e, 0L, more = "mtime(m1)=1"), 0)
+    expect_equal(.covNa(transform(e, rate = 0), 0L, more = "mtime(m1)=1"), 0)
+  }
+})

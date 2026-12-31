@@ -70,6 +70,9 @@
   also `NA` after a lagged `ss = 2` dose that ends a running infusion with
   `ssAtDoseTime = FALSE` (#86).
 
+- The derivatives by a dose parameter were wrong when an `mtime()` was the first
+  time after the first dose (#86).
+
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other
   compartments see it empty, as in the same model written as ODEs, in the values

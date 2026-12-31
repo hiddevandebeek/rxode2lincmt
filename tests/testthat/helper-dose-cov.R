@@ -1,4 +1,4 @@
-# For test-dose-cov.R and test-dose-cov-clearance.R
+# For the test-dose-cov*.R files
 
 .covSkip <- function() {
   skip_on_cran()

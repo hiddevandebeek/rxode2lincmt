@@ -265,3 +265,12 @@ test_that("a lagged steady-state infusion tied with one of its rate but another 
   .covNa(e, 1L, par = p)
   .covNa(e, 0:1, par = p)
 })
+
+test_that("an evid = 2 row tied with steady states is right or NA", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(1, 1.5, 2, 2, 2, 20), evid = c(1, 0, 1, 1, 2, 0), amt = c(40, 0, 40, 40, 0, 0))
+  e[c("rate", "ss", "ii")] <- list(c(20, 0, 20, 20, 0, 0), c(0, 0, 2, 1, 0, 0), c(0, 0, 12, 12, 0, 0))
+  e$cmt <- "central"
+  e$WT <- c(0.5, 0, 0.5, 0, 0, 0)
+  .covNa(e, 1L, par = replace(.covPar, c("t1", "b1"), c(-0.3, 0.4)))
+})

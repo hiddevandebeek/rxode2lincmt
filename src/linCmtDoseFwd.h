@@ -335,6 +335,14 @@ static int linCmtFwdStopOf(rx_solving_options_ind *ind, int at, int start, int w
   return linCmtFwdFind(ind, start, linCmtDoseOf(ind, start).cmt, stopFlag, -getDose(ind, start));
 }
 
+// The time of raw record raw of a steady state, alag() read with the covariates of raw record from, or (not known as the
+// solve read it) with those of the present record: the same for all, so a length does not depend on them
+static double linCmtFwdSsTime(const LinCmtDoseList &l, int raw, int from) {
+  if (l.asRead) return linCmtTimeFrom(l.ind, raw, from);
+  const linCmtAsk ask(l.ind);
+  return getTime(raw, l.ind);
+}
+
 // the infusion of a steady state: its stop and with it its length and a modeled rate
 static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::SsDose &p) {
   rx_solving_options_ind *ind = l.ind;
@@ -342,7 +350,7 @@ static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::S
   const int stop = linCmtFwdStopOf(ind, at, start, whI);
   if (stop < 0) return false;
   // the whole regimen has the alag() of its record, not the one of the stop's covariates
-  p.len = linCmtTimeFrom(ind, stop, l.asRead ? start : stop) - linCmtTime(ind, start);
+  p.len = linCmtFwdSsTime(l, stop, start) - linCmtFwdSsTime(l, start, start);
   if (model) p.r.rate = -getDose(ind, stop);
   l.skip.push_back(stop);
   if (p.lagged) l.skip.push_back(start);
@@ -387,7 +395,7 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options
   if (p.constant) return linCmtFwdSsConstant(linCmtFwdSolved(b, j), oral, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, linCmtDoseOf(ind, raw).cmt, rec.whI, p.r.amt) : raw;
   if (p.r.type == lck::DoseRec::STOP || start < 0 || !(p.ii > 0.0) || !R_FINITE(p.ii)) return false;
-  p.lag = p.lagged ? linCmtTime(ind, start) - linCmtTime(ind, raw) : 0.0;
+  p.lag = p.lagged ? linCmtFwdSsTime(l, start, start) - linCmtFwdSsTime(l, raw, raw) : 0.0;
   if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
   return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
 }

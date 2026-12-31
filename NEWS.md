@@ -53,8 +53,9 @@
   occasion on `alag()`, an additive term): `linCmtB(which1 = -37)` with a
   negative `which2` gives it on each record, and `-16` then reads by direction.
   It is `NA` where rxode2 reads the modeled `rate()` or `dur()` of a steady-state
-  infusion again and gets another value or derivative.  `.linCmtCapabilities()` tells whether the
-  installed rxode2 has what this needs (`"doseSens"`, `"doseDirs"`) (#58).
+  infusion again and gets another value or derivative.  `.linCmtCapabilities()`
+  tells whether the installed rxode2 has what this needs (`"doseSens"`,
+  `"doseDirs"`) (#58).
 
 - The weights of `linCmtB(which1 = -37)` are taken where rxode2 reads `f()`,
   `alag()`, `rate()` and `dur()`, so they have the covariates of that read.  A

@@ -573,6 +573,7 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   const lck::DoseRec r = s.list.rec.back();
   linCmtFwdJump(d, s, r, d.x, d.T, o);
   if (!own) return;
+  d.moved = d.met = d.split = false;                     // nothing of before a reset is left
   for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
 }
 

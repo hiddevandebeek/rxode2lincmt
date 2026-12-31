@@ -197,6 +197,11 @@ static void linCmtFwdMark(LinCmtDoseFwd &d, const LinCmtAmtOps &o, bool met) {
   d.kaJump = o.ka;
 }
 
+// does the event move in time with a lane?
+static inline bool linCmtFwdInTime(const lck::DoseEv &e) {
+  return std::any_of(e.t1, e.t1 + e.n, [](double t) { return t != 0.0; });
+}
+
 // one event on (x, T)
 static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r, LinCmtDoseFwd::Vec &x,
                                  std::vector<LinCmtDoseFwd::Vec> &T, const LinCmtAmtOps &o) {
@@ -204,7 +209,7 @@ static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const 
   s.b.event(r);
   const lck::DoseEv &e = s.q.ev.back();
   const double *b0 = s.q.rate(e.b0);
-  if (std::any_of(e.t1, e.t1 + e.n, [](double t) { return t != 0.0; })) {
+  if (linCmtFwdInTime(e)) {
     linCmtFwdMark(d, o, !x.isZero(0.0) || b0[0] != 0.0 || b0[1] != 0.0);
   }
   lck::doseJump(e, b0, s.q.rate(e.b1), d.n, x, T.data(), o);
@@ -455,7 +460,7 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
   }
   if (k.arrive >= 0) {  // of a constant infusion
     linCmtFwdJumps(d, k.arrive, k.arrive + 1, o, x, T);
-    linCmtFwdMark(d, o, true);
+    if (linCmtFwdInTime(s.q.ev[k.arrive])) linCmtFwdMark(d, o, true);
   }
   d.x = k.replaces ? x : LinCmtDoseFwd::Vec(d.x + x);
   for (int l = 0; l < d.n; ++l) d.T[l] = k.replaces ? T[l] : LinCmtDoseFwd::Vec(d.T[l] + T[l]);
@@ -491,11 +496,13 @@ static void linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_sol
 }
 
 // Does the time of a dosing record that the solve did not apply move with a dose parameter?  Its row stays there, and
-// the parameters can change at it
-static bool linCmtFwdShifts(const LinCmtDoseFwd &d, int raw, int cmt) {
-  const bool stop = getDose(d.ind, raw) < 0.0;
+// the parameters can change at it.  A stop also moves with f() (at a given or modeled rate), rate() or dur()
+static bool linCmtFwdShifts(const LinCmtDoseFwd &d, int raw, int cmt, int whI) {
+  const bool rate = whI == EVIDF_MODEL_RATE_OFF, dur = whI == EVIDF_MODEL_DUR_OFF;
+  const bool f = rate || (whI == EVIDF_INF_RATE && getDose(d.ind, raw) < 0.0);
+  const bool by[4] = {f, true, rate, dur};               // DOSE_F, DOSE_LAG, DOSE_RATE, DOSE_DUR
   for (int k = 0; k < 4; ++k) {
-    if (k != lck::DOSE_LAG && !stop) continue;
+    if (!by[k]) continue;
     const double *w = d.dirs > 0 ? linCmtFwdAsRead(d, raw, cmt, k) : NULL;
     for (int l = 0; l < d.n; ++l) if ((w != NULL ? w[l] : d.s->b.weight(cmt, k, l)) != 0.0) return true;
   }
@@ -515,7 +522,7 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   if (kind == -2) d.bad = true;
   if (kind < 0 || kind == lck::DoseRec::PUSHED) {         // linCmtFwdDue() has those of a steady state
     const int raw = IND(ind, ix)[j];
-    if (rec.evid >= 100 && raw >= 0 && rec.cmt >= 0 && rec.cmt < d.m && linCmtFwdShifts(d, raw, rec.cmt)) {
+    if (rec.evid >= 100 && raw >= 0 && rec.cmt >= 0 && rec.cmt < d.m && linCmtFwdShifts(d, raw, rec.cmt, rec.whI)) {
       linCmtFwdMark(d, o, true);
     }
     return;

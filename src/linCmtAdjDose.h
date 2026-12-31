@@ -107,7 +107,7 @@ namespace lck {
   // o: the coordinates of an amount vector X (flow, hold, drop, add1, amount, axpy); T: its derivatives in the m lanes.
   // A turned-off compartment does not flow, and the others see it empty (hold() zeroes its coordinates).
   // One set of parameters serves both sides: a covariate changes them at a time of the data (rxode2 keeps the data time
-  // of a lagged dose as a record), never at the moving time of an event.
+  // of a lagged dose as a record), never at the moving time of an event, unless nonmem = TRUE (linCmtFwdTurned()).
   template <class X, class Ops> X flowOff(const Ops& o, X x, const double *b, int off) {
     if (off) o.hold(off, x);
     X f = o.flow(x, b);

@@ -212,7 +212,8 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   }
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = d.done = -1;
-  d.bad = d.ssNew = false;
+  d.bad = d.ssNew = d.moved = d.met = false;
+  d.gEnd.resize(0, 2);
   d.from = d.end = NAN;
   d.x.resize(m);
   for (int c = 0; c < m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
@@ -235,7 +236,22 @@ static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const 
   if (!linCmtFwdRec(d, s, r)) d.bad = true;
   s.b.event(r);
   const lck::DoseEv &e = s.q.ev.back();
-  lck::doseJump(e, s.q.rate(e.b0), s.q.rate(e.b1), d.n, x, T.data(), o);
+  const double *b0 = s.q.rate(e.b0);
+  if (std::any_of(e.t1, e.t1 + e.n, [](double t) { return t != 0.0; })) {
+    d.moved = true;
+    d.met = d.met || !x.isZero(0.0) || b0[0] != 0.0 || b0[1] != 0.0;
+    d.gJump = o.g;
+    d.kaJump = o.ka;
+  }
+  lck::doseJump(e, b0, s.q.rate(e.b1), d.n, x, T.data(), o);
+}
+
+// Did an event that moves in time meet a change of the parameters to those of o?  doseJump() has one set for both sides:
+// a covariate changes at a time of the data, but with nonmem = TRUE at the lagged dose, and moves with it
+static bool linCmtFwdTurned(const LinCmtDoseFwd &d, const LinCmtAmtOps &o) {
+  if (!d.moved) return false;
+  if (d.gJump != o.g || d.kaJump != o.ka) return true;
+  return d.met && d.gEnd.size() > 0 && (d.gEnd != o.g || d.kaEnd != o.ka);
 }
 
 // (x, T) over the step a
@@ -611,6 +627,8 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   const double in = std::max(std::fabs(v.r[0]), std::fabs(v.r[o.oral])) * v.dt;
   if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
   d.ssNew = false;                        // from here on the amounts are the solve's
+  if (linCmtFwdTurned(d, o)) return false;
+  d.moved = d.met = false;
   // the interval's rates are those of the record before it (LOCF) or of the one that ends it
   if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
   d.solved = v.idx;
@@ -662,6 +680,8 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
   }
   d.end = v.from + v.dt;
   linCmtFwdTangents(d, lc, g, o.ka);
+  d.gEnd = g;
+  d.kaEnd = o.ka;
   d.xEnd = v.fx;
   linCmtFwdStore(d, v.idx, d.tEnd);
 }
@@ -681,7 +701,7 @@ static bool linCmtFwdTie(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_
   }
   linCmtFwdEnd(d);
   linCmtFwdTo(b, ind, op, idx, o);
-  if (d.bad) return false;
+  if (d.bad || linCmtFwdTurned(d, o)) return false;
   linCmtFwdStore(d, idx, d.T);
   return true;
 }

@@ -133,9 +133,11 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   const bool ss = linCmtDoseOf(d.ind, on).ss.any, same = ss || std::fabs(r1 - r0) <= 1e-12 * r0;
   // an rxode2 that does not tell where it reads again gives f() of the row where the infusion starts, too
   if (_lcReread == NULL && !same) return false;
+  const double t = linCmtTime(d.ind, IND(d.ind, ix)[j]), end = linCmtTime(d.ind, on + 1);
+  if (same && (end <= t || isSameTime(end, t))) return true;  // it stops here: nothing is read again
   const double *p = still;                               // no weight is given: it moves with no direction
   if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
-    if (_lcReread == NULL || linCmtFwdPart(d)) return false;
+    if (_lcReread == NULL) return false;
     const int from = _lcReread(d.ind, j, on);
     if (from >= 0) p = linCmtFwdAsRead(d, IND(d.ind, ix)[from], r.cmt, kind);
     if (from < 0 || p == NULL) return same;
@@ -146,7 +148,7 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
     return false;                                        // weights of the rows alone: not those of this read
   }
   if (ss) return false;                                  // the list has the stops of a steady state already
-  s.b.moveInf(k, r1, linCmtTime(d.ind, on + 1) - linCmtTime(d.ind, IND(d.ind, ix)[j]), p);
+  s.b.moveInf(k, r1, end - t, p);
   return true;
 }
 

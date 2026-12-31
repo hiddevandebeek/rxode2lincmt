@@ -47,12 +47,12 @@
 }
 
 # The reads of the events e against central differences of the ODE model; the share of the rows that read NA
-.covNa <- function(e, kinds, ...) {
+.covNa <- function(e, kinds, ..., par = .covPar) {
   cmd <- sprintf("%s(central)=exp(t%d+b%d*WT)", .covKinds[kinds + 1L], kinds, kinds)
   lm <- .rx("rxode2")(.covLin(kinds, cmd))
   om <- .rx("rxode2")(.covOde(cmd))
-  z <- .drRun(lm, .covPar, e, addDosing = FALSE, ...)
-  cp <- function(n, d) .drRun(om, replace(.covPar, n, .covPar[[n]] + d), e, addDosing = FALSE, ...)$cp
+  z <- .drRun(lm, par, e, addDosing = FALSE, ...)
+  cp <- function(n, d) .drRun(om, replace(par, n, par[[n]] + d), e, addDosing = FALSE, ...)$cp
   expect_equal(z$cp, cp("cl", 0), tolerance = 1e-7)
   drv <- paste0(c("t", "b"), rep(kinds, each = 2))
   na <- rep(FALSE, nrow(z))
@@ -151,4 +151,22 @@ test_that("a weight that is not given where the parameter is read leaves the rea
   z <- .drRun(one, .covPar, e, addDosing = FALSE)
   expect_false(anyNA(z$s2))
   expect_equal(z[c("s1", "s2")], .drRun(two, .covPar, e, addDosing = FALSE)[c("s1", "s2")])
+})
+
+test_that("an infusion that ends as the next one starts is not read again there", {
+  .covSkip()
+  for (kind in 2:3) {
+    # the length of the first infusion is the time between the doses, 12 or (to rounding) 0.2
+    for (len in c(12, 0.2)) {
+      e <- data.frame(id = 1, time = c(0.1, 0.1 + len, len * (1:8) / 3.7 + 0.1), evid = c(1, 1, rep(0, 8)), amt = 0)
+      e$amt[1:2] <- 50
+      e$rate <- c(1 - kind, 1 - kind, rep(0, 8))
+      e$cmt <- "central"
+      e$WT <- c(0.5, rep(2, 9))
+      e <- e[order(e$time), ]
+      e$WT[e$time < 0.1 + len] <- 0.5
+      p <- replace(.covPar, c("t2", "b2", "t3", "b3"), c(log(50 / len), 0, log(len), 0))
+      expect_equal(.covNa(e, kind, par = p), 0)
+    }
+  }
 })

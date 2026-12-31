@@ -33,6 +33,12 @@ namespace lck {
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
   };
+  // does a record of the type move with the parameter of that kind?
+  inline bool doseUses(int type, int kind) {
+    if (kind == DOSE_RATE) return type == DoseRec::MODEL_RATE;
+    if (kind == DOSE_DUR) return type == DoseRec::MODEL_DUR || type == DoseRec::ZERO_DUR;
+    return true;
+  }
   // What r does to the amount x of its compartment, x+ = keep x + d, given its f(): linear in f, for any number type
   template <class T> void doseMap(const DoseRec& r, const T& f, T& keep, T& d) {
     keep = T(1.0); d = T(0.0);
@@ -369,6 +375,10 @@ namespace lck {
     void weights(int cmt, const double *p) {
       for (int k = 0; k < 4; ++k)
         std::copy(p + k * DOSE_DIRS, p + k * DOSE_DIRS + nz, w.begin() + (size_t)(4 * cmt + k) * nz);
+    }
+    // those of alag() for the stop of the infusion that record `on` started, p[direction]: read for the stop itself
+    void stopLag(int on, const double *p) {
+      if (inf[on].on) std::copy(p, p + nz, inf[on].w.begin() + (size_t)DOSE_LAG * nz);
     }
     double weight(int cmt, int kind, int z) const { return weightsOf(cmt)[(size_t)kind * nz + z]; }
     // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list

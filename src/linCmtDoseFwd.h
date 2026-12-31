@@ -29,28 +29,78 @@ struct LinCmtAmtOps {
 static int linCmtBssReps(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solving_options *op, int idx, int ncmt,
                          int oral0, int trans);
 
+// The kind of dose parameter whose model function calls linCmtB() (ind->_rxFlag); -1: none of them
+static inline int linCmtFwdKind(int flag) {
+  switch (flag) {
+  case 4: return lck::DOSE_F;
+  case 5: return lck::DOSE_LAG;
+  case 6: return lck::DOSE_RATE;
+  case 7: return lck::DOSE_DUR;
+  default: return -1;
+  }
+}
+
 // which1 = -37 with which2 < 0: d parameter / d direction at the record the model is on, which2 = -1 - ((4*c + kind)
-// * DOSE_DIRS + direction), kinds and compartments as in the reads of -16.  Kept per record of the event table: the
-// record's events act after the model has run on it.
-static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx, int slot, double v) {
+// * DOSE_DIRS + direction), kinds and compartments as in the reads of -16.  Kept per record of the event table, twice:
+// w has those of the model's run on the record, whose covariates are those of the row (a lagged dose's row lies
+// elsewhere), pw those of the call that gave the solve the parameter `read` itself, with the covariates it is read with.
+static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int idx, int slot, int read, double v) {
   const int stride = 16 * lck::DOSE_DIRS, n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
   const int raw = idx < 0 ? -1 : IND(ind, ix)[idx];
   if (slot >= stride || raw < 0 || raw >= n) return;
-  if (d.wHave.size() < (size_t)n) { d.wHave.resize(n, 0); d.w.resize((size_t)n * stride, 0.0); }
-  if (!d.wHave[raw]) std::fill(d.w.begin() + (size_t)raw * stride, d.w.begin() + (size_t)(raw + 1) * stride, 0.0);
-  d.wHave[raw] = 1;
-  d.w[(size_t)raw * stride + slot] = v;
+  if (read >= 0 && slot / lck::DOSE_DIRS % 4 != read) return;
+  std::vector<unsigned char> &have = read < 0 ? d.wHave : d.pHave;
+  std::vector<double> &w = read < 0 ? d.w : d.pw;
+  const unsigned char bit = read < 0 ? 1 : 1 << read;
+  if (have.size() < (size_t)n) { have.resize(n, 0); w.resize((size_t)n * stride, 0.0); }
+  if (!have[raw]) std::fill(w.begin() + (size_t)raw * stride, w.begin() + (size_t)(raw + 1) * stride, 0.0);
+  have[raw] |= bit;
+  if (read >= 0) d.pSeen |= bit;
+  w[(size_t)raw * stride + slot] = v;
   d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
 }
 
-// With directions: is the stop r of an infusion of a fixed rate or duration moved by the same alag() derivative as its
-// start?  rxode2 reads alag() at the stop's own record, whose covariates can be others; the list moves both alike.
-// As for a start, the weights of its row count only if that row reads the record's own covariates.
-static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, const LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
+// the weights of a parameter (its kind and compartment) as the solve read it at raw record raw; NULL: it did not
+static const double *linCmtFwdAsRead(const LinCmtDoseFwd &d, int raw, int cmt, int kind) {
+  if (raw < 0 || raw >= (int)d.pHave.size() || (d.pHave[raw] & (1 << kind)) == 0) return NULL;
+  return &d.pw[(size_t)(raw * 16 + cmt * 4 + kind) * lck::DOSE_DIRS];
+}
+
+// The weights of the parameters that dosing record r (raw record raw) is given with, p[kind * DOSE_DIRS + direction]:
+// as the solve read them, else those of its row if that reads the record's own covariates.  A kind that rxode2 reads
+// nowhere is not modeled.  false: not known, so the reads are NA
+static bool linCmtFwdTake(const LinCmtDoseFwd &d, const lck::DoseRec &r, int raw, double *p) {
+  const bool row = raw >= 0 && raw < (int)d.wHave.size() && d.wHave[raw];
+  int moves = -1;
+  std::fill(p, p + 4 * lck::DOSE_DIRS, 0.0);
+  for (int k = 0; k < 4; ++k) {
+    if (!lck::doseUses(r.type, k)) continue;
+    const double *w = linCmtFwdAsRead(d, raw, r.cmt, k);
+    if (w == NULL) {
+      if (!row) return false;
+      w = &d.w[(size_t)(raw * 16 + r.cmt * 4 + k) * lck::DOSE_DIRS];
+      if (d.pSeen != 0 && (d.pSeen & (1 << k)) == 0 && std::count(w, w + lck::DOSE_DIRS, 0.0) == lck::DOSE_DIRS) continue;
+      if (moves < 0) moves = _lcDoseCovMoves == NULL || _lcDoseCovMoves(d.ind, r.at);
+      if (moves) return false;
+    }
+    std::copy(w, w + lck::DOSE_DIRS, p + k * lck::DOSE_DIRS);
+  }
+  return true;
+}
+
+// With directions: the stop r of an infusion of a fixed rate or duration is moved by alag() as the solve read it for
+// the stop: at the stop's own record, but at the start's for a fixed rate beside a modeled f(), where rxode2 times the
+// stop by its start.  Without that read, the start's weights if they are the stop's too.  false: not known
+static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (r.on < 0 || r.on >= (int)s.list.rec.size()) return true;
   const lck::DoseRec &on = s.list.rec[r.on];
   if (on.type != lck::DoseRec::FIXED_RATE && on.type != lck::DoseRec::FIXED_DUR) return true;
   const int stop = IND(d.ind, ix)[r.at], start = IND(d.ind, ix)[on.at], n = (int)d.wHave.size();
+  if (stop == start) return true;  // of a steady state: all by its record
+  if (on.type == lck::DoseRec::FIXED_RATE && (d.pSeen & (1 << lck::DOSE_F)) != 0) return true;
+  const double *lag = linCmtFwdAsRead(d, stop, r.cmt, lck::DOSE_LAG);
+  if (lag != NULL) { s.b.stopLag(r.on, lag); return true; }
+  if ((d.pSeen & (1 << lck::DOSE_LAG)) != 0) return true;  // read at the start only (doseAtRecord)
   if (stop < 0 || start < 0 || stop >= n || start >= n || !d.wHave[stop] || !d.wHave[start]) return true;
   if (_lcDoseCovMoves == NULL || _lcDoseCovMoves(d.ind, r.at)) return false;
   const double *w = d.w.data() + (r.cmt * 4 + lck::DOSE_LAG) * lck::DOSE_DIRS;
@@ -58,16 +108,14 @@ static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, const LinCmtDoseFwd::Seq &s
   return std::equal(w + stop * stride, w + stop * stride + d.dirs, w + start * stride);
 }
 
-// The weights of a dosing record, with directions.  false: the model gave none, or the row they were taken
-// on does not read the record's own covariates (a lag, doses at one time), so they would be wrong: the reads are NA
+// The weights of a dosing record, with directions.  false: not known (linCmtFwdTake(), linCmtFwdStopLag())
 static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (d.dirs == 0) return true;
   if (r.type == lck::DoseRec::STOP) return linCmtFwdStopLag(d, s, r);
   if (r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET || r.type == lck::DoseRec::ON) return true;
-  const int raw = IND(d.ind, ix)[r.at];
-  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
-  if (_lcDoseCovMoves == NULL || _lcDoseCovMoves(d.ind, r.at)) return false;
-  s.b.weights(r.cmt, &d.w[(size_t)(raw * 16 + r.cmt * 4) * lck::DOSE_DIRS]);
+  double p[4 * lck::DOSE_DIRS];
+  if (!linCmtFwdTake(d, r, IND(d.ind, ix)[r.at], p)) return false;
+  s.b.weights(r.cmt, p);
   return true;
 }
 
@@ -97,8 +145,9 @@ static void linCmtFwdMode(LinCmtDoseFwd &d) {
 static void linCmtFwdForget(LinCmtDoseFwd &d) {
   d.s.reset();
   d.solved = -1;
-  d.wN = 0;
+  d.wN = d.pSeen = 0;
   d.wHave.clear();
+  d.pHave.clear();
 }
 
 static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int m, int oral) {

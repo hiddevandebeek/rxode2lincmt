@@ -433,18 +433,20 @@ static const double *linCmtNaBlock() {
 
 // While rxode2 is asked for something it can evaluate the model's f(), alag(), rate() or dur(), which calls linCmtB()
 // again and leaves ind->_rxFlag at that evaluation; for a time it also leaves ind->cmt at the record's compartment.
+// It reads alag() with the covariates of the record at ind->idx, so linCmtTime() asks from the record itself.
 // Such a call is no step of the solve (linCmtBsolveNo()), and the one that asks goes on as what it was.
 static bool &linCmtAsks(rx_solving_options_ind *ind);
 struct linCmtAsk {
   rx_solving_options_ind *ind;
-  const int flag, cmt;
+  const int flag, cmt, idx;
   const bool was;
   explicit linCmtAsk(rx_solving_options_ind *i) :
-    ind(i), flag(IND(i, _rxFlag)), cmt(IND(i, cmt)), was(linCmtAsks(i)) {
+    ind(i), flag(IND(i, _rxFlag)), cmt(IND(i, cmt)), idx(IND(i, idx)), was(linCmtAsks(i)) {
     linCmtAsks(ind) = true;
   }
   ~linCmtAsk() {
     linCmtAsks(ind) = was;
+    IND(ind, idx) = idx;
     IND(ind, _rxFlag) = flag;
     IND(ind, cmt) = cmt;
   }
@@ -452,9 +454,20 @@ struct linCmtAsk {
   linCmtAsk& operator=(const linCmtAsk&) = delete;
 };
 
+// the sorted position of raw record raw; `at` where it is not found (a dose rxode2 pushed)
+static inline int linCmtSortedAt(rx_solving_options_ind *ind, int raw, int at) {
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
+  const int *ix = IND(ind, ix);
+  if (raw < 0 || raw >= n) return at;
+  if (ix[raw] == raw) return raw;
+  const int *p = std::find(ix, ix + n, raw);
+  return p == ix + n ? at : (int)(p - ix);
+}
+
 // the time of raw record raw
 static inline double linCmtTime(rx_solving_options_ind *ind, int raw) {
   const linCmtAsk ask(ind);
+  if (getEvid(ind, raw) >= 100) IND(ind, idx) = linCmtSortedAt(ind, raw, IND(ind, idx));
   return getTime(raw, ind);
 }
 
@@ -577,6 +590,11 @@ struct LinCmtDoseFwd {
   std::vector<double> w;
   std::vector<unsigned char> wHave;
   int wN = 0;
+  // those of the parameters as the solve read them (linCmtFwdWeight()): laid out as w, pHave a bit per kind; pSeen: the
+  // kinds rxode2 has read in this solve
+  std::vector<double> pw;
+  std::vector<unsigned char> pHave;
+  int pSeen = 0;
   // dirs > 0: the lanes are that many directions; moded: that is settled
   int dirs = 0, oral = 0;
   bool moded = false;
@@ -5789,7 +5807,7 @@ static double linCmtBetaSentinel(rx_solve *rx, rx_solving_options_ind *ind,
   if (which1 == -39) return linCmtBetaStride(wsp, which2);
   if (which1 == -37 && which2 < 0) {
     linCmtBsolveStart(wsp, ind, IND(ind, idx));
-    linCmtFwdWeight(wsp.fwd, ind, IND(ind, idx), -1 - which2, p2);
+    linCmtFwdWeight(wsp.fwd, ind, IND(ind, idx), -1 - which2, linCmtFwdKind(IND(ind, _rxFlag)), p2);
     return 0.0;
   }
   linCmtBetaAlloc(wsp);

@@ -170,7 +170,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   }
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = d.done = -1;
-  d.bad = d.ssNew = d.moved = d.met = false;
+  d.bad = d.ssNew = d.moved = d.met = d.split = false;
   d.gEnd.resize(0, 2);
   d.from = d.end = NAN;
   d.x.resize(m);
@@ -196,6 +196,7 @@ static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const 
   const lck::DoseEv &e = s.q.ev.back();
   const double *b0 = s.q.rate(e.b0);
   if (std::any_of(e.t1, e.t1 + e.n, [](double t) { return t != 0.0; })) {
+    d.split = d.split || (d.moved && (d.gJump != o.g || d.kaJump != o.ka));
     d.moved = true;
     d.met = d.met || !x.isZero(0.0) || b0[0] != 0.0 || b0[1] != 0.0;
     d.gJump = o.g;
@@ -208,7 +209,7 @@ static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const 
 // a covariate changes at a time of the data, but with nonmem = TRUE at the lagged dose, and moves with it
 static bool linCmtFwdTurned(const LinCmtDoseFwd &d, const LinCmtAmtOps &o) {
   if (!d.moved) return false;
-  if (d.gJump != o.g || d.kaJump != o.ka) return true;
+  if (d.split || d.gJump != o.g || d.kaJump != o.ka) return true;
   return d.met && d.gEnd.size() > 0 && (d.gEnd != o.g || d.kaEnd != o.ka);
 }
 
@@ -454,6 +455,16 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
   linCmtFwdDue(d, o);
 }
 
+// Does a steady state on top of what is there (ss = 2) end a running infusion at a time that moves with its alag()
+// (ssAtDoseTime = FALSE)?  DoseBuild::steady() has no derivative for that
+static bool linCmtFwdSsCuts(const LinCmtDoseFwd &d, const lck::SsDose &p) {
+  if (!p.adds || p.lagged || p.constant) return false;
+  const lck::DoseBuild &b = d.s->b;
+  if (b.rateNow()[0] == 0.0 && b.rateNow()[1] == 0.0) return false;
+  for (int l = 0; l < d.n; ++l) if (b.weight(p.r.cmt, lck::DOSE_LAG, l) != 0.0) return true;
+  return false;
+}
+
 // The steady state of record j (rec), solved with the parameters the solve had there
 static void linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_options *op, int j,
                               const linCmtDose &rec, const LinCmtAmtOps &o) {
@@ -462,6 +473,7 @@ static void linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_sol
   d.s->list.asRead = d.dirs > 0 ? (d.pSeen & (1 << lck::DOSE_LAG)) != 0 : _lcReread != NULL;
   if (!linCmtFwdSsRead(d.s->list, b, op, j, rec, o.oral, d.m, d.trans, p)) { d.bad = true; return; }
   if (!linCmtFwdRec(d, *d.s, p.r)) d.bad = true;
+  if (linCmtFwdSsCuts(d, p)) { d.bad = true; return; }
   const lcSsStage *solved = linCmtFwdSolved(b, j);
   if (solved == NULL) { linCmtFwdSs(d, p, o); return; }
   const int ncmt = d.m - d.oral;

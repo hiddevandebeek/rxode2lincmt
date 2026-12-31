@@ -566,18 +566,20 @@ static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, b
   return true;
 }
 
-// Are the amounts at record idx, an observation (evid 0, 2 or a model time) or a steady-state modeled infusion, other than
-// the solve's?  No interval compared those of an observation where the solve took none since the events of the same time;
-// with nonmem = TRUE the steady state has the rate of the next record
+// Are the amounts at observation idx (evid 0, 2 or a model time) other than the solve's?  No interval compared them
+// where the solve took none since the events of the same time
 static bool linCmtFwdStrays(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
-  const int raw = IND(ind, ix)[idx], evid = getEvid(ind, raw);
-  if (evid >= 100) {
-    const linCmtDose r = linCmtDoseOf(ind, raw);
-    if (!r.ss.any || (r.whI != EVIDF_MODEL_RATE_ON && r.whI != EVIDF_MODEL_DUR_ON)) return false;
-  } else if (idx == d.solved || !(evid == 0 || evid == 2 || evid > 9)) {
-    return false;
-  }
+  const int evid = getEvid(ind, IND(ind, ix)[idx]);
+  if (idx == d.solved || !(evid == 0 || evid == 2 || (evid > 9 && evid < 100))) return false;
   return !linCmtFwdSame(d.x, getAdvan(idx), d.ssNew, 0.0);
+}
+
+// Has the steady state of the modeled infusion at record idx another rate in the solve?  With nonmem = TRUE rxode2 reads
+// it again at the next record, so nothing from here on is the solve's
+static bool linCmtFwdAhead(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
+  const int raw = IND(ind, ix)[idx];
+  return _lcReread != NULL && linCmtDoseOf(ind, raw).ss.any && _lcReread(ind, idx, raw) > idx &&
+    !linCmtFwdSame(d.x, getAdvan(idx), d.ssNew, 0.0);
 }
 
 // record d.at's events that follow its interval: what its row is read with (a dose is part of its row's value)
@@ -588,6 +590,7 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   d.done = d.at;
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
+  d.bad = d.bad || linCmtFwdAhead(d, ind, op, d.at);
   if (!d.bad && !linCmtFwdTurned(d, o) && !linCmtFwdStrays(d, ind, op, d.at)) linCmtFwdStore(d, d.at, d.T);
   else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
 }
@@ -741,6 +744,7 @@ static bool linCmtFwdTie(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_
   }
   linCmtFwdEnd(d);
   linCmtFwdTo(b, ind, op, idx, o);
+  d.bad = d.bad || linCmtFwdAhead(d, ind, op, idx);
   if (d.bad || linCmtFwdTurned(d, o) || linCmtFwdStrays(d, ind, op, idx)) return false;
   linCmtFwdStore(d, idx, d.T);
   return true;

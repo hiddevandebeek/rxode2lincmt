@@ -57,17 +57,7 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
   have[raw] |= bit;
   if (read >= 0) d.pSeen |= bit;
   w[(size_t)raw * stride + slot] = v;
-  (read >= 0 ? d.pSlot : d.wSlot).set(slot);
   d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
-}
-
-// Was a weight of the model's rows never given where rxode2 reads its parameter, though others of that kind were (a
-// line that also solves runs on the rows alone)?  What was read is then not all there is
-static bool linCmtFwdPart(const LinCmtDoseFwd &d) {
-  if (d.pSeen == 0 || (d.wSlot & ~d.pSlot).none()) return false;
-  for (int l = 0; l < (int)d.wSlot.size(); ++l)
-    if (d.wSlot[l] && !d.pSlot[l] && (d.pSeen & (1 << (l / lck::DOSE_DIRS % 4))) != 0) return true;
-  return false;
 }
 
 // the weights of a parameter (its kind and compartment) as the solve read it at raw record raw; NULL: it did not
@@ -124,7 +114,6 @@ static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, cons
 // The weights of a dosing record, with directions.  false: not known (linCmtFwdTake(), linCmtFwdStopLag())
 static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (d.dirs == 0) return true;
-  if (linCmtFwdPart(d)) return false;
   if (r.type == lck::DoseRec::STOP) return linCmtFwdStopLag(d, s, r);
   if (r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET || r.type == lck::DoseRec::ON) return true;
   double p[4 * lck::DOSE_DIRS];
@@ -202,8 +191,6 @@ static void linCmtFwdForget(LinCmtDoseFwd &d) {
   d.s.reset();
   d.solved = -1;
   d.wN = d.pSeen = 0;
-  d.wSlot.reset();
-  d.pSlot.reset();
   d.wHave.clear();
   d.pHave.clear();
 }
@@ -353,7 +340,7 @@ static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::S
   const int stop = linCmtFwdStopOf(ind, at, start, whI);
   if (stop < 0) return false;
   // the whole regimen has the alag() of its record, not the one of the stop's covariates
-  p.len = linCmtTimeFrom(ind, stop, start) - linCmtTime(ind, start);
+  p.len = linCmtTimeFrom(ind, stop, l.asRead ? start : stop) - linCmtTime(ind, start);
   if (model) p.r.rate = -getDose(ind, stop);
   l.skip.push_back(stop);
   if (p.lagged) l.skip.push_back(start);
@@ -473,6 +460,7 @@ static void linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_sol
                               const linCmtDose &rec, const LinCmtAmtOps &o) {
   LinCmtDoseFwd &d = b.fwd;
   lck::SsDose p;
+  d.s->list.asRead = d.dirs > 0 ? (d.pSeen & (1 << lck::DOSE_LAG)) != 0 : _lcReread != NULL;
   if (!linCmtFwdSsRead(d.s->list, b, op, j, rec, o.oral, d.m, d.trans, p)) { d.bad = true; return; }
   if (!linCmtFwdRec(d, *d.s, p.r)) d.bad = true;
   const lcSsStage *solved = linCmtFwdSolved(b, j);

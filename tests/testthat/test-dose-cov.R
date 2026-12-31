@@ -128,7 +128,7 @@ test_that("the reads without directions follow an infusion that is read again", 
 
 test_that("a weight that is not given where the parameter is read leaves the reads NA, not wrong", {
   .covSkip()
-  # b1 on a line that also solves: f(), alag(), rate() and dur() do not run it; or both weights on one line
+  # b1 on a line that also solves, which f(), alag(), rate() and dur() do not run, in every record or in some
   w <- function(a, der) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, -37, %d, 1, cl, v, %s, 0, 0, 0, 0.0)", -17 - a, der)
   r <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, 0, 0, 0, 0, 0.0)", w1, w2)
   cmd <- "alag(central)=exp(t1+b1*WT)"
@@ -141,6 +141,11 @@ test_that("a weight that is not given where the parameter is read leaves the rea
   part <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0), paste0("cpb=", w1, "*0+", r(-1, -1)), cp, s), collapse = "\n"))
   z <- .drRun(part, .covPar, e, addDosing = FALSE)
   expect_true(all(is.na(z$s1[-1]) & is.na(z$s2[-1])))
+  some <- paste0("if (WT>0.5) {\ncpb=", w1, "*0+", r(-1, -1), "\n} else {\nb=", w1, "\n}")
+  some <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0), some, cp, s), collapse = "\n"))
+  z <- .drRun(some, .covPar, e, addDosing = FALSE)
+  expect_true(all(is.na(z$s1[-1]) & is.na(z$s2[-1])))
+  # both on one line
   one <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0, "+", w1), cp, s), collapse = "\n"))
   two <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0), paste0("b=", w1), cp, s), collapse = "\n"))
   z <- .drRun(one, .covPar, e, addDosing = FALSE)

@@ -75,6 +75,7 @@ test_that("alag() that differs between the doses: exact, also with a covariate s
   p <- c(cl = 0.4, v = 3, e1 = -0.7, e2 = -0.4, bl = 0.25)
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 6, c(0.3, 0.8)))
   expect_true(all(er < 1e-5))
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
   # the dose lands where WT is another one than at its record, which alag() was read with (#86)
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 0.1, c(0.3, 0.8)))
   expect_true(all(er < 1e-5))
@@ -100,7 +101,7 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
 test_that("alag() at a fixed infusion whose stop reads another covariate than its start", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
-  skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
   cmd <- "alag(central)=exp(-0.7+bl*WT)"
   m <- .rx("rxode2")(.dirsLin(1, "exp(-0.7+bl*WT)*WT", cmd))
   p <- c(cl = 0.4, v = 3, bl = 0.25)
@@ -171,7 +172,7 @@ test_that("alag() at a fixed infusion whose stop reads another covariate than it
 test_that("random boluses and fixed infusions with a covariate on f() and alag() are read everywhere", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
-  skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
   set.seed(86)
   expect_equal(.dirsRandomNa(0, 0:1), 0)
   expect_equal(.dirsRandomNa(20, 0:1), 0)

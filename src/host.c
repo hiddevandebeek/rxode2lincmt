@@ -75,6 +75,7 @@ lcIndIntP_t _lcIndLinCmtCarryRow = NULL;
 lcIndDblP_t _lcIndLinCmtIni = NULL;
 lcDoseRec_t _lcDoseRec = NULL;
 lcDoseCov_t _lcDoseCovMoves = NULL;
+lcReread_t _lcReread = NULL;
 lcIndIi_t _lcIndIi = NULL;
 lcOpInt_t _lcOpLocf = NULL;
 lcIndCount_t _lcIndSolveNo = NULL;
@@ -109,6 +110,7 @@ SEXP _rxode2lincmt_iniRxode2Ptrs(SEXP p) {
   _lcOpLocf = (lcOpInt_t) lcRxode2PtrNamed(p, "rxode2LinCmtLocf");
   _lcDoseCovMoves = (lcDoseCov_t) lcRxode2PtrNamed(p, "rxode2LinCmtDoseCovMoves");
   _lcIndSolveNo = (lcIndCount_t) lcRxode2PtrNamed(p, "rxode2IndSolveNo");
+  _lcReread = (lcReread_t) lcRxode2PtrNamed(p, "rxode2LinCmtReread");
   return R_NilValue;
 }
 
@@ -131,7 +133,10 @@ SEXP _rxode2lincmt_hasLinCmtIni(void) {
 // Whether rxode2 tells the f() and the interval of a dosing record and numbers the solves (.linCmtCapabilities())
 SEXP _rxode2lincmt_hasDoseRec(void) {
   const int rec = _lcDoseRec != NULL && _lcIndIi != NULL && _lcIndSolveNo != NULL;
-  return Rf_ScalarInteger(rec ? 1 + (_lcDoseCovMoves != NULL) : 0);  // 2: with weighted directions too
+  // 2: with weighted directions too; 3: whose weights f(), alag(), rate() and dur() give as well (the same rxode2 has
+  // _lcReread)
+  const int dirs = _lcDoseCovMoves != NULL;
+  return Rf_ScalarInteger(rec ? 1 + dirs + (dirs && _lcReread != NULL) : 0);
 }
 
 // Whether rxode2's table says which compartments are turned off: one built against an older header of ours does not

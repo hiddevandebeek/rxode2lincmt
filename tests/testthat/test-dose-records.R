@@ -116,7 +116,7 @@ test_that("a direction read at the time of the only dose follows it", {
 })
 
 test_that("a dose that lands on a row with another covariate has the derivative of its own", {
-  .drSkip("doseDirs")
+  .drSkip("doseCov")
   # the covariate of alag() steps inside the second dose's lag window, which ends at 6.7
   e <- .drEv(
     cbind(.drDose(0), WT = 1),

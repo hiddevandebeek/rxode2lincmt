@@ -10,6 +10,8 @@
 #'   kind) * 16 + a)` gives, as the value, d parameter / d direction `a` (`kind` 0 `f()`, 1 `alag()`, 2 `rate()`,
 #'   3 `dur()` of linear compartment `c`); `which1 = -16` with `which2 = (16 + a) * 8 + out` then reads direction
 #'   `a`.  At most 16 directions; every modeled dose parameter has to be given.
+#' * `"doseCov"`: these directions also where a covariate changes between a dosing record and the arrival or the stop
+#'   of its dose (listed only with an rxode2 that gives the derivatives where it reads the dose parameters).
 #'
 #' @return character vector of capability names
 #' @examples
@@ -19,6 +21,6 @@
 .linCmtCapabilities <- function() {
   c(
     if (.Call(`_rxode2lincmt_hasIndOn`)) "compOff",
-    c("doseSens", "doseDirs")[seq_len(.Call(`_rxode2lincmt_hasDoseRec`))]
+    c("doseSens", "doseDirs", "doseCov")[seq_len(.Call(`_rxode2lincmt_hasDoseRec`))]
   )
 }

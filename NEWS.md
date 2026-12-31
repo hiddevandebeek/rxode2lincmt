@@ -59,7 +59,9 @@
 - The weights of `linCmtB(which1 = -37)` are taken where rxode2 reads `f()`,
   `alag()`, `rate()` and `dur()`, so they have the covariates of that read.  A
   covariate that changes between a dose record and the arrival of its dose, or
-  the stop of its infusion, no longer makes `which1 = -16` `NA` (#86).
+  the stop of its infusion, no longer makes `which1 = -16` `NA`.  It needs an
+  rxode2 that runs these calls there (`"doseCov"` in `.linCmtCapabilities()`)
+  (#86).
 
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other

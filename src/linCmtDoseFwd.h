@@ -147,6 +147,18 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   if (_lcReread == NULL && !same) return false;
   const double t = linCmtTime(d.ind, IND(d.ind, ix)[j]), end = linCmtTime(d.ind, on + 1);
   if (same && (end <= t || isSameTime(end, t))) return true;  // it stops here: nothing is read again
+  // nonmem = TRUE: a start reads the next record's.  It moves with its lag, no change at a fixed time; the steady state
+  // of its row is the one of that rate, too
+  const int ahead = _lcReread != NULL && linCmtTime(d.ind, on) == t ? linCmtFwdReadAt(d, j, r.at, on) : -1;
+  const bool next = ahead > j;
+  if (ss && next) {
+    const bool seen = d.dirs > 0 && (d.pSeen & (1 << kind)) != 0;
+    const double *w = seen ? linCmtFwdAsRead(d, IND(d.ind, ix)[ahead], r.cmt, kind) : still;
+    if (w == NULL || (seen && s.b.rereads(k, w))) {
+      std::fill(d.have.begin() + r.at, d.have.begin() + j + 1, 0);
+      return false;
+    }
+  }
   const double *p = still;                               // no weight is given: it moves with no direction
   if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
     if (_lcReread == NULL) return false;
@@ -160,10 +172,6 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   } else if (d.dirs > 0 && (s.b.rereads(k, still) || (_lcReread != NULL && linCmtFwdReadAt(d, j, r.at, on) > j))) {
     return false;                                        // weights of the rows alone: not those of this read
   }
-  // nonmem = TRUE: a start reads the next record's.  It moves with its lag, no change at a fixed time; the steady state
-  // of its row is the one of that rate, too
-  const bool next = _lcReread != NULL && linCmtTime(d.ind, on) == t && linCmtFwdReadAt(d, j, r.at, on) > j;
-  if (ss && next) std::fill(d.have.begin() + r.at, d.have.begin() + j + 1, 0);
   if (ss || (next && !same && s.b.lagged(k))) return false;  // the list has the stops of a steady state already
   s.b.moveInf(k, r1, end - t, p);
   return true;

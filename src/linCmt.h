@@ -893,7 +893,7 @@ namespace stan {
         const bool ok = type_ == linCmtSsBolus ? linCmtSteadyBolus<T>(dp, y)
                                                : linCmtSteadyInf<T>(dp, y);
         for (int i = 0; i < ncmt_ + oral0_; i++)
-          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(0.0) : y[i];
+          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(A_[i]) : y[i];
       }
 
       // The state a solve of type_ ends in, whatever the number type.

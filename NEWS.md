@@ -1,5 +1,11 @@
 # rxode2lincmt (development version)
 
+## Fixes
+
+- A steady-state dose into the depot while the central compartment is turned off
+  no longer empties the central compartment: it keeps its amount (its initial
+  condition), as in the ODE solve.
+
 ## Performance
 
 - Solves of `linCmt()` without sensitivities keep the model's rates and

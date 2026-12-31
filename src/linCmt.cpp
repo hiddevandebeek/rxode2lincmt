@@ -464,12 +464,13 @@ static inline int linCmtSortedAt(rx_solving_options_ind *ind, int raw, int at) {
   return p == ix + n ? at : (int)(p - ix);
 }
 
-// the time of raw record raw
-static inline double linCmtTime(rx_solving_options_ind *ind, int raw) {
+// the time of raw record raw, alag() read with the covariates of raw record from
+static inline double linCmtTimeFrom(rx_solving_options_ind *ind, int raw, int from) {
   const linCmtAsk ask(ind);
-  if (getEvid(ind, raw) >= 100) IND(ind, idx) = linCmtSortedAt(ind, raw, IND(ind, idx));
+  if (getEvid(ind, raw) >= 100) IND(ind, idx) = linCmtSortedAt(ind, from, IND(ind, idx));
   return getTime(raw, ind);
 }
+static inline double linCmtTime(rx_solving_options_ind *ind, int raw) { return linCmtTimeFrom(ind, raw, raw); }
 
 // rxode2's own account of the dosing record at sorted position at (_lcDoseRec, -1 without), *f its f()
 static inline int linCmtTold(rx_solving_options_ind *ind, int at, double *f) {

@@ -98,6 +98,9 @@ static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, cons
   const int stop = IND(d.ind, ix)[r.at], start = IND(d.ind, ix)[on.at], n = (int)d.wHave.size();
   if (stop == start) return true;  // of a steady state: all by its record
   if (on.type == lck::DoseRec::FIXED_RATE && (d.pSeen & (1 << lck::DOSE_F)) != 0) return true;
+  // a fixed duration: the rate it takes off has the f() of its own row, which is to move as the one the start added
+  const double *f = linCmtFwdAsRead(d, stop, r.cmt, lck::DOSE_F), *f0 = linCmtFwdAsRead(d, start, r.cmt, lck::DOSE_F);
+  if (f != NULL && f0 != NULL && !std::equal(f, f + d.dirs, f0)) return false;
   const double *lag = linCmtFwdAsRead(d, stop, r.cmt, lck::DOSE_LAG);
   if (lag != NULL) { s.b.stopLag(r.on, lag); return true; }
   if ((d.pSeen & (1 << lck::DOSE_LAG)) != 0) return true;  // read at the start only (doseAtRecord)
@@ -294,7 +297,8 @@ static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::S
   const bool model = p.r.type == lck::DoseRec::MODEL_RATE || p.r.type == lck::DoseRec::MODEL_DUR;
   const int stop = linCmtFwdStopOf(ind, at, start, whI);
   if (stop < 0) return false;
-  p.len = linCmtTime(ind, stop) - linCmtTime(ind, start);
+  // the whole regimen has the alag() of its record, not the one of the stop's covariates
+  p.len = linCmtTimeFrom(ind, stop, start) - linCmtTime(ind, start);
   if (model) p.r.rate = -getDose(ind, stop);
   l.skip.push_back(stop);
   if (p.lagged) l.skip.push_back(start);

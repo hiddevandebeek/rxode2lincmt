@@ -285,3 +285,39 @@ test_that("records of one time are one re-read of a steady-state infusion", {
     expect_equal(.covNa(e, kind), 0)
   }
 })
+
+test_that("a model time right after the first dose keeps the interval up to it", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0, 3.2, 6), evid = c(1, 0, 0), amt = c(50, 0, 0), rate = c(20, 0, 0))
+  e$cmt <- "central"
+  for (wt in list(1, c(1, 0.3, 0.3))) {
+    e$WT <- wt
+    expect_equal(.covNa(e, 0L, more = "mtime(m1)=1"), 0)
+    expect_equal(.covNa(transform(e, rate = 0), 0L, more = "mtime(m1)=1"), 0)
+  }
+})
+
+test_that("a re-read tied with an arriving dose gives the infusion its derivative", {
+  .covSkip()
+  # b2 = 0: the rate stays, its derivative does not; the lagged depot dose arrives at the record at 2
+  e <- data.frame(id = 1, time = c(0, 1.5, 2, 3, 5, 9), evid = c(1, 1, 1, 0, 0, 0), amt = c(60, 40, 20, 0, 0, 0))
+  e$rate <- c(-1, 0, 0, 0, 0, 0)
+  e$cmt <- c("central", "depot", rep("central", 4))
+  e$WT <- c(0.5, 0.5, 1.3, 0.9, 1, 1)
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, cl, v, %s, 0, 0, 0, ka)", w1, w2, v)
+  }
+  rate <- "exp(t2+b2*WT)"
+  cmd <- c(paste0("rate(central)=", rate), "alag(depot)=0.5")
+  w <- paste0("w", 1:2, "=", c(call(-37, -1 - 6 * 16, rate), call(-37, -2 - 6 * 16, paste0(rate, "*WT"))))
+  s <- paste0("s", 1:2, "=", c(call(-16, 135), call(-16, 143)))
+  lin <- .rx("rxode2")(paste(c(cmd, w, paste0("cp=", call(-1, -1)), s), collapse = "\n"))
+  des <- c("d/dt(depot)=-ka*depot", "d/dt(central)=ka*depot-cl/v*central", "cp=central/v")
+  ode <- .rx("rxode2")(paste(c(des, cmd), collapse = "\n"))
+  p <- c(cl = 0.4, v = 3, ka = 0.6, t2 = log(12), b2 = 0)
+  z <- .drRun(lin, p, e, addDosing = FALSE)
+  cp <- function(d) .drRun(ode, replace(p, "b2", d), e, addDosing = FALSE)$cp
+  # the infusion stops on the observation at 5
+  ok <- z$time != 5
+  expect_equal(z$s2[ok], ((cp(1e-4) - cp(-1e-4)) / 2e-4)[ok], tolerance = 1e-5)
+})

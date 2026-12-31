@@ -124,6 +124,16 @@ static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lc
   return true;
 }
 
+// The record that gives the modeled infusion started at sorted record start (raw on) its rate() or dur() after the last
+// record j of a time: a data record of that time can stand before a dose, at which rxode2 reads nothing again.  -1: none
+static int linCmtFwdReadAt(const LinCmtDoseFwd &d, int j, int start, int on) {
+  const int *ix = IND(d.ind, ix);
+  const double t = linCmtTime(d.ind, ix[j]);
+  int from = -1;
+  for (int i = j; i >= start && from < 0 && linCmtTime(d.ind, ix[i]) == t; --i) from = _lcReread(d.ind, i, on);
+  return from;
+}
+
 // The modeled infusion of record k of the list, as rxode2 left it after sorted record j.  false: not known
 static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   static const double still[lck::DOSE_DIRS] = {0.0};
@@ -140,14 +150,14 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   const double *p = still;                               // no weight is given: it moves with no direction
   if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
     if (_lcReread == NULL) return false;
-    const int from = _lcReread(d.ind, j, on);
+    const int from = linCmtFwdReadAt(d, j, r.at, on);
     if (from >= 0) p = linCmtFwdAsRead(d, IND(d.ind, ix)[from], r.cmt, kind);
     if (from < 0) return same;
     if (p == NULL) return false;                         // read again, its weight is not given
     if (same && !s.b.rereads(k, p)) return true;
   } else if (same) {
     return true;
-  } else if (d.dirs > 0 && (s.b.rereads(k, still) || (_lcReread != NULL && _lcReread(d.ind, j, on) > j))) {
+  } else if (d.dirs > 0 && (s.b.rereads(k, still) || (_lcReread != NULL && linCmtFwdReadAt(d, j, r.at, on) > j))) {
     return false;                                        // weights of the rows alone: not those of this read
   }
   if (ss) return false;                                  // the list has the stops of a steady state already
@@ -723,6 +733,7 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
                          rx_solving_options *op, const LinCmtFwdIv &v,
                          const Eigen::Matrix<double, Eigen::Dynamic, 1> &th, int ncmt, int oral, int trans) {
   if (IND(ind, linSS) != 0 || IND(ind, doSS)) return;  // the search for a steady state is no interval
+  if (IND(ind, _rxFlag) == 8) return;                  // nor is a model time read at the time it was solved to
   LinCmtDoseFwd &d = wsp.fwd;
   if (!d.s) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
   d.trans = trans;

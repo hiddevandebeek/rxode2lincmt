@@ -124,4 +124,26 @@ test_that("the reads without directions follow an infusion that is read again", 
       expect_lt(max(abs(z[[paste0("s", i)]] - fd[, 2])[ok] / (0.1 + abs(fd[ok, 2]))), 1e-4)
     }
   }
+
+test_that("a weight that is not given where the parameter is read leaves the reads NA, not wrong", {
+  .covSkip()
+  # b1 on a line that also solves: f(), alag(), rate() and dur() do not run it; or both weights on one line
+  w <- function(a, der) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, -37, %d, 1, cl, v, %s, 0, 0, 0, 0.0)", -17 - a, der)
+  r <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, 0, 0, 0, 0, 0.0)", w1, w2)
+  cmd <- "alag(central)=exp(t1+b1*WT)"
+  w0 <- w(0, "exp(t1+b1*WT)")
+  w1 <- w(1, "exp(t1+b1*WT)*WT")
+  cp <- paste0("cp=", r(-1, -1))
+  s <- sprintf("s%d=%s", 1:2, r(-16, c(135, 143)))
+  e <- data.frame(id = 1, time = c(0, 0.2, 1, 4), evid = c(1, 0, 0, 0), amt = c(100, 0, 0, 0), cmt = "central")
+  e$WT <- c(1, 0.4, 0.4, 1.3)
+  part <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0), paste0("cpb=", w1, "*0+", r(-1, -1)), cp, s), collapse = "\n"))
+  z <- .drRun(part, .covPar, e, addDosing = FALSE)
+  expect_true(all(is.na(z$s1[-1]) & is.na(z$s2[-1])))
+  one <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0, "+", w1), cp, s), collapse = "\n"))
+  two <- .rx("rxode2")(paste(c(cmd, paste0("a=", w0), paste0("b=", w1), cp, s), collapse = "\n"))
+  z <- .drRun(one, .covPar, e, addDosing = FALSE)
+  expect_false(anyNA(z$s2))
+  expect_equal(z[c("s1", "s2")], .drRun(two, .covPar, e, addDosing = FALSE)[c("s1", "s2")])
+
 })

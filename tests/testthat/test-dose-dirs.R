@@ -94,9 +94,13 @@ test_that("modeled dur(): a data record of the running infusion with another der
   er <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 6, c(0.3, 0.8)))
   expect_true(all(er < 1e-5))
   # and during the first one: with ad = 0 the two dur() are equal, d dur / d ad is not
-  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
-  er <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))
-  expect_true(all(er < 1e-5))
+  z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))
+  # an rxode2 that gives the weights of its rows alone: not known
+  .cov <- "doseCov" %in% .linCmtCapabilities()
+  expect_true(if (.cov) all(z < 1e-5) else all(is.na(z)))
+  # and with another value there
+  z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), replace(p, "ad", 0.5), .dirsEvents(-2, 1, c(0.3, 0.8)))
+  expect_true(if (.cov) all(z < 1e-5) else all(is.na(z)))
 })
 
 test_that("alag() at a fixed infusion whose stop reads another covariate than its start", {

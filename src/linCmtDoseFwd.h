@@ -57,7 +57,17 @@ static void linCmtFwdWeight(LinCmtDoseFwd &d, rx_solving_options_ind *ind, int i
   have[raw] |= bit;
   if (read >= 0) d.pSeen |= bit;
   w[(size_t)raw * stride + slot] = v;
+  (read >= 0 ? d.pSlot : d.wSlot).set(slot);
   d.wN = std::max(d.wN, slot % lck::DOSE_DIRS + 1);
+}
+
+// Was a weight of the model's rows never given where rxode2 reads its parameter, though others of that kind were (a
+// line that also solves runs on the rows alone)?  What was read is then not all there is
+static bool linCmtFwdPart(const LinCmtDoseFwd &d) {
+  if (d.pSeen == 0 || (d.wSlot & ~d.pSlot).none()) return false;
+  for (int l = 0; l < (int)d.wSlot.size(); ++l)
+    if (d.wSlot[l] && !d.pSlot[l] && (d.pSeen & (1 << (l / lck::DOSE_DIRS % 4))) != 0) return true;
+  return false;
 }
 
 // the weights of a parameter (its kind and compartment) as the solve read it at raw record raw; NULL: it did not
@@ -114,6 +124,7 @@ static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, cons
 // The weights of a dosing record, with directions.  false: not known (linCmtFwdTake(), linCmtFwdStopLag())
 static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r) {
   if (d.dirs == 0) return true;
+  if (linCmtFwdPart(d)) return false;
   if (r.type == lck::DoseRec::STOP) return linCmtFwdStopLag(d, s, r);
   if (r.type == lck::DoseRec::OFF || r.type == lck::DoseRec::RESET || r.type == lck::DoseRec::ON) return true;
   double p[4 * lck::DOSE_DIRS];
@@ -133,13 +144,15 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   const bool ss = linCmtDoseOf(d.ind, on).ss.any, same = ss || std::fabs(r1 - r0) <= 1e-12 * r0;
   const double *p = still;                               // no weight is given: it moves with no direction
   if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
-    if (_lcReread == NULL) return false;
+    if (_lcReread == NULL || linCmtFwdPart(d)) return false;
     const int from = _lcReread(d.ind, j, on);
     if (from >= 0) p = linCmtFwdAsRead(d, IND(d.ind, ix)[from], r.cmt, kind);
     if (from < 0 || p == NULL) return same;
     if (same && !s.b.rereads(k, p)) return true;
   } else if (same) {
     return true;
+  } else if (d.dirs > 0 && s.b.rereads(k, still)) {
+    return false;                                        // weights of the rows alone: not those of this read
   }
   if (ss) return false;                                  // the list has the stops of a steady state already
   s.b.moveInf(k, r1, linCmtTime(d.ind, on + 1) - linCmtTime(d.ind, IND(d.ind, ix)[j]), p);
@@ -152,6 +165,20 @@ static void linCmtFwdMoves(LinCmtDoseFwd &d, int j) {
   for (int k = 0; k < (int)d.s->list.rec.size() && !d.bad; ++k) {
     if (d.s->b.runs(k) && d.s->list.rec[k].at >= 0 && !linCmtFwdMove(d, j, k)) d.bad = true;
   }
+}
+
+// Weights of the rows alone (an rxode2 whose rate() and dur() do not give them): does sorted record j have others than
+// a running modeled infusion, which rxode2 may read again there?
+static bool linCmtFwdRereads(const LinCmtDoseFwd &d, int j) {
+  if (d.dirs == 0 || j < 0 || !d.s->b.anyModeled()) return false;
+  const int raw = IND(d.ind, ix)[j];
+  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
+  for (int k = 0; k < (int)d.s->list.rec.size(); ++k) {
+    if (!d.s->b.runs(k) || (d.pSeen & (1 << d.s->b.kindOf(k))) != 0) continue;
+    const int slot = d.s->list.rec[k].cmt * 4 + d.s->b.kindOf(k);
+    if (d.s->b.rereads(k, &d.w[(size_t)(raw * 16 + slot) * lck::DOSE_DIRS])) return true;
+  }
+  return false;
 }
 
 // Lanes or directions, settled at the first dosing record that acts: by then the model has run on it
@@ -173,6 +200,8 @@ static void linCmtFwdForget(LinCmtDoseFwd &d) {
   d.s.reset();
   d.solved = -1;
   d.wN = d.pSeen = 0;
+  d.wSlot.reset();
+  d.pSlot.reset();
   d.wHave.clear();
   d.pHave.clear();
 }
@@ -567,6 +596,8 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   const double in = std::max(std::fabs(v.r[0]), std::fabs(v.r[o.oral])) * v.dt;
   if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
   d.ssNew = false;                        // from here on the amounts are the solve's
+  // the interval's rates are those of the record before it (LOCF) or of the one that ends it
+  if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
   d.solved = v.idx;
   d.from = v.from;
   d.s->b.step(v.dt);

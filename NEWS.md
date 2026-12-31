@@ -53,6 +53,10 @@
 - `linCmtB(which1 = -29)` sets the order of the eta-space carry; order 1 skips the
   second derivatives (#60).
 
+- `linCmtThird()` returns weighted sums of the concentration with their
+  derivatives to the third order (`order = 2`: to the second), from the same tape
+  and dosing records as `linCmtAdjObs()` (#64).
+
 - `linCmtB()` `which1 = -9`, and with it the other reads by compartment, is
   right after a steady state that rxode2 iterates (beside a `d/dt()`), and on
   the solve's own pass over a record at the time of the one before it (#96).

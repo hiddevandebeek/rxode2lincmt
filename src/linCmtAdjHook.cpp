@@ -17,6 +17,7 @@
 #include <deque>
 #include "linCmtAdj.h"
 #include "linCmtAdjObs.h"
+#include "linCmtThird.h"
 #include "linCmtTape.h"
 #include "linCmtExt.h"
 #include "linCmtAdjApi.h"
@@ -413,6 +414,77 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
   return r;
 }
 
+// ---- the weighted sums to the third order (linCmtThird.h) ----------------------------------------------------------
+namespace {
+  bool thirdArgsOk(const linCmtThirdArgs *a) {
+    const bool order = a->order == 2 || a->order == 3;
+    return a->trans == 1 && order && a->nW > 0 && a->w && a->out && a->nLane <= lck::Ser3::MAXN;
+  }
+  // q: the events and steps; its lanes, the slots (those of in) first
+  // false: not smooth here, or the events do not give the solve's amounts (end, as in obsRunF())
+  bool thirdMixed(lck::ThirdMix& mix, const lck::DoseSeq& q, const std::vector<int>& row, const double *end,
+                  linCmtThirdArgs *a) {
+    if (end == nullptr) return mix.run(q, row, a->w, a->nW, a->out);
+    std::vector<double> y(end, end + q.seg.size());
+    return mix.run(q, row, a->w, a->nW, a->out, &y) && sameAmounts(y, end, q.iterated ? 1e-5 : 1e-8);
+  }
+  int thirdRun(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end,
+               linCmtThirdArgs *a) {
+    static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
+    static thread_local std::vector<double> M;
+    double lam[3], ka;
+    if (!intervalsOk(q)) return 4;
+    if (!lck::thirdRates(in, lam, ka)) return 6;
+    const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
+    lck::ThirdRun run(in, lam, ka, kaSlot, rows);
+    const lck::Ser3Alg alg(q.m, a->order);
+    const lck::ThirdMap map(in, lam, alg);
+    const size_t nOut = (size_t)a->nW * alg.len;
+    if (lck::thirdMixes(q, in)) {
+      lck::ThirdMix mix(run, map, q.m > q.mk ? a->lane : nullptr, q.m > q.mk ? a->laneVal : nullptr);
+      return thirdMixed(mix, q, row, end, a) && allFinite(a->out, nOut) ? 0 : 6;
+    }
+    M.assign((size_t)a->nW * in.ncmt * 16, 0.0);
+    run.run(q, row, a->w, a->nW, M.data());
+    map.apply(M.data(), a->nW, a->out);
+    return allFinite(a->out, nOut) ? 0 : 6;
+  }
+}  // namespace
+
+extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                               linCmtThirdArgs *a) {
+  a->why = 1;
+  if (!thirdArgsOk(a)) return 0;
+  const auto run = [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end) {
+    return thirdRun(in, q, row, end, a);
+  };
+  a->why = overTape(rows, nt, ev, nEv, ss, a, run);
+  return a->why == 0;
+}
+
+// one observation per record, weights w [obs][l]: the matrix [.][l] of the sums and their derivatives
+extern "C" SEXP _rxode2lincmt_lcThird(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, SEXP rec, SEXP w) {
+  SEXP one = PROTECT(Rf_ScalarInteger(1));
+  const int N = Rf_length(lane), n = Rf_nrows(rec);
+  hookCheck(ncmt, oral, one, th, lane, rec);
+  if (N < 1 || Rf_nrows(w) != n) (Rf_error)("lcThird: weights of the wrong length");
+  SEXP r = PROTECT(Rf_allocMatrix(REALSXP, lck::Ser3Alg(N).len, Rf_ncols(w)));
+  int why = 0;
+  {
+    HookIn h;
+    hookIn(h, ncmt, oral, one, th, lane, rec);
+    std::vector<int> row;
+    linCmtThirdArgs a = linCmtThirdArgs();
+    a.nObs = n; a.nW = Rf_ncols(w); a.w = REAL(w); a.out = REAL(r); a.order = 3;
+    lck::DoseSeq q;
+    lck::RecSeq(h.rec, N, q, row);
+    why = thirdRun(h.in, q, row, nullptr, &a);
+  }
+  if (why != 0) (Rf_error)("lcThird: refused (%d)", why);
+  UNPROTECT(2);
+  return r;
+}
+
 namespace {
   // every event of the test hook's matrix has a type, a compartment of the model and, as on, an earlier event
   bool eventsOk(SEXP ev, int nCmt) {
@@ -468,4 +540,28 @@ extern "C" SEXP _rxode2lincmt_lcAdjObsDose(SEXP ncmt, SEXP oral, SEXP trans, SEX
   }
   UNPROTECT(1);
   return r;
+}
+
+// The same for linCmtThird, weights w [step][l]: the matrix [.][l] of the sums and their derivatives, NULL when refused
+extern "C" SEXP _rxode2lincmt_lcThirdDose(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, SEXP val, SEXP ev, SEXP dt,
+                                          SEXP w, SEXP order) {
+  linCmtThirdArgs a = linCmtThirdArgs();
+  a.ncmt = INTEGER(ncmt)[0]; a.oral = INTEGER(oral)[0]; a.trans = 1;
+  a.th = REAL(th); a.nLane = Rf_length(lane); a.lane = INTEGER(lane); a.laneVal = REAL(val); a.nObs = Rf_length(dt);
+  a.nW = Rf_ncols(w); a.w = REAL(w); a.order = Rf_asInteger(order);
+  int mk = 0;
+  const bool shape = modelOk(&a) && Rf_length(th) == 2 * a.ncmt + a.oral && a.nLane <= lck::Ser3::MAXN;
+  if (!shape || Rf_length(val) != a.nLane || !doseLanesOk(&a, &mk) || Rf_nrows(w) != a.nObs || Rf_ncols(ev) != 6 ||
+      !eventsOk(ev, a.ncmt + a.oral)) (Rf_error)("lcThirdDose: bad arguments");
+  SEXP r = PROTECT(Rf_allocMatrix(REALSXP, lck::Ser3Alg(a.nLane, a.order).len, a.nW));
+  a.out = REAL(r);
+  {
+    lck::DoseSeq q;
+    lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, a.nLane);
+    std::vector<int> row(a.nObs);
+    hookEvents(ev, dt, b, row);
+    a.why = thirdRun(modelIn(&a, mk), q, row, nullptr, &a);
+  }
+  UNPROTECT(1);
+  return a.why == 0 ? r : R_NilValue;
 }

@@ -149,3 +149,29 @@ test_that("observation rows outside the subject's records are refused", {
     expect_identical(r$adj$why, 1L)
   }
 })
+
+test_that("an overlapping steady-state infusion equals its long history, to the third order", {
+  # tau = 12, tinf = 30: three infusions run for the first 6 h of an interval, two for the other 6
+  tail <- list(.rrec(3, rc = 30), .rrec(5, rc = 20), .rrec(6, rc = 10))
+  history <- c(rep(list(.rrec(6, rc = 30), .rrec(6, rc = 20)), 160), tail)
+  steady <- c(list(.rrec(0, rc = 10, ss = 2, tau = 12, tinf = 30)), tail)
+  for (ncmt in 1:2) {
+    th <- .rth(ncmt, 0)
+    lane <- seq_along(th) - 1L
+    run <- function(rows) {
+      rec <- do.call(rbind, rows)
+      w <- matrix(0, nrow(rec), 1)
+      w[nrow(rec) - 2:0, 1] <- c(1, -0.5, 2)
+      wA <- matrix(w, length(th), nrow(rec), byrow = TRUE)
+      list(
+        adj = .lcAdjObs(ncmt, 0L, 1L, th, lane, rec, w[, 1], wA),
+        third = .Call(`_rxode2lincmt_lcThird`, ncmt, 0L, as.double(th), lane, rec, w)
+      )
+    }
+    a <- run(history)
+    b <- run(steady)
+    expect_equal(a$adj$H, b$adj$H, tolerance = 1e-8)
+    expect_equal(a$adj$p, b$adj$p, tolerance = 1e-8)
+    expect_equal(a$third, b$third, tolerance = 1e-8)
+  }
+})

@@ -3334,6 +3334,23 @@ static void lcCarryProbeRow(lcCarryProbeInd *pind, lcCarryProbeOp *pop, int i,
   }
 }
 
+// the pad states of each of the nAll solve rows, set to -1
+static void lcCarryProbeFillPad(std::vector<double> &solve, int nAll, int neq, int pad) {
+  for (int i = 0; i < nAll; ++i) {
+    for (int j = 0; j < pad; ++j) solve[(size_t)i*neq + j] = -1.0;
+  }
+}
+
+// nonzero when a pad state of a solve row was written
+static int lcCarryProbeBadPad(const std::vector<double> &solve, int nAll, int neq, int pad) {
+  for (int i = 0; i < nAll; ++i) {
+    for (int j = 0; j < pad; ++j) {
+      if (solve[(size_t)i*neq + j] != -1.0) return 1;
+    }
+  }
+  return 0;
+}
+
 extern "C" SEXP _rxode2lincmt_carryEventProbe(SEXP evidS, SEXP doseS, SEXP thetaS,
                                               SEXP MS, SEXP addS, SEXP ncmtS,
                                               SEXP oral0S, SEXP maskS,
@@ -3363,9 +3380,7 @@ extern "C" SEXP _rxode2lincmt_carryEventProbe(SEXP evidS, SEXP doseS, SEXP theta
   }
   int neq = pad + m*npair;
   std::vector<double> solve((size_t)nAll*neq, 0.0);
-  for (int i = 0; i < nAll; ++i) {
-    for (int j = 0; j < pad; ++j) solve[(size_t)i*neq + j] = -1.0;
-  }
+  lcCarryProbeFillPad(solve, nAll, neq, pad);
   pind.solve = nAll > 0 ? solve.data() : NULL;
   pind.neqOverride = -1;
   pind.n_all_times = nAll;
@@ -3393,13 +3408,9 @@ extern "C" SEXP _rxode2lincmt_carryEventProbe(SEXP evidS, SEXP doseS, SEXP theta
   _lcIndNAllTimes = savedNAll;
   _lcOpNumLinCarry = savedNCarry;
   _lcIndLinCmtCarryRow = savedRow;
-  for (int i = 0; i < nAll; ++i) {
-    for (int j = 0; j < pad; ++j) {
-      if (solve[(size_t)i*neq + j] != -1.0) {
-        UNPROTECT(1);
-        Rf_error("carryEventProbe: a non-carry state was written");
-      }
-    }
+  if (lcCarryProbeBadPad(solve, nAll, neq, pad)) {
+    UNPROTECT(1);
+    Rf_error("carryEventProbe: a non-carry state was written");
   }
   UNPROTECT(1);
   return ret;
@@ -6245,3 +6256,9 @@ extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
   return linCmtTapeRun(ind, a, linCmtAdjObsTape);
 }
 extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }
+extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                               linCmtThirdArgs *a);
+extern "C" int linCmtThird(rx_solving_options_ind *ind, linCmtThirdArgs *a) {
+  return linCmtTapeRun(ind, a, linCmtThirdTape);
+}
+extern "C" int linCmtThirdLayout(void) { return LINCMT_THIRD_LAYOUT; }

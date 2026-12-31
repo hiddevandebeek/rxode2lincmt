@@ -28,6 +28,8 @@ SEXP _rxode2lincmt_solComp2(SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_solComp3(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_macros2micros(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcAdjObs(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_lcThird(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+SEXP _rxode2lincmt_lcThirdDose(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_lcAdjObsDose(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP _rxode2lincmt_calcDerived(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 // src/RcppExports.cpp (linCmt.cpp)
@@ -75,6 +77,8 @@ static const R_CallMethodDef callMethods[] = {
   {"_rxode2lincmt_solComp3", (DL_FUNC) &_rxode2lincmt_solComp3, 5},
   {"_rxode2lincmt_macros2micros", (DL_FUNC) &_rxode2lincmt_macros2micros, 8},
   {"_rxode2lincmt_lcAdjObs", (DL_FUNC) &_rxode2lincmt_lcAdjObs, 8},
+  {"_rxode2lincmt_lcThird", (DL_FUNC) &_rxode2lincmt_lcThird, 6},
+  {"_rxode2lincmt_lcThirdDose", (DL_FUNC) &_rxode2lincmt_lcThirdDose, 9},
   {"_rxode2lincmt_lcAdjObsDose", (DL_FUNC) &_rxode2lincmt_lcAdjObsDose, 10},
   {"_rxode2lincmt_calcDerived", (DL_FUNC) &_rxode2lincmt_calcDerived, 6},
   {"_rxode2lincmt_linCmtSeqStats", (DL_FUNC) &_rxode2lincmt_linCmtSeqStats, 1},
@@ -101,7 +105,9 @@ extern void linCmtSetHessThread(int on);
 extern void linCmtAdjTape(void *ind, int on);
 extern const void *linCmtAdjTapeRows(void *ind, int *n);
 extern int linCmtAdjObs(void *ind, void *args);
+extern int linCmtThird(void *ind, void *args);
 extern int linCmtAdjObsLayout(void);
+extern int linCmtThirdLayout(void);
 extern void linCmtAdjValueOnly(int on);
 
 void R_init_rxode2lincmt(DllInfo *info) {
@@ -110,6 +116,8 @@ void R_init_rxode2lincmt(DllInfo *info) {
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjTape", (DL_FUNC) &linCmtAdjTape);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjTapeRows", (DL_FUNC) &linCmtAdjTapeRows);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObs", (DL_FUNC) &linCmtAdjObs);
+  R_RegisterCCallable("rxode2lincmt", "linCmtThird", (DL_FUNC) &linCmtThird);
+  R_RegisterCCallable("rxode2lincmt", "linCmtThirdLayout", (DL_FUNC) &linCmtThirdLayout);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjObsLayout", (DL_FUNC) &linCmtAdjObsLayout);
   R_RegisterCCallable("rxode2lincmt", "linCmtAdjValueOnly", (DL_FUNC) &linCmtAdjValueOnly);
   R_useDynamicSymbols(info, FALSE);

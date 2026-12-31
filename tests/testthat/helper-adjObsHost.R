@@ -4,7 +4,7 @@
   data.frame(time = time, evid = evid, amt = amt, cmt = cmt, rate = rate, ii = ii, ss = ss)
 }
 
-.ahChecker <- function() {
+.ahChecker <- function(third = FALSE) {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   skip_if_not_installed("Rcpp")
@@ -87,5 +87,46 @@
     expect_equal(.r$g, unname(.diff(.amounts)), tolerance = 1e-5)
     expect_equal(matrix(.r$H, length(.prm)), unname(.diff(function(p) colSums(.sweep(p)$g))), tolerance = 1e-5)
   }
-  .check
+  # the sum of the concentrations: each order against differences of the one before it (the value: the ODE model's)
+  .third <- function(records, extra = NULL, dose = NULL, par = NULL, maxSS = 5000) {
+    .p <- replace(.par, names(par), par)
+    .ml <- .model(c(.lin, extra, .line[dose]))
+    .mo <- .model(c(.ode, extra, .line[dose]))
+    .ev <- do.call(rbind, c(records, lapply(.obs, .ahRec, evid = 0)))
+    .ev <- .ev[order(.ev$time), ]
+    .prm <- c("cl", "v", dose)
+    .n <- length(.prm)
+    .sums <- function(p) {
+      thirdHostArm(rxode2::.rxode2ptrs(), 1L, 0L, p[c("cl", "v")], c(0L, 1L, .lane[dose]), c(0, 0, p[dose]))
+      on.exit(thirdHostDisarm())
+      .solve(.ml, p, .ev, maxSS)
+      .r <- thirdHostDisarm()
+      on.exit()
+      expect_identical(.r$why, 0L)
+      .r$S
+    }
+    # the entries of derivative orders 1 to 3, highest lane first
+    .at2 <- function(i, j) 1 + .n + max(i, j) * (max(i, j) - 1) / 2 + min(i, j)
+    .at3 <- function(i, j, k) {
+      .o <- sort(c(i, j, k), TRUE)
+      1 + .n + .n * (.n + 1) / 2 + (.o[1] - 1) * .o[1] * (.o[1] + 1) / 6 + .o[2] * (.o[2] - 1) / 2 + .o[3]
+    }
+    .s <- .sums(.p)
+    .total <- function(p) sum(.solve(.mo, p, .ev, maxSS)$cp)
+    expect_equal(.s[1], .total(.p), tolerance = 1e-7)
+    for (.j in seq_len(.n)) {
+      .h <- 1e-4 * abs(.p[[.prm[.j]]])
+      .up <- replace(.p, .prm[.j], .p[[.prm[.j]]] + .h)
+      .dn <- replace(.p, .prm[.j], .p[[.prm[.j]]] - .h)
+      .d <- (.sums(.up) - .sums(.dn)) / (2 * .h)
+      expect_equal(.s[1 + .j], (.total(.up) - .total(.dn)) / (2 * .h), tolerance = 1e-5)
+      for (.i in seq_len(.n)) {
+        expect_equal(.s[.at2(.i, .j)], .d[1 + .i], tolerance = 1e-5)
+        for (.k in seq_len(.i)) {
+          expect_equal(.s[.at3(.i, .j, .k)], .d[.at2(.i, .k)], tolerance = 1e-5)
+        }
+      }
+    }
+  }
+  if (third) .third else .check
 }

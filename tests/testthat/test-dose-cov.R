@@ -170,3 +170,34 @@ test_that("an infusion that ends as the next one starts is not read again there"
     }
   }
 })
+
+test_that("a lagged steady state tied with a dose of another covariate: right or NA", {
+  .covSkip()
+  p <- replace(.covPar, c("t1", "b1"), c(-0.7, 0.5))
+  e <- data.frame(id = 1, time = c(5, 5, 5, 8), evid = c(1, 0, 1, 0), amt = c(20, 0, 50, 0), rate = 0)
+  e[c("ss", "ii", "cmt", "WT")] <- list(c(0, 0, 1, 0), c(0, 0, 12, 0), "central", c(1, 1.3, 0.7, 0.7))
+  # .covNa() compares what is not NA
+  expect_lt(.covNa(e, 1L, par = p), 1)
+  d <- data.frame(id = 1, time = c(7, 16, 18, 18, 18), evid = c(1, 0, 4, 0, 1), amt = c(50, 0, 20, 0, 50))
+  d$dur <- c(7, 0, 3, 0, 1.5)
+  d[c("ss", "ii", "cmt")] <- list(c(0, 0, 0, 0, 2), c(0, 0, 0, 0, 12), "central")
+  d$WT <- c(1.3, 0.7, 1, 1.3, 0.7)
+  expect_lt(.covNa(d, 1L, par = p, covsInterpolation = "nocb"), 1)
+})
+
+test_that("a rate() or dur() read again where its weight is not given is NA, not wrong", {
+  .covSkip()
+  for (kind in 2:3) {
+    cmd <- sprintf("%s(central)=exp(t%d+b%d*WT)", .covKinds[kind + 1L], kind, kind)
+    m <- strsplit(.covLin(c(1, kind), paste0("alag(central)=exp(t1+b1*WT)\n", cmd)), "\n")[[1]]
+    i <- grep("^w[34]=", m)
+    m[i] <- sprintf("if (WT>0.5) {\n%s\n}", m[i])
+    e <- data.frame(id = 1, time = c(0, 1, 4, 6, 8, 12), evid = c(1, rep(0, 5)), amt = c(100, rep(0, 5)))
+    e$rate <- c(1 - kind, rep(0, 5))
+    e[c("cmt", "WT")] <- list("central", c(1, 1, 0.4, 0.4, 0.4, 0.4))
+    # the value is the same at every record, its derivative by b is not
+    p <- replace(.covPar, c("t2", "b2", "t3", "b3"), c(log(10), 0, log(10), 0))
+    z <- .drRun(.rx("rxode2")(paste(m, collapse = "\n")), p, e, addDosing = FALSE)
+    expect_true(all(is.na(z$s4[z$time >= 6])))
+  }
+})

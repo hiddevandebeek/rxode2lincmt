@@ -247,7 +247,8 @@ test_that("the record from which a steady-state infusion cannot be followed stil
 
 test_that("a reset ends an infusion that cannot be followed", {
   .covSkip()
-  e <- data.frame(id = 1, time = c(0, 1, 2, 3, 3.5, 5), evid = c(1, 0, 0, 3, 1, 0), amt = c(60, 0, 0, 0, 60, 0))
+  # it runs until 4.4
+  e <- data.frame(id = 1, time = c(0, 1, 2, 3, 3.5, 5), evid = c(1, 0, 0, 3, 1, 0), amt = c(120, 0, 0, 0, 60, 0))
   e[c("rate", "ss", "ii")] <- list(c(-1, 0, 0, 0, -1, 0), c(1, 0, 0, 0, 0, 0), c(12, 0, 0, 0, 0, 0))
   e$cmt <- "central"
   e$WT <- c(1, 1, 0.5, 0.5, 0.5, 0.5)

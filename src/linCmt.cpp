@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <climits>
 #include <algorithm>
+#include <bitset>
 #include <vector>
 #include <memory>
 #include "lcOmp.h"
@@ -596,6 +597,7 @@ struct LinCmtDoseFwd {
   std::vector<double> pw;
   std::vector<unsigned char> pHave;
   int pSeen = 0;
+  std::bitset<16 * lck::DOSE_DIRS> wSlot, pSlot;           // the slots given by a row, by a read
   // dirs > 0: the lanes are that many directions; moded: that is settled
   int dirs = 0, oral = 0;
   bool moded = false;

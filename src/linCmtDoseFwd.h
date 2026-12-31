@@ -158,8 +158,8 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
 // the running modeled infusions after record j, which rxode2 may have read again there
 static void linCmtFwdMoves(LinCmtDoseFwd &d, int j) {
   if (!d.s->b.anyModeled()) return;
-  for (int k = 0; k < (int)d.s->list.rec.size() && !d.bad; ++k) {
-    if (d.s->b.runs(k) && d.s->list.rec[k].at >= 0 && !linCmtFwdMove(d, j, k)) d.bad = true;
+  for (int k = 0; k < (int)d.s->list.rec.size() && !d.bad && !d.stuck; ++k) {
+    if (d.s->b.runs(k) && d.s->list.rec[k].at >= 0 && !linCmtFwdMove(d, j, k)) d.stuck = true;
   }
 }
 
@@ -212,7 +212,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   }
   d.s.reset(new LinCmtDoseFwd::Seq(ind, oral, d.lane, val, d.n));
   d.at = d.solved = d.done = -1;
-  d.bad = d.ssNew = d.moved = d.met = d.split = false;
+  d.bad = d.ssNew = d.moved = d.met = d.split = d.stuck = false;
   d.gEnd.resize(0, 2);
   d.from = d.end = NAN;
   d.x.resize(m);
@@ -573,7 +573,7 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   const lck::DoseRec r = s.list.rec.back();
   linCmtFwdJump(d, s, r, d.x, d.T, o);
   if (!own) return;
-  d.moved = d.met = d.split = false;                     // nothing of before a reset is left
+  d.moved = d.met = d.split = d.stuck = false;           // nothing of before a reset is left
   for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
 }
 
@@ -585,7 +585,7 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   d.done = d.at;
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
-  if (!d.bad && !linCmtFwdTurned(d, o)) linCmtFwdStore(d, d.at, d.T);
+  if (!d.bad && !d.stuck && !linCmtFwdTurned(d, o)) linCmtFwdStore(d, d.at, d.T);
   else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
   linCmtFwdMoves(d, d.at);                               // from here on: not of the row above
 }
@@ -671,7 +671,7 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   if (v.idx == d.at) linCmtFwdDue(d, o);
   linCmtFwdTo(b, ind, op, v.idx, o, linCmtFwdLeft(d, ind, v));
   const double in = std::max(std::fabs(v.r[0]), std::fabs(v.r[o.oral])) * v.dt;
-  if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
+  if (d.bad || d.stuck || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
   d.ssNew = false;                        // from here on the amounts are the solve's
   if (linCmtFwdTurned(d, o)) return false;
   d.moved = d.met = false;
@@ -747,7 +747,7 @@ static bool linCmtFwdTie(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_
   }
   linCmtFwdEnd(d);
   linCmtFwdTo(b, ind, op, idx, o);
-  if (d.bad || linCmtFwdTurned(d, o)) return false;
+  if (d.bad || d.stuck || linCmtFwdTurned(d, o)) return false;
   linCmtFwdStore(d, idx, d.T);
   return true;
 }

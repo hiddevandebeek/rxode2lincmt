@@ -71,8 +71,14 @@ static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options 
   // oral0 is the model's: a call with another one is refused further down
   if (oral0 < 0 || oral0 > 1 || !LC_HAS(ind, on) || IND(ind, on) == NULL) return 0;
   const int *on = IND(ind, on) + OPT(op, linOffset);
+  if (on[oral0] && (!oral0 || on[0])) return 0;  // nothing off, the usual record
   if (IND(ind, linSS) != 0) return on[oral0] ? 0 : lck::OFF_SS;
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
+}
+
+// What rxode2 holds a turned-off linCmt() compartment at, from the depot on
+static inline const double *linCmtHeld(rx_solving_options *op) {
+  return OPT(op, inits) == NULL ? NULL : OPT(op, inits) + OPT(op, linOffset);
 }
 
 // What wh0 of a dosing record says about a steady state: the one place that reads it.  getWh() gives ss = 3 as ss = 1.
@@ -649,6 +655,7 @@ typedef struct linCmtBind_s {
   // Hessian does not follow (origin redistribution, added steady state).
   int hessUnsupported = -1;
   int hessSs = -1;   // record whose steady state is being solved: its Hessians follow (linCmtBhessSs())
+  bool hessSkipped = false; // an advance of this solve took no second-order step: there is no history to read
   int hessLast = -1; // record of the last second-order step taken
   // adjoint tape (linCmtAdjTape): off by default, so a normal solve pays one branch per row
   // tapeBad: a record the tape does not follow (refused); tapeSkip: the solve just begun has no row; tapeSs: the
@@ -1635,7 +1642,7 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
 #define yp    lca.yp
   // Create the solved system object
   lc.off_ = linCmtOffMask(ind, op, oral0);
-  lc.held_ = OPT(op, inits) == NULL ? NULL : OPT(op, inits) + OPT(op, linOffset);
+  lc.held_ = linCmtHeld(op);
   if (!lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
     lc.setModelType(ncmt, oral0, trans, IND(ind, linSS), RXS(rx, ndiff));
     // only resize when needed
@@ -4611,14 +4618,19 @@ static void linCmtBhessSs(linCmtBind &wsp, rx_solving_options_ind *ind, rx_solvi
 // parameter-free initial conditions -- the first record, or records at the
 // same time as it (an observation at the dose time): every step that
 // advances the amounts goes through linCmtBhessStep, which marks it -- so its
-// amount Hessians are zero.
+// amount Hessians are zero.  A solve run with the steps off (linCmtSetHessThread())
+// and read with them on, by the calc_lhs pass after it, has none: NA.
 static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
                                       rx_solving_options_ind *ind,
                                       rx_solving_options *op, linCmtBind &wsp, int idx,
                                       int ncmt, int oral0,
                                       Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (!linCmtHessOn(lcb, rx)) return;
-  if (!IND(ind, doSS)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
+  if (wsp.hessSkipped) {
+    wsp.hessCur = -1;
+    return;
+  }
+  if (wsp.hessSs >= 0 && !IND(ind, doSS)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   int from = linCmtBhessFrom(wsp, ind, idx);
   if (from >= 0 && wsp.hessHave[from] == 2) {
@@ -4692,6 +4704,7 @@ static inline void linCmtBseqClear(linCmtBind &wsp, rx_solving_options_ind *ind)
   wsp.scanN = -1;
   wsp.hessUnsupported = -1;
   wsp.hessSs = -1;
+  wsp.hessSkipped = false;
   for (linCmtBind::iv_s &x : wsp.iv) x.have = x.off = x.haveAfter = 0;
   wsp.seqSolved = wsp.seqRec = -1;
   wsp.seqAt = NULL;
@@ -4881,6 +4894,11 @@ static inline void linCmtBhessTheta(linCmtBind &wsp,
   for (int i = 0; i < n; i++) wsp.hessTheta[i] = theta(i);
 }
 
+// Is the steady state of an earlier call complete?
+static inline bool linCmtBhessSsDue(const linCmtBind &wsp, bool ss, int idx) {
+  return wsp.hessSs >= 0 && (!ss || idx != wsp.hessSs);
+}
+
 // A row linCmtB() solves, called with the kernel state set for the row and
 // before the Jacobian (a steady-state re-solve may overwrite the prior
 // amounts).  ad: the row takes the AD Jacobian path.  The prior Hessians are
@@ -4894,13 +4912,16 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
                                    rx_solving_options_ind *ind,
                                    rx_solving_options *op, int ncmt, int oral0, bool ad,
                                    Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
-  if (!linCmtHessOn(lcb, rx)) return false;
+  if (!linCmtHessOn(lcb, rx)) {
+    wsp.hessSkipped = true;
+    return false;
+  }
   const int idx = wsp.seqRec;  // the record, which a steady-state pass's ind->idx need not be
   const bool ss = IND(ind, doSS) || IND(ind, linSS) != linCmtNormal;
   if (wsp.hessUnsupported < 0) {
     wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, false);
   }
-  if (!ss || idx != wsp.hessSs) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
+  if (linCmtBhessSsDue(wsp, ss, idx)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
   const bool ok = ad && linCmtSensIsAD(RXS(rx, sensType)) && !wsp.hessUnsupported;
@@ -5154,7 +5175,7 @@ static inline void linCmtBadvanceKeep(linCmtBind &wsp, rx_solving_options_ind *i
                                       stan::math::linCmtStan &lc, int idx, int oral0, const double *r,
                                       const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   lc.off_ = linCmtOffMask(ind, op, oral0);
-  lc.held_ = OPT(op, inits) == NULL ? NULL : OPT(op, inits) + OPT(op, linOffset);
+  lc.held_ = linCmtHeld(op);
   if (IND(ind, doSS) || IND(ind, linSS) != linCmtNormal || idx < 0) return;
   if ((int)wsp.iv.size() <= idx) wsp.iv.resize(idx + 1);
   linCmtBind::iv_s &x = wsp.iv[idx];

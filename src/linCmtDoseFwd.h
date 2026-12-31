@@ -331,6 +331,23 @@ static double linCmtFwdSsTime(const LinCmtDoseList &l, int raw, int from) {
   return getTime(raw, l.ind);
 }
 
+// Is another infusion tied with the arrival `start` of the lagged steady state raw, alike but of another length?  Then
+// the table does not tell which of them is the arrival
+static bool linCmtFwdSsTied(const LinCmtDoseList &l, int at, int raw, int start, int whI, double amt) {
+  const int cmt = linCmtDoseOf(l.ind, start).cmt;
+  const double t = linCmtFwdSsTime(l, start, raw);
+  const auto len = [&](int k) {
+    const int stop = linCmtFwdStopOf(l.ind, at, k, whI);
+    return stop < 0 ? NAN : linCmtFwdSsTime(l, stop, k) - linCmtFwdSsTime(l, k, k);
+  };
+  const double own = len(start);
+  for (int k = start; (k = linCmtFwdFind(l.ind, k, cmt, whI, amt)) >= 0;) {
+    if (linCmtFwdSsTime(l, k, raw) != t) continue;
+    if (!(std::fabs(len(k) - own) <= 1e-9 * (1.0 + own))) return true;
+  }
+  return false;
+}
+
 // the infusion of a steady state: its stop and with it its length and a modeled rate
 static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::SsDose &p) {
   rx_solving_options_ind *ind = l.ind;
@@ -397,7 +414,9 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options
   if (p.lagged && !linCmtFwdSsOne(b.fwd, raw, start, p.r.cmt)) return false;
   p.lag = p.lagged ? linCmtFwdSsTime(l, start, raw) - linCmtFwdSsTime(l, raw, raw) : 0.0;
   if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
-  return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
+  if (p.r.type == lck::DoseRec::BOLUS) return true;
+  if (p.lagged && linCmtFwdSsTied(l, p.r.at, raw, start, rec.whI, p.r.amt)) return false;
+  return linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
 }
 
 // the starts and stops of a steady state due at the present time
@@ -532,6 +551,7 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   linCmtFwdJump(d, s, r, d.x, d.T, o);
   if (!own) return;
   d.moved = d.met = d.split = false;                     // nothing of before a reset is left
+  d.gEnd.resize(0, 2);
   for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
 }
 

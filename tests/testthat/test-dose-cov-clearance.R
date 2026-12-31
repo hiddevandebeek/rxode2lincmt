@@ -84,3 +84,18 @@ test_that("a dose that lands or stops before a reset leaves the derivatives afte
     expect_equal(z$s, z$fd, tolerance = 1e-5)
   }
 })
+
+test_that("a reset during a lagged steady-state infusion leaves the derivatives after it", {
+  .covSkip()
+  e <- data.frame(time = c(2.5, 4, 5.5, 6, 20), evid = c(1, 0, 3, 1, 0), amt = c(46, 0, 0, 50, 0))
+  e[c("rate", "ss", "ii")] <- list(c(20, 0, 0, 20, 0), c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0))
+  e$WT <- c(1, 0, 0, 0.5, 0)
+  e$W2 <- c(1, 1, 1.3, 1, 1)
+  z <- .covClearRead(
+    .covClear("alag(central)", 1L, "(0.7+b1*WT)*exp(t1)", "W2"),
+    c(cl0 = 0.4, v = 3, b1 = 0.4, t1 = 0),
+    "t1",
+    e
+  )
+  expect_equal(z$s, z$fd, tolerance = 1e-5)
+})

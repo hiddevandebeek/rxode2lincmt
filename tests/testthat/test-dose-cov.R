@@ -139,3 +139,14 @@ test_that("a lagged ss = 2 that ends a running infusion is right or NA", {
   e$rate[1] <- 0
   expect_equal(.covNa(e, 1L, par = p, ssAtDoseTime = FALSE), 0)
 })
+
+test_that("a lagged steady-state infusion tied with one of its rate but another length: right or NA", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0.5, 1, 2, 2, 2, 9), evid = c(1, 0, 1, 1, 0, 0), amt = c(50, 0, 50, 30, 0, 0))
+  e[c("rate", "ss", "ii")] <- list(c(20, 0, 20, 20, 0, 0), c(0, 0, 0, 2, 0, 0), c(0, 0, 0, 12, 0, 0))
+  e$cmt <- "central"
+  e$WT <- c(0, rep(0.5, 5))
+  p <- replace(.covPar, c("t1", "b1"), c(-0.3, 0.4))
+  .covNa(e, 1L, par = p)
+  .covNa(e, 0:1, par = p)
+})

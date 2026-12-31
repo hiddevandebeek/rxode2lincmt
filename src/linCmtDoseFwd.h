@@ -97,7 +97,9 @@ static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, cons
   if (on.type != lck::DoseRec::FIXED_RATE && on.type != lck::DoseRec::FIXED_DUR) return true;
   const int stop = IND(d.ind, ix)[r.at], start = IND(d.ind, ix)[on.at], n = (int)d.wHave.size();
   if (stop == start) return true;  // of a steady state: all by its record
-  if (on.type == lck::DoseRec::FIXED_RATE && (d.pSeen & (1 << lck::DOSE_F)) != 0) return true;
+  // (rxode2 tells of an f() without weights, a constant one, too)
+  if (on.type == lck::DoseRec::FIXED_RATE &&
+      ((d.pSeen & (1 << lck::DOSE_F)) != 0 || (_lcReread != NULL && _lcReread(d.ind, on.at, start) >= 0))) return true;
   // a fixed duration: the rate it takes off has the f() of its own row, which is to move as the one the start added
   const double *f = linCmtFwdAsRead(d, stop, r.cmt, lck::DOSE_F), *f0 = linCmtFwdAsRead(d, start, r.cmt, lck::DOSE_F);
   if (f != NULL && f0 != NULL && !std::equal(f, f + d.dirs, f0)) return false;
@@ -378,6 +380,17 @@ static const lcSsStage *linCmtFwdSolved(const linCmtBind &b, int j) {
 // can the list follow an iteration that stopped after p.reps intervals?  Not yet with a lag, or a constant infusion
 static bool linCmtFwdSsReps(const lck::SsDose &p) { return p.reps == 0 || (p.reps > 0 && !p.lagged && !p.constant); }
 
+// Has the arrival of a lagged steady state (raw record start) the weights of its record raw?  A dose tied with it can
+// give the arrival another covariate; the steady state is of the record's alag(), but of the arrival's rate() or dur()
+static bool linCmtFwdSsOne(const LinCmtDoseFwd &d, int raw, int start, int cmt) {
+  if (d.dirs == 0) return true;
+  for (int k = lck::DOSE_LAG; k <= lck::DOSE_DUR; ++k) {
+    const double *a = linCmtFwdAsRead(d, raw, cmt, k), *b = linCmtFwdAsRead(d, start, cmt, k);
+    if (a != NULL && b != NULL && !std::equal(a, a + d.dirs, b)) return false;
+  }
+  return true;
+}
+
 // The regimen of the steady-state record j (rec), from the table: a lagged dose follows as an ordinary record, an
 // infusion has its stop.  Both are left to DoseBuild::isDue() for an infusion (skip).
 static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options *op, int j, const linCmtDose &rec,
@@ -396,7 +409,7 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options
   if (p.constant) return linCmtFwdSsConstant(linCmtFwdSolved(b, j), oral, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, linCmtDoseOf(ind, raw).cmt, rec.whI, p.r.amt) : raw;
   if (p.r.type == lck::DoseRec::STOP || start < 0 || !(p.ii > 0.0) || !R_FINITE(p.ii)) return false;
-  // the steady state has the alag() of its record; a dose tied with it can give its arrival another one
+  if (p.lagged && !linCmtFwdSsOne(b.fwd, raw, start, p.r.cmt)) return false;
   p.lag = p.lagged ? linCmtFwdSsTime(l, start, raw) - linCmtFwdSsTime(l, raw, raw) : 0.0;
   if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
   return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);

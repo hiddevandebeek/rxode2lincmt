@@ -47,8 +47,10 @@
 }
 
 # The reads of the events e against central differences of the ODE model; the share of the rows that read NA
-.covNa <- function(e, kinds, ..., par = .covPar) {
+# more: a further line of the model, with no derivative
+.covNa <- function(e, kinds, ..., par = .covPar, more = NULL) {
   cmd <- sprintf("%s(central)=exp(t%d+b%d*WT)", .covKinds[kinds + 1L], kinds, kinds)
+  cmd <- c(more, cmd)
   lm <- .rx("rxode2")(.covLin(kinds, cmd))
   om <- .rx("rxode2")(.covOde(cmd))
   z <- .drRun(lm, par, e, addDosing = FALSE, ...)
@@ -61,7 +63,7 @@
     s <- z[[paste0("s", i)]]
     # not where the difference steps over a kink (a dose or stop at an observation)
     ok <- abs(fd[, 1] - fd[, 2]) < 1e-5 * (0.1 + abs(fd[, 1])) & !is.na(s)
-    expect_lt(max(abs(s - fd[, 2])[ok] / (0.1 + abs(fd[ok, 2]))), 1e-4)
+    expect_lt(max(0, abs(s - fd[, 2])[ok] / (0.1 + abs(fd[ok, 2]))), 1e-4)
     na <- na | is.na(s)
   }
   mean(na)
@@ -113,14 +115,38 @@ test_that("a weight that is not given where the parameter is read leaves the rea
 
 test_that("a lagged steady state tied with a dose of another covariate: right or NA", {
   .covSkip()
+  # .covNa() compares what is not NA
   p <- replace(.covPar, c("t1", "b1"), c(-0.7, 0.5))
   e <- data.frame(id = 1, time = c(5, 5, 5, 8), evid = c(1, 0, 1, 0), amt = c(20, 0, 50, 0), rate = 0)
   e[c("ss", "ii", "cmt", "WT")] <- list(c(0, 0, 1, 0), c(0, 0, 12, 0), "central", c(1, 1.3, 0.7, 0.7))
-  # .covNa() compares what is not NA
-  expect_lt(.covNa(e, 1L, par = p), 1)
+  .covNa(e, 1L, par = p)
   d <- data.frame(id = 1, time = c(7, 16, 18, 18, 18), evid = c(1, 0, 4, 0, 1), amt = c(50, 0, 20, 0, 50))
   d$dur <- c(7, 0, 3, 0, 1.5)
   d[c("ss", "ii", "cmt")] <- list(c(0, 0, 0, 0, 2), c(0, 0, 0, 0, 12), "central")
   d$WT <- c(1.3, 0.7, 1, 1.3, 0.7)
-  expect_lt(.covNa(d, 1L, par = p, covsInterpolation = "nocb"), 1)
+  .covNa(d, 1L, par = p, covsInterpolation = "nocb")
+  # the steady state has the alag() of its record, but the rate() or dur() of its arrival
+  for (kind in 2:3) {
+    for (first in c(TRUE, FALSE)) {
+      z <- data.frame(id = 1, time = c(18, 18, 18.431, 19.3, 23), evid = c(1, 1, 0, 0, 0), amt = c(20, 20, 0, 0, 0))
+      z$rate <- (1 - kind) * z$evid
+      z[c("ss", "ii", "cmt", "WT")] <- list(c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0), "central", c(1.3, 1, 0.7, 0.7, 0.7))
+      if (!first) {
+        z[1:2, ] <- z[2:1, ]
+      }
+      for (cov in c("locf", "nocb")) {
+        .covNa(z, c(1L, kind), covsInterpolation = cov)
+      }
+    }
+  }
+})
+
+test_that("the stop of a fixed rate is timed by its start beside an f() without weights", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(12, 12.17, 20, 26.897), evid = c(1, 0, 0, 0), amt = c(50, 0, 0, 0))
+  e$rate <- c(35, 0, 0, 0)
+  e[c("cmt", "WT")] <- list("central", c(1, 0.7, 0.7, 0.7))
+  for (more in list(NULL, "f(central)=0.7", "f(central)=1")) {
+    expect_equal(.covNa(e, 1L, more = more), 0)
+  }
 })

@@ -59,8 +59,9 @@
 - The weights of `linCmtB(which1 = -37)` are taken where rxode2 reads `f()`,
   `alag()`, `rate()` and `dur()`, so they have the covariates of that read.  A
   covariate that changes between a dose record and the arrival of its dose, or
-  the stop of its infusion, no longer makes `which1 = -16` `NA`.  It needs an
-  rxode2 that runs these calls there (`"doseCov"` in `.linCmtCapabilities()`)
+  the stop of its infusion, no longer makes `which1 = -16` `NA`, except
+  where the stop of an infusion of a fixed duration reads another `f()` than its
+  start.  It needs an rxode2 that runs these calls there (`"doseCov"` in `.linCmtCapabilities()`)
   (#86).
 
 - `linCmtB(which1 = -16)` follows an infusion with a modeled `rate()` or `dur()`

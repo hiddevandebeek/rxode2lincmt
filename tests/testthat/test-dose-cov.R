@@ -349,6 +349,14 @@ test_that("a model time that the states move leaves the derivatives right or NA"
   fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
   s <- z(0)$s1
   expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
+  # the first of these model times moves at the dose at 2
+  e <- data.frame(id = 1, time = c(0, 1, 2, 3), evid = c(1, 0, 1, 0), amt = c(30, 0, 40, 0), rate = 0, cmt = "central")
+  e$WT <- c(1, 0.5, 0.3, 1)
+  m <- .rx("rxode2")(.covLin(0L, c(dose[1], "mtime(m1)=2+0.05*cp")))
+  z <- function(d) .drRun(m, replace(.covPar, "t0", -0.1 + d), e, addDosing = TRUE, nonmem = TRUE)
+  fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
+  s <- z(0)$s1
+  expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
 })
 
 test_that("a start read again at the next record (nonmem) is right or NA", {

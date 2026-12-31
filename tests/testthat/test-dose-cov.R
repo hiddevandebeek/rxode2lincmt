@@ -298,16 +298,44 @@ test_that("a lagged dose where the clearance changes with it (nonmem) is NA, not
   m <- c(lag, paste0("w1=", call(-37, -17, "exp(t1)")), paste0("cp=", call(-1, -1)), paste0("s1=", call(-16, 135)))
   lin <- .rx("rxode2")(paste(m, collapse = "\n"))
   ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*WT/v*central", "cp=central/v", lag), collapse = "\n"))
-  e <- data.frame(time = c(0, 3, 6, 9, 12), evid = c(1, 0, 1, 0, 0), amt = c(100, 0, 100, 0, 0), cmt = "central")
-  e$WT <- c(1, 1, 0.5, 2, 2)
+  # t1 = 0: the dose lands on the observation at 7
+  dose <- function(time, rate = 0) data.frame(time = time, evid = 1, amt = 50, rate = rate)
+  obs <- function(...) data.frame(time = c(...), evid = 0, amt = 0, rate = 0)
+  one <- rbind(dose(0), obs(3), dose(6), obs(9, 12))
+  one$WT <- c(1, 1, 0.5, 2, 2)
+  tied <- rbind(dose(0), dose(8), dose(8, 20), obs(8.3, 10, 14))
+  tied$WT <- c(1, 1, 0.4, 0.4, 0.7, 0.7)
+  met <- rbind(dose(0), obs(3), dose(6), obs(7, 9))
+  met$WT <- c(1, 1, 0.5, 2, 2)
   p <- c(cl0 = 0.4, v = 3, t1 = -0.2)
-  for (nm in c(FALSE, TRUE)) {
-    cp <- function(d) .drRun(ode, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, nonmem = nm)$cp
-    s <- .drRun(lin, p, e, addDosing = FALSE, nonmem = nm)$s1
-    fd <- (cp(1e-4) - cp(-1e-4)) / 2e-4
-    if (!nm) {
-      expect_false(anyNA(s))
+  for (e in list(one, tied)) {
+    e$cmt <- "central"
+    for (nm in c(FALSE, TRUE)) {
+      cp <- function(d) .drRun(ode, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, nonmem = nm)$cp
+      s <- .drRun(lin, p, e, addDosing = FALSE, nonmem = nm)$s1
+      fd <- (cp(1e-4) - cp(-1e-4)) / 2e-4
+      if (!nm) {
+        expect_false(anyNA(s))
+      }
+      expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
     }
-    expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
   }
+  met$cmt <- "central"
+  z <- .drRun(lin, replace(p, "t1", 0), met, addDosing = FALSE, nonmem = TRUE)
+  expect_true(is.na(z$s1[z$time == 7]))
+})
+
+test_that("a lagged ss = 2 that ends a running infusion is right or NA", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(17, 17, 18.26, 20, 24), evid = c(1, 1, 0, 0, 0), amt = c(20, 20, 0, 0, 0))
+  e$rate <- c(35, 20, 0, 0, 0)
+  e[c("ss", "ii", "cmt")] <- list(c(0, 2, 0, 0, 0), c(0, 12, 0, 0, 0), "central")
+  e$WT <- c(0.7, 1.3, 1, 1, 1)
+  p <- replace(.covPar, c("t1", "b1"), c(-0.4, 0.4))
+  for (at in c(FALSE, TRUE)) {
+    .covNa(e, 1L, par = p, ssAtDoseTime = at)
+  }
+  # no infusion is running
+  e$rate[1] <- 0
+  expect_equal(.covNa(e, 1L, par = p, ssAtDoseTime = FALSE), 0)
 })

@@ -70,8 +70,10 @@
   once the value or its derivative changed there (#86).
 
 - The derivatives by a dose parameter are `NA` where the clearance, a volume or
-  `ka` changes at a lagged dose, which `nonmem = TRUE` can do; they missed that
-  the change moves with the dose (#86).
+  `ka` changes at a time that moves with `alag()`, such as a lagged dose with
+  `nonmem = TRUE`; they missed that the change moves with the dose.  They are
+  also `NA` after a lagged `ss = 2` dose that ends a running infusion with
+  `ssAtDoseTime = FALSE` (#86).
 
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other

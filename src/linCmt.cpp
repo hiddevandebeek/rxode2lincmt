@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <climits>
 #include <algorithm>
-#include <bitset>
 #include <vector>
 #include <memory>
 #include "lcOmp.h"
@@ -517,6 +516,7 @@ struct LinCmtDoseList {
   std::vector<std::pair<int, int> > open;  // the running infusions: position in rec, raw record
   std::vector<int> skip;                   // the raw records that belong to a steady state (linCmtFwdSsRead())
   bool steady = false;                     // there was one: the records rxode2 pushed are its own
+  bool asRead = false;                     // alag() is known as the solve read it, not of the rows alone
   bool skips(int raw) const { return std::find(skip.begin(), skip.end(), raw) != skip.end(); }
 
   // the start of the infusion that the stop at sorted position `at` ends, by the solve's own pairing (infusions of
@@ -597,7 +597,6 @@ struct LinCmtDoseFwd {
   std::vector<double> pw;
   std::vector<unsigned char> pHave;
   int pSeen = 0;
-  std::bitset<16 * lck::DOSE_DIRS> wSlot, pSlot;           // the slots given by a row, by a read
   // dirs > 0: the lanes are that many directions; moded: that is settled
   int dirs = 0, oral = 0;
   bool moded = false;

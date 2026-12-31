@@ -35,9 +35,9 @@
   der <- paste0("exp(t", k, "+b", k, "*WT)", rep(c("", "*WT"), length(kinds)))
   paste(
     c(
+      paste0("cp=", call(-1, -1, "0")),
       cmd,
       sprintf("w%d=%s", nz, call(-37, -1 - (k * 16 + nz - 1), der)),
-      paste0("cp=", call(-1, -1, "0")),
       sprintf("s%d=%s", nz, call(-16, (15 + nz) * 8 + 7, "0"))
     ),
     collapse = "\n"

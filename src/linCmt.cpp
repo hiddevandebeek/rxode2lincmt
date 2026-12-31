@@ -1635,6 +1635,7 @@ static LINCMT_NOINLINE double linCmtAbody(linA_t &lca, rx_solve *rx,
 #define yp    lca.yp
   // Create the solved system object
   lc.off_ = linCmtOffMask(ind, op, oral0);
+  lc.held_ = OPT(op, inits) == NULL ? NULL : OPT(op, inits) + OPT(op, linOffset);
   if (!lc.isSame(ncmt, oral0, trans, RXS(rx, ndiff))) {
     lc.setModelType(ncmt, oral0, trans, IND(ind, linSS), RXS(rx, ndiff));
     // only resize when needed
@@ -5164,6 +5165,7 @@ static inline void linCmtBadvanceKeep(linCmtBind &wsp, rx_solving_options_ind *i
                                       stan::math::linCmtStan &lc, int idx, int oral0, const double *r,
                                       const Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   lc.off_ = linCmtOffMask(ind, op, oral0);
+  lc.held_ = OPT(op, inits) == NULL ? NULL : OPT(op, inits) + OPT(op, linOffset);
   if (IND(ind, doSS) || IND(ind, linSS) != linCmtNormal || idx < 0) return;
   if ((int)wsp.iv.size() <= idx) wsp.iv.resize(idx + 1);
   linCmtBind::iv_s &x = wsp.iv[idx];

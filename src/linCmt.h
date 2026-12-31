@@ -100,6 +100,7 @@ namespace stan {
     struct linCmtStan {
       int ncmt_, oral0_, trans_, id_;
       int off_ = 0;  // turned-off compartments of the row being solved (lck::Micro::off)
+      const double *held_ = NULL;  // what rxode2 holds a turned-off compartment at (op->inits)
       double *rate_; // This comes from the ode system
       double *A_;    // This comes from the ode system
       double *Asave_; // This comes from the ode system
@@ -893,7 +894,7 @@ namespace stan {
         const bool ok = type_ == linCmtSsBolus ? linCmtSteadyBolus<T>(dp, y)
                                                : linCmtSteadyInf<T>(dp, y);
         for (int i = 0; i < ncmt_ + oral0_; i++)
-          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(A_[i]) : y[i];
+          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(held_ != NULL ? held_[i] : 0.0) : y[i];
       }
 
       // The state a solve of type_ ends in, whatever the number type.

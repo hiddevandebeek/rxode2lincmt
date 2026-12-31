@@ -705,6 +705,13 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   return linCmtFwdSameRate(d.s->b.rateNow(), v.r, o.oral);
 }
 
+// Does the interval of a record that has acted go on from its end?  A model time moved by the states is sorted again,
+// and the solve steps to the next record at the same position: what is kept there is not that record's
+static inline bool linCmtFwdAgain(const LinCmtDoseFwd &d, const LinCmtFwdIv &v) {
+  return v.idx == d.done && v.idx == d.solved && v.dt > 0.0 && d.end > d.from &&
+    v.from >= d.end - 1e-8 * std::max(1.0, std::fabs(d.end)) && v.idx < (int)d.have.size();
+}
+
 // Has the interval been taken, or leaves it nothing?  A record at the time of the one before it has no interval of its
 // own: a call repeated for it (a second read of the value) gives the interval before it again.  An interval up to a
 // reset leaves nothing
@@ -741,6 +748,7 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
   if (d.bad) { d.solved = std::max(d.solved, v.idx); return; }
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
+  if (linCmtFwdAgain(d, v)) { d.bad = true; d.have[v.idx] = 0; return; }
   if (linCmtFwdTaken(d, ind, v)) return;
   if (v.idx != d.solved || v.from != d.from) {
     if (!linCmtFwdBegin(wsp, ind, op, v, o)) { d.bad = true; d.solved = v.idx; return; }

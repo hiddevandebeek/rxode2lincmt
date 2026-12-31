@@ -321,3 +321,23 @@ test_that("a re-read tied with an arriving dose gives the infusion its derivativ
   ok <- z$time != 5
   expect_equal(z$s2[ok], ((cp(1e-4) - cp(-1e-4)) / 2e-4)[ok], tolerance = 1e-5)
 })
+
+test_that("a model time that the states move leaves the derivatives right or NA", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0, 0.7, 0.9, 1.5, 4, 8), evid = c(1, 0, 0, 0, 0, 0), amt = c(30, 0, 0, 0, 0, 0))
+  e$rate <- 0
+  e$cmt <- "central"
+  m <- .rx("rxode2")(.covLin(1L, c("alag(central)=exp(t1+b1*WT)", "mtime(m1)=1+0.1*cp")))
+  for (wt in list(1, c(0.2, 1, 1, 0.5, 1, 1))) {
+    e$WT <- wt
+    for (cov in c("locf", "nocb")) {
+      # its own differences: the ODE solve reads another amount after the moved model time
+      z <- function(d) .drRun(m, replace(.covPar, "t1", -0.7 + d), e, addDosing = FALSE, covsInterpolation = cov)
+      fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
+      s <- z(0)$s1
+      ok <- !is.na(s)
+      expect_false(anyNA(s[1:2]))
+      expect_equal(s[ok], fd[ok], tolerance = 1e-5)
+    }
+  }
+})

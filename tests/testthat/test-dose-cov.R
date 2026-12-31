@@ -97,3 +97,31 @@ test_that("random modeled infusions are followed through the records that read r
     expect_equal(do.call(.covNa, c(list(.covRandom(-2), c(0, 1, 3)), dots)), 0)
   }
 })
+
+test_that("the reads without directions follow an infusion that is read again", {
+  .covSkip()
+  set.seed(87)
+  # d/d log f(), d/d alag(), d/d log rate() and d/d log dur(): of the t in exp(t + b*WT), but of an added t for alag()
+  for (kind in 2:3) {
+    kinds <- c(0:1, kind)
+    par <- c("exp(t0+b0*WT)", "exp(b1*WT)+t1", sprintf("exp(t%d+b%d*WT)", kind, kind))
+    cmd <- sprintf("%s(central)=%s", .covKinds[kinds + 1L], par)
+    call <- function(w1, w2) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, 0, 0, 0, 0, 0.0)", w1, w2)
+    s <- sprintf("s%d=%s", seq_along(kinds), call(-16, kinds * 8 + 7))
+    lm <- .rx("rxode2")(paste(c(cmd, paste0("cp=", call(-1, -1)), s), collapse = "\n"))
+    om <- .rx("rxode2")(.covOde(cmd))
+    p <- replace(.covPar, "t1", 0.2)
+    e <- .covRandom(1 - kind)
+    e[c("ss", "ii")] <- 0
+    z <- .drRun(lm, p, e, addDosing = FALSE)
+    cp <- function(n, d) .drRun(om, replace(p, n, p[[n]] + d), e, addDosing = FALSE)$cp
+    expect_equal(z$cp, cp("cl", 0), tolerance = 1e-7)
+    for (i in seq_along(kinds)) {
+      n <- paste0("t", kinds[i])
+      fd <- vapply(c(1e-4, 3e-5), function(h) (cp(n, h) - cp(n, -h)) / (2 * h), z$cp)
+      ok <- abs(fd[, 1] - fd[, 2]) < 1e-5 * (0.1 + abs(fd[, 1]))
+      expect_false(anyNA(z[[paste0("s", i)]]))
+      expect_lt(max(abs(z[[paste0("s", i)]] - fd[, 2])[ok] / (0.1 + abs(fd[ok, 2]))), 1e-4)
+    }
+  }
+})

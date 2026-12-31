@@ -418,6 +418,7 @@ namespace lck {
     //   rate():  r+ = rate(), T+ = t + A / r+;   dur():  T+ = start + dur(), r+ = A / (T+ - t)
     // with t the time of the data.  k: its record; r1, left: the rate from now on and the time to its stop (0, 0: the
     // new duration is over, it ends here whatever the parameters); p[direction]: the weights of the parameter there
+    // (relative: the lanes keep theirs, 1 in the logarithm)
     void moveInf(int k, double r1, double left, const double *p) {
       Inf& f = inf[k];
       if (!(r1 > 0.0) || !(left > 0.0)) { addRate(f, -1.0); f.on = false; return; }
@@ -435,7 +436,7 @@ namespace lck {
           f.rz[z] = (dA - r1 * f.tz[z]) / left;
         }
       }
-      if (p) std::copy(p, p + nz, f.w.begin() + (size_t)f.reread * nz);
+      if (!relative) std::copy(p, p + nz, f.w.begin() + (size_t)f.reread * nz);
       f.r = r1;
       addRate(f, 1.0);
     }

@@ -47,6 +47,7 @@ static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options 
   // oral0 is the model's: a call with another one is refused further down
   if (oral0 < 0 || oral0 > 1 || !LC_HAS(ind, on) || IND(ind, on) == NULL) return 0;
   const int *on = IND(ind, on) + OPT(op, linOffset);
+  if (on[oral0] && (!oral0 || on[0])) return 0;  // nothing off, the usual record
   if (IND(ind, linSS) != 0) return on[oral0] ? 0 : lck::OFF_SS;
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
 }
@@ -4575,7 +4576,7 @@ static inline void linCmtBhessRestore(linB_t &lcb, rx_solve *rx,
                                       int ncmt, int oral0,
                                       Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 1> > &theta) {
   if (!linCmtHessOn(lcb, rx)) return;
-  if (!IND(ind, doSS)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
+  if (wsp.hessSs >= 0 && !IND(ind, doSS)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   int from = linCmtBhessFrom(wsp, ind, idx);
   if (from >= 0 && wsp.hessHave[from] == 2) {

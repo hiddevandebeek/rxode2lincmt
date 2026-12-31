@@ -161,6 +161,7 @@ struct lcSim {
   lcDoseRec_t savedDoseRec;
   lcIndIi_t savedIi;
   lcDoseCov_t savedCovMoves;
+  lcReread_t savedReread = NULL;
   lcOpInt_t savedLocf;
   lcIndCount_t savedSolveNo;
 
@@ -281,6 +282,7 @@ struct lcSim {
     savedDoseRec = _lcDoseRec;
     savedIi = _lcIndIi;
     savedCovMoves = _lcDoseCovMoves;
+    savedReread = _lcReread;
     savedLocf = _lcOpLocf;
     savedSolveNo = _lcIndSolveNo;
     bound = true;
@@ -305,6 +307,7 @@ struct lcSim {
     _lcDoseRec = &lcSimDoseRec;
     _lcIndIi = &lcSimIi;
     _lcDoseCovMoves = NULL;
+    _lcReread = NULL;
     _lcIndSolveNo = &lcSimSolveNo;
     _lcOpLocf = &lcSimLocf;
     ensureLinCmtA(1);
@@ -335,6 +338,7 @@ struct lcSim {
     _lcDoseRec = savedDoseRec;
     _lcIndIi = savedIi;
     _lcDoseCovMoves = savedCovMoves;
+    _lcReread = savedReread;
     _lcOpLocf = savedLocf;
     _lcIndSolveNo = savedSolveNo;
     lcSimRxCur = NULL;

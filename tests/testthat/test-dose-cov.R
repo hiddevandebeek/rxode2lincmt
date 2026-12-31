@@ -47,12 +47,12 @@
 }
 
 # The reads of the events e against central differences of the ODE model; the share of the rows that read NA
-.covNa <- function(e, kinds, ...) {
+.covNa <- function(e, kinds, ..., par = .covPar) {
   cmd <- sprintf("%s(central)=exp(t%d+b%d*WT)", .covKinds[kinds + 1L], kinds, kinds)
   lm <- .rx("rxode2")(.covLin(kinds, cmd))
   om <- .rx("rxode2")(.covOde(cmd))
-  z <- .drRun(lm, .covPar, e, addDosing = FALSE, ...)
-  cp <- function(n, d) .drRun(om, replace(.covPar, n, .covPar[[n]] + d), e, addDosing = FALSE, ...)$cp
+  z <- .drRun(lm, par, e, addDosing = FALSE, ...)
+  cp <- function(n, d) .drRun(om, replace(par, n, par[[n]] + d), e, addDosing = FALSE, ...)$cp
   expect_equal(z$cp, cp("cl", 0), tolerance = 1e-7)
   drv <- paste0(c("t", "b"), rep(kinds, each = 2))
   na <- rep(FALSE, nrow(z))
@@ -109,4 +109,18 @@ test_that("a weight that is not given where the parameter is read leaves the rea
   z <- .drRun(one, .covPar, e, addDosing = FALSE)
   expect_false(anyNA(z$s2))
   expect_equal(z[c("s1", "s2")], .drRun(two, .covPar, e, addDosing = FALSE)[c("s1", "s2")])
+})
+
+test_that("a lagged steady state tied with a dose of another covariate: right or NA", {
+  .covSkip()
+  p <- replace(.covPar, c("t1", "b1"), c(-0.7, 0.5))
+  e <- data.frame(id = 1, time = c(5, 5, 5, 8), evid = c(1, 0, 1, 0), amt = c(20, 0, 50, 0), rate = 0)
+  e[c("ss", "ii", "cmt", "WT")] <- list(c(0, 0, 1, 0), c(0, 0, 12, 0), "central", c(1, 1.3, 0.7, 0.7))
+  # .covNa() compares what is not NA
+  expect_lt(.covNa(e, 1L, par = p), 1)
+  d <- data.frame(id = 1, time = c(7, 16, 18, 18, 18), evid = c(1, 0, 4, 0, 1), amt = c(50, 0, 20, 0, 50))
+  d$dur <- c(7, 0, 3, 0, 1.5)
+  d[c("ss", "ii", "cmt")] <- list(c(0, 0, 0, 0, 2), c(0, 0, 0, 0, 12), "central")
+  d$WT <- c(1.3, 0.7, 1, 1.3, 0.7)
+  expect_lt(.covNa(d, 1L, par = p, covsInterpolation = "nocb"), 1)
 })

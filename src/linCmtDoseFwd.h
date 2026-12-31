@@ -351,7 +351,8 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options
   if (p.constant) return linCmtFwdSsConstant(linCmtFwdSolved(b, j), oral, p);
   const int start = p.lagged ? linCmtFwdFind(ind, raw, linCmtDoseOf(ind, raw).cmt, rec.whI, p.r.amt) : raw;
   if (p.r.type == lck::DoseRec::STOP || start < 0 || !(p.ii > 0.0) || !R_FINITE(p.ii)) return false;
-  p.lag = p.lagged ? linCmtFwdSsTime(l, start, start) - linCmtFwdSsTime(l, raw, raw) : 0.0;
+  // the steady state has the alag() of its record; a dose tied with it can give its arrival another one
+  p.lag = p.lagged ? linCmtFwdSsTime(l, start, raw) - linCmtFwdSsTime(l, raw, raw) : 0.0;
   if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
   return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
 }

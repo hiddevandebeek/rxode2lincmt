@@ -549,11 +549,12 @@ static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, b
   return true;
 }
 
-// Are the amounts at data record idx other than the solve's?  No interval compared them where the solve took none since
-// the events of the same time
+// Are the amounts at observation idx (evid 0, 2 or a model time) other than the solve's?  No interval compared them
+// where the solve took none since the events of the same time
 static bool linCmtFwdStrays(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
-  return idx != d.solved && getEvid(ind, IND(ind, ix)[idx]) == 0 &&
-    !linCmtFwdSame(d.x, getAdvan(idx), d.ssNew, 0.0);
+  const int evid = getEvid(ind, IND(ind, ix)[idx]);
+  if (idx == d.solved || !(evid == 0 || evid == 2 || (evid > 9 && evid < 100))) return false;
+  return !linCmtFwdSame(d.x, getAdvan(idx), d.ssNew, 0.0);
 }
 
 // record d.at's events that follow its interval: what its row is read with (a dose is part of its row's value)

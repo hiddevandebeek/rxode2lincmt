@@ -4851,6 +4851,11 @@ static inline void linCmtBhessTheta(linCmtBind &wsp,
   for (int i = 0; i < n; i++) wsp.hessTheta[i] = theta(i);
 }
 
+// Is the steady state of an earlier call complete?
+static inline bool linCmtBhessSsDue(const linCmtBind &wsp, bool ss, int idx) {
+  return wsp.hessSs >= 0 && (!ss || idx != wsp.hessSs);
+}
+
 // A row linCmtB() solves, called with the kernel state set for the row and
 // before the Jacobian (a steady-state re-solve may overwrite the prior
 // amounts).  ad: the row takes the AD Jacobian path.  The prior Hessians are
@@ -4873,7 +4878,7 @@ static inline bool linCmtBhessStep(linB_t &lcb, linCmtBind &wsp, rx_solve *rx,
   if (wsp.hessUnsupported < 0) {
     wsp.hessUnsupported = linCmtSecondOrderUnsupported(ind, op, false);
   }
-  if (wsp.hessSs >= 0 && (!ss || idx != wsp.hessSs)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
+  if (linCmtBhessSsDue(wsp, ss, idx)) linCmtBhessSs(wsp, ind, op, ncmt, oral0, lcb.lc.trans_, RXS(rx, ndiff));
   double *slot = linCmtBhessSlot(wsp, idx, ncmt, oral0);
   linCmtBhessTheta(wsp, theta);
   const bool ok = ad && linCmtSensIsAD(RXS(rx, sensType)) && !wsp.hessUnsupported;

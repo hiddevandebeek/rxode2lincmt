@@ -61,12 +61,16 @@
   covariate that changes between a dose record and the arrival of its dose, or
   the stop of its infusion, no longer makes `which1 = -16` `NA`, except
   where the stop of an infusion of a fixed duration reads another `f()` than its
-  start.  It needs an rxode2 that runs these calls there (`"doseCov"` in `.linCmtCapabilities()`)
-  (#86).
+  start.  It needs an rxode2 that runs these calls there (`"doseCov"` in
+  `.linCmtCapabilities()`) (#86).
 
 - `linCmtB(which1 = -16)` follows an infusion with a modeled `rate()` or `dur()`
   through the data records at which rxode2 reads the parameter again; it was `NA`
   once the value or its derivative changed there (#86).
+
+- The derivatives by a dose parameter are `NA` where the clearance, a volume or
+  `ka` changes at a lagged dose, which `nonmem = TRUE` can do; they missed that
+  the change moves with the dose (#86).
 
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other

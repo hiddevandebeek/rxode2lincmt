@@ -20,6 +20,8 @@ every modeled \code{f()}, \code{rate()} and \code{dur()} of a linear compartment
 occasion on \code{alag()}, an additive term).  On each record \code{linCmtB(which1 = -37)} with \code{which2 = -1 - ((4 * c + kind) * 16 + a)} gives, as the value, d parameter / d direction \code{a} (\code{kind} 0 \code{f()}, 1 \code{alag()}, 2 \code{rate()},
 3 \code{dur()} of linear compartment \code{c}); \code{which1 = -16} with \code{which2 = (16 + a) * 8 + out} then reads direction
 \code{a}.  At most 16 directions; every modeled dose parameter has to be given.
+\item \code{"doseCov"}: these directions also where a covariate changes between a dosing record and the arrival or the stop
+of its dose (listed only with an rxode2 that gives the derivatives where it reads the dose parameters).
 }
 }
 \examples{

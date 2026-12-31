@@ -585,9 +585,9 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   d.done = d.at;
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
-  linCmtFwdMoves(d, d.at);
   if (!d.bad && !linCmtFwdTurned(d, o)) linCmtFwdStore(d, d.at, d.T);
   else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
+  linCmtFwdMoves(d, d.at);                               // from here on: not of the row above
 }
 
 // the state at the end of the last solved interval, if its record's events have not acted yet

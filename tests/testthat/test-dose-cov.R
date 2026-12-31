@@ -236,3 +236,11 @@ test_that("a lagged ss = 2 that ends a running infusion is right or NA", {
   e$rate[1] <- 0
   expect_equal(.covNa(e, 1L, par = p, ssAtDoseTime = FALSE), 0)
 })
+
+test_that("the record from which a steady-state infusion cannot be followed still has its own row", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0, 1, 2, 3), evid = c(1, 0, 0, 0), amt = c(60, 0, 0, 0), rate = c(-1, 0, 0, 0))
+  e[c("ss", "ii", "cmt")] <- list(c(1, 0, 0, 0), c(12, 0, 0, 0), "central")
+  e$WT <- c(1, 1, 0.5, 0.5)
+  expect_equal(.covNa(e, 2L), 1 / 3)
+})

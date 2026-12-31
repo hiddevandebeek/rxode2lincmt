@@ -158,8 +158,8 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
 // the running modeled infusions after record j, which rxode2 may have read again there
 static void linCmtFwdMoves(LinCmtDoseFwd &d, int j) {
   if (!d.s->b.anyModeled()) return;
-  // an rxode2 that does not tell where it reads again: the last record of a time has the rate that goes on
-  if (_lcReread == NULL && _lcIndNAllTimes != NULL && j + 1 < _lcIndNAllTimes(d.ind) &&
+  // no time passes between the records of one time: the last of them has the rate that goes on
+  if (_lcIndNAllTimes != NULL && j + 1 < _lcIndNAllTimes(d.ind) &&
       linCmtTime(d.ind, IND(d.ind, ix)[j + 1]) == linCmtTime(d.ind, IND(d.ind, ix)[j])) return;
   for (int k = 0; k < (int)d.s->list.rec.size() && !d.bad && !d.stuck; ++k) {
     if (d.s->b.runs(k) && d.s->list.rec[k].at >= 0 && !linCmtFwdMove(d, j, k)) d.stuck = true;

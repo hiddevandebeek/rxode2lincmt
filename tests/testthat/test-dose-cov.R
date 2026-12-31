@@ -274,3 +274,14 @@ test_that("an evid = 2 row tied with steady states is right or NA", {
   e$WT <- c(0.5, 0, 0.5, 0, 0, 0)
   .covNa(e, 1L, par = replace(.covPar, c("t1", "b1"), c(-0.3, 0.4)))
 })
+
+test_that("records of one time are one re-read of a steady-state infusion", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0, 1, 1, 1.5, 6), evid = c(1, 0, 0, 0, 0), amt = c(60, 0, 0, 0, 0))
+  e[c("ss", "ii", "cmt")] <- list(c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0), "central")
+  e$WT <- c(1, 0.5, 1, 1, 1)
+  for (kind in 2:3) {
+    e$rate <- c(1 - kind, 0, 0, 0, 0)
+    expect_equal(.covNa(e, kind), 0)
+  }
+})

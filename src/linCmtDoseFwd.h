@@ -122,13 +122,6 @@ static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lc
   return true;
 }
 
-// do the weights of the row of sorted record j differ from those the modeled infusion of record k runs with?
-static bool linCmtFwdRowDiffers(const LinCmtDoseFwd &d, int j, int k) {
-  const int raw = IND(d.ind, ix)[j], slot = d.s->list.rec[k].cmt * 4 + d.s->b.kindOf(k);
-  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
-  return d.s->b.rereads(k, &d.w[(size_t)(raw * 16 + slot) * lck::DOSE_DIRS]);
-}
-
 // The modeled infusion of record k of the list, as rxode2 left it after sorted record j.  false: not known
 static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   static const double still[lck::DOSE_DIRS] = {0.0};
@@ -148,7 +141,7 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
     const int from = _lcReread(d.ind, j, on);
     if (from >= 0) p = linCmtFwdAsRead(d, IND(d.ind, ix)[from], r.cmt, kind);
     if (from < 0) return same;
-    if (p == NULL) return same && !linCmtFwdRowDiffers(d, from, k);  // read again without a weight, or not at all
+    if (p == NULL) return false;                         // read again, its weight is not given
     if (same && !s.b.rereads(k, p)) return true;
   } else if (same) {
     return true;
@@ -172,8 +165,13 @@ static void linCmtFwdMoves(LinCmtDoseFwd &d, int j) {
 // a running modeled infusion, which rxode2 may read again there?
 static bool linCmtFwdRereads(const LinCmtDoseFwd &d, int j) {
   if (d.dirs == 0 || j < 0 || !d.s->b.anyModeled()) return false;
-  for (int k = 0; k < (int)d.s->list.rec.size(); ++k)
-    if (d.s->b.runs(k) && (d.pSeen & (1 << d.s->b.kindOf(k))) == 0 && linCmtFwdRowDiffers(d, j, k)) return true;
+  const int raw = IND(d.ind, ix)[j];
+  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
+  for (int k = 0; k < (int)d.s->list.rec.size(); ++k) {
+    if (!d.s->b.runs(k) || (d.pSeen & (1 << d.s->b.kindOf(k))) != 0) continue;
+    const int slot = d.s->list.rec[k].cmt * 4 + d.s->b.kindOf(k);
+    if (d.s->b.rereads(k, &d.w[(size_t)(raw * 16 + slot) * lck::DOSE_DIRS])) return true;
+  }
   return false;
 }
 

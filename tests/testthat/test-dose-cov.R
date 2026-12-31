@@ -369,3 +369,28 @@ test_that("the clearance changes where a constant infusion arrives, or a cancell
     right(cancelled, covsInterpolation = cov, addlKeepsCov = TRUE)
   }
 })
+
+test_that("a steady-state infusion whose times do not move keeps its derivatives where the clearance changes", {
+  .covSkip()
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl0 * W2, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
+  }
+  f <- "f(central)=exp(t0)"
+  m <- c(f, paste0("w1=", call(-37, -1, "exp(t0)")), paste0("cp=", call(-1, -1)), paste0("s1=", call(-16, 135)))
+  lin <- .rx("rxode2")(paste(m, collapse = "\n"))
+  ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*W2/v*central", "cp=central/v", f), collapse = "\n"))
+  p <- c(cl0 = 0.4, v = 3, t0 = -0.4)
+  constant <- data.frame(time = c(0, 5, 10, 11.5, 15), evid = c(1, 0, 1, 0, 0), amt = c(50, 0, 0, 0, 0))
+  constant[c("rate", "ss", "ii")] <- list(c(0, 0, 20, 0, 0), c(0, 0, 1, 0, 0), 0)
+  constant$W2 <- c(1, 1, 0.4, 0.4, 1.3)
+  # observed as the infusion stops
+  stops <- data.frame(time = c(0, 1, 2, 5, 9), evid = c(1, 0, 0, 0, 0), amt = c(50, 0, 0, 0, 0))
+  stops[c("dur", "ss", "ii")] <- list(c(2, 0, 0, 0, 0), c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0))
+  stops$W2 <- c(1, 1, 0.4, 0.4, 1.3)
+  for (e in list(constant, stops)) {
+    e$cmt <- "central"
+    cp <- function(d) .drRun(ode, replace(p, "t0", p[["t0"]] + d), e, addDosing = FALSE)$cp
+    s <- .drRun(lin, p, e, addDosing = FALSE)$s1
+    expect_equal(s, (cp(1e-4) - cp(-1e-4)) / 2e-4, tolerance = 1e-5)
+  }
+})

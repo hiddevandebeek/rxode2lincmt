@@ -177,6 +177,7 @@ namespace stan {
       ThetaCtx<stan::math::jet2<3> > hessCtx3_;
       ThetaCtx<stan::math::jet2<5> > hessCtx5_;
       ThetaCtx<stan::math::jet2<7> > hessCtx7_;
+      ThetaCtx<double> valueCtx_;  // valuePass
       template <int NM> ThetaCtx<stan::math::jet2<NM> >& hessCtx() {
         if constexpr (NM == 3) return hessCtx3_;
         else if constexpr (NM == 5) return hessCtx5_;
@@ -1415,9 +1416,9 @@ namespace stan {
                          const double *A, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
-                         double *Aout, double *S1out, double *S2out) const {
-        etaChunks(nE, [&](auto nm, const int *dirs, int w) {
-          typedef stan::math::jet2<decltype(nm)::value> jet2t;
+                         double *Aout, double *S1out, double *S2out, int order = 2) const {
+        etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
+          typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
             Eigen::Matrix<jet2t, Eigen::Dynamic, 1> yp(ret.size());
@@ -1504,10 +1505,10 @@ namespace stan {
       void linCmtEtaSsStep(const Eigen::Matrix<double, Eigen::Dynamic, 1>& p0,
                            int nE, int eMax, const double *G, const double *GG,
                            const etaSs& ss, const double *R1, const double *R2,
-                           double *Aout, double *S1out, double *S2out) {
+                           double *Aout, double *S1out, double *S2out, int order = 2) {
         off_ = 0;
-        etaChunks(nE, [&](auto nm, const int *dirs, int w) {
-          typedef stan::math::jet2<decltype(nm)::value> jet2t;
+        etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
+          typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
           etaPass<jet2t>(p0, dirs, w, eMax, G, GG, Aout, S1out, S2out,
                          [&](const lck::Disp<jet2t>& dp, Eigen::Matrix<jet2t, Eigen::Dynamic, 1>& ret) {
             jet2t d = 1.0;
@@ -1540,10 +1541,10 @@ namespace stan {
                          double Ac, int nE, int eMax,
                          const double *G, const double *GG,
                          const double *S1, const double *S2,
-                         double *C1, double *C2) const {
+                         double *C1, double *C2, int order = 2) const {
         const size_t c = oral0_;
-        etaChunks(nE, [&](auto nm, const int *dirs, int w) {
-          typedef stan::math::jet2<decltype(nm)::value> jet2t;
+        etaChunks(nE, order, [&](auto nm, auto ord, const int *dirs, int w) {
+          typedef stan::math::jet<decltype(nm)::value, decltype(ord)::value> jet2t;
           Eigen::Matrix<jet2t, Eigen::Dynamic, 1> th(p0.size());
           etaTheta(p0, G, GG, dirs, w, eMax, th);
           jet2t y;
@@ -1553,35 +1554,47 @@ namespace stan {
         });
       }
 
-      // pass(std::integral_constant<int, NM>, dirs, w) over the chunks of nE
-      // directions (see linCmtEtaStep)
+      // pass(integral_constant NM, integral_constant order, dirs, w) over the chunks of nE directions (see
+      // linCmtEtaStep).  order 1: the first-order jet over the directions, no pairs of chunks; S2, C2 and GG are
+      // neither read nor written.  The caller declares it by the model's layout (which1 = -29), never per call.
       template <typename Pass>
-      static void etaChunks(int nE, Pass pass) {
-        const int cs = nE <= RX_LINCMT_DUAL_MAX ? nE : RX_LINCMT_DUAL_MAX / 2;
+      static void etaChunks(int nE, int order, Pass pass) {
+        const int cs = (nE <= RX_LINCMT_DUAL_MAX || order == 1) ? std::min(nE, RX_LINCMT_DUAL_MAX)
+                                                                 : RX_LINCMT_DUAL_MAX / 2;
         int dirs[RX_LINCMT_DUAL_MAX];
         for (int c0 = 0; c0 < nE; c0 += cs) {
           for (int c1 = c0; c1 < nE; c1 += cs) {
             int w = 0;
             for (int d = c0; d < std::min(nE, c0 + cs); d++) dirs[w++] = d;
-            if (c1 != c0) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
-            if (w <= 3) pass(std::integral_constant<int, 3>(), dirs, w);
-            else if (w <= 5) pass(std::integral_constant<int, 5>(), dirs, w);
-            else pass(std::integral_constant<int, 7>(), dirs, w);
+            if (c1 != c0 && order > 1) for (int d = c1; d < std::min(nE, c1 + cs); d++) dirs[w++] = d;
+            if (order == 1) etaWidth<1>(pass, dirs, w);
+            else etaWidth<2>(pass, dirs, w);
+            if (order == 1) break;
           }
         }
       }
 
+      template <int ORD, typename Pass>
+      static void etaWidth(Pass& pass, const int *dirs, int w) {
+        const std::integral_constant<int, ORD> ord{};
+        if (w <= 3) pass(std::integral_constant<int, 3>(), ord, dirs, w);
+        else if (w <= 5) pass(std::integral_constant<int, 5>(), ord, dirs, w);
+        else pass(std::integral_constant<int, 7>(), ord, dirs, w);
+      }
+
       // x = x0 + G.d + 1/2 d'GG d over the directions dirs as a jet: gradient
       // G, Hessian (GG_ab + GG_ba) / 2 (stride eMax, row base).
-      template <int NM>
+      template <int NM, int ORD>
       void etaJet(double x0, const double *Gr, const double *GGr, const int *dirs,
-                  int w, int eMax, stan::math::jet2<NM>& x) const {
-        typedef stan::math::jet2<NM> jet2t;
+                  int w, int eMax, stan::math::jet<NM, ORD>& x) const {
+        typedef stan::math::jet<NM, ORD> jet2t;
         x = jet2t(x0);
         for (int a = 0; a < w; a++) {
           x.g_[a] = Gr[dirs[a]];
-          for (int b = a; b < w; b++)
-            x.h_[jet2t::at(a, b)] = 0.5*(GGr[dirs[a]*eMax + dirs[b]] + GGr[dirs[b]*eMax + dirs[a]]);
+          if constexpr (ORD > 1) {
+            for (int b = a; b < w; b++)
+              x.h_[jet2t::at(a, b)] = 0.5*(GGr[dirs[a]*eMax + dirs[b]] + GGr[dirs[b]*eMax + dirs[a]]);
+          }
         }
       }
 
@@ -1595,12 +1608,12 @@ namespace stan {
       }
 
       // a jet's gradient and Hessian into the eta-space blocks (stride eMax)
-      template <typename J>
-      static void etaOut(const J& x, const int *dirs, int w, int eMax, double *o1, double *o2) {
+      template <int NM, int ORD>
+      static void etaOut(const stan::math::jet<NM, ORD>& x, const int *dirs, int w, int eMax, double *o1, double *o2) {
         for (int a = 0; a < w; a++) {
           o1[dirs[a]] = x.g_[a];
-          for (int b = a; b < w; b++)
-            o2[dirs[a]*eMax + dirs[b]] = o2[dirs[b]*eMax + dirs[a]] = x.h_[J::at(a, b)];
+          if constexpr (ORD > 1) for (int b = a; b < w; b++)
+            o2[dirs[a]*eMax + dirs[b]] = o2[dirs[b]*eMax + dirs[a]] = x.h_[stan::math::jet<NM, ORD>::at(a, b)];
         }
       }
 
@@ -1783,6 +1796,32 @@ namespace stan {
           for (int j = 0; j < p; j++) Js(k, j) = cx.ret(k, 0).g_[j];
         }
         for (int i = 0; i < m; i++) Asave_[i] = fx(i, 0);
+      }
+
+      // The dual pass without directions: the same kernel with the scalar double, its own context.  The saved
+      // Jacobian is zero.
+      void valuePass(const Eigen::Matrix<double, Eigen::Dynamic, 1>& thetaIn,
+                     Eigen::Matrix<double, Eigen::Dynamic, 1>& fx) {
+        const int m = ncmt_ + oral0_;
+        ThetaCtx<double>& cx = valueCtx_;
+        cx.yp.resize(m);
+        cx.ret.resize(m);
+        fx.resize(m);
+        ctxKeyBegin();
+        ctxKey_.append(thetaIn.data(), (int)thetaIn.size());
+        ctxKey_.append(trueTheta_.data(), (int)trueTheta_.size());
+        if (ctxStale(cx)) {
+          cx.pc.clear();
+          cx.th.resize(ncmt_*2 + oral0_);
+          trueThetaInplace<double>(thetaIn, cx.th);
+          Eigen::Matrix<double, Eigen::Dynamic, 2> g(ncmt_, 2);
+          stan::math::macros2microsInplace(cx.th, ncmt_, trans_, g);
+          linCmtDisp<double>(g, oral0_ ? cx.th[ncmt_*2] : 0.0, cx.dp);
+        }
+        for (int i = 0; i < m; i++) cx.yp(i) = A_[i];
+        linCmtKernel<double>(cx.dp, cx.yp, cx.ret, &cx.pc);
+        for (int i = 0; i < m; i++) Asave_[i] = fx(i) = cx.ret(i);
+        std::fill(Asave_ + m, Asave_ + m + ncmt_*(2*ncmt_ + oral0_) + oral0_, 0.0);
       }
 
       Eigen::Matrix<double, Eigen::Dynamic, 1>
@@ -2222,7 +2261,6 @@ namespace stan {
         double vc=0;
         return adjustF(ret0, theta, vc);
       }
-
     };
 
     // Double initialization need to be outside of the linCmtStan struct

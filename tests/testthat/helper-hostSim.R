@@ -33,6 +33,8 @@
   inits = numeric(0),
   opInits = numeric(0),
   hostIni = TRUE,
+  tape = FALSE,
+  adj = list(),
   steps = matrix(0, 0, 11),
   before = NULL,
   between = NULL
@@ -69,6 +71,8 @@
     as.double(inits),
     as.double(opInits),
     hostIni,
+    tape,
+    adj,
     matrix(as.double(steps), ncol = 11),
     if (!is.null(before)) .hsTheta(before, .n),
     if (!is.null(between)) as.integer(between)

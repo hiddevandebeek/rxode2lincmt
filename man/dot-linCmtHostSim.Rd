@@ -32,6 +32,8 @@
   inits,
   opInits,
   hostIni,
+  tape,
+  adj,
   steps,
   thetaBefore = NULL,
   between = NULL
@@ -74,8 +76,9 @@ passes (\code{NA} for the record's own); a 0 x 0 matrix for none}
 \item{linH}{finite-difference steps (length 7) for the FD methods}
 
 \item{ss}{per-record steady-state type (0 none, 1 infinite infusion, 2
-repeated infusion, 3 repeated bolus; 12 and 13 the same added to the
-solved state, \code{ss = 2}) evaluated at that record}
+repeated infusion, 3 repeated bolus) evaluated at that record; more by 10
+when it is added to the amounts, by 20 when its dose follows after a lag,
+by 30 for both (its solves are given in \code{steps})}
 
 \item{ssTau, ssVar}{steady-state interval and infusion duration or bolus
 amount per record}
@@ -102,11 +105,14 @@ rxode2's \code{u_inis()} leaves in \code{ind->solve} and copies to
 (\code{.rxode2ptrs()} slot 121) unbound, as with an rxode2 that does not
 send it}
 
+\item{adj}{list (th, lane, obsRow, wH, wA) for the costate sweep entry on the tape, or empty}
+
 \item{steps}{advances rxode2 takes at a record besides the one to it, in
 order: the pieces before the doses it pushed into the interval, and the
 passes of a lagged steady state.  One row each: the record, \code{ind->idx},
 \code{ind->doSS}, \code{ind->linSS}, \code{ssTau}, \code{ssVar}, start, end, then the event
-that ends it: rate change, compartment (-1 none), bolus amount.  Record
+that ends it: rate change, compartment (-1 none; -2 for a call of the
+model that is no advance), bolus amount.  Record
 and index are 0-based; a 0 x 11 matrix for none}
 
 \item{thetaBefore}{\code{theta} of a whole pass (solve and output) made first on

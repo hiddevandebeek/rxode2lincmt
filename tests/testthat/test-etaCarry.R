@@ -51,7 +51,7 @@ test_that("the eta carry hook rejects a malformed layout", {
 
 # a bolus, then a steady state at t = 4 (ss = 1 with ii = 12: type 3 a
 # bolus, 2 an infusion over 2, 1 a constant infusion; 13 and 12 the first two
-# added to what is there, ss = 2), then observations; clearance changes at
+# added to what is there, ss = 2), then observations; the clearance changes at
 # time 6
 .ecSsCase <- function(type, ncmt, oral0) {
   .full <- type
@@ -240,6 +240,52 @@ test_that("an input a record leaves unset is zero, not the previous record's", {
   .late <- .ecLayout(data.frame(r = 1L, a = 1L, g = 2))
   .lay <- .ecRows(ifelse(.cs$ev$time < 6, list(.early), list(.late)))
   .ecExpectFd(.cs, 1L, 1L, .lay, 2L)
+})
+
+test_that("a first-order carry (-29) gives the same gradient and no second-order reads", {
+  .cs <- .ecCase()
+  .lay <- .ecLayoutA()
+  .one <- c(.lay, list(order = 1L))
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.lay, .one, .lay))
+  .w <- !is.na(.r$val)
+  expect_true(sum(.w) > 5L)
+  expect_equal(.r$passes[[2]]$C1[.w, ], .r$passes[[1]]$C1[.w, ], tolerance = 1e-12)
+  expect_true(all(is.na(.r$passes[[2]]$C2[.w, ])))
+  # the next second-order pass is not affected
+  expect_identical(.r$passes[[3]], .r$passes[[1]])
+})
+
+test_that("two identical advances of a record equal one (the solve runs -32 twice per record)", {
+  # dydt() and the output function both advance the carry at the same record
+  .cs <- .ecCase()
+  .lay <- .ecLayoutA()
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.lay, c(.lay, list(advances = 2L)), .lay))
+  expect_true(any(.r$passes[[1]]$C1 != 0))
+  expect_identical(.r$passes[[2]], .r$passes[[1]])
+  expect_identical(.r$passes[[3]], .r$passes[[1]])
+})
+
+test_that("a repeated advance leaves no input for the next record", {
+  # CL's direction is set before t = 6 only; the second advance of a record must not carry it to the next
+  .cs <- .ecCase()
+  .early <- .ecLayout(data.frame(r = c(0L, 1L), a = c(0L, 1L), g = c(0.3, 2)))
+  .late <- .ecLayout(data.frame(r = 1L, a = 1L, g = 2))
+  .lay <- .ecRows(ifelse(.cs$ev$time < 6, list(.early), list(.late)))
+  .r <- .ecRun(.cs$ev, .cs$theta, 1L, 1L, list(.lay, c(.lay, list(advances = 2L))))
+  expect_identical(.r$passes[[2]], .r$passes[[1]])
+})
+
+test_that("a second-order pass after a first-order one on a one-record subject has its curvature", {
+  .ev <- data.frame(time = 0, cmt = 0L, amt = 100, rate = 0)
+  .th <- .hsTheta(.hsPar(1L, 0L), 1L)
+  .lay <- .ecLayout(
+    data.frame(r = c(0L, 1L), a = c(0L, 1L), g = c(0.3, 2)),
+    data.frame(r = 1L, a = 1L, b = 1L, g = 0.5)
+  )
+  .one <- .ecRun(.ev, .th, 1L, 0L, list(.lay))$passes[[1]]
+  expect_true(any(.one$C2 != 0))
+  .r <- .ecRun(.ev, .th, 1L, 0L, list(c(.lay, list(order = 1L)), .lay))
+  expect_identical(.r$passes[[2]], .one)
 })
 
 test_that("the eta carry divides by the row's own volume when the volume changes", {

@@ -32,6 +32,27 @@
 
 ## New features
 
+- `linCmtAdjTape()` and `linCmtAdjObs()` (C entries, `R_RegisterCCallable()`):
+  the first and the contracted second derivatives of the central amounts, what a
+  FOCEi gradient needs, from one forward and one backward pass over a tape of the
+  solved intervals.  One to three compartments, with or without a depot, every
+  dosing record, turned-off compartments and initial amounts; `f()`, `alag()`,
+  `rate()` and `dur()` can be parameters next to the kernel's, also at a steady
+  state, whose doses and stops then move with them.  Zero, equal and
+  nearly equal rates are served in double-double arithmetic by the same sweep.
+  Every steady state is read from the solve's own record of it: closed forms, a
+  dose that follows after a fixed lag (`ss = 1` and `2`), the iterated ones (a
+  dose or rate of zero or less, an infusion longer than its interval) and a depot
+  infusion next to a central rate; the doses `rxode2` pushes between two records
+  each have their own tape row (cases and tests from #82 and #83, Matthew
+  Fidler).  Refused by a reason code (`src/linCmtAdjApi.h`): a steady state that
+  stopped before it was one, or one beside a dose parameter, and a peripheral
+  compartment that is fed and returns nothing at a steady state or with central
+  turned off (#60).
+
+- `linCmtB(which1 = -29)` sets the order of the eta-space carry; order 1 skips the
+  second derivatives (#60).
+
 - `linCmtB()` `which1 = -9`, and with it the other reads by compartment, is
   right after a steady state that rxode2 iterates (beside a `d/dt()`), and on
   the solve's own pass over a record at the time of the one before it (#96).

@@ -64,3 +64,23 @@ test_that("a steady-state infusion whose times do not move keeps its derivatives
     expect_equal(z$s, z$fd, tolerance = 1e-5)
   }
 })
+
+test_that("a dose that lands or stops before a reset leaves the derivatives after it", {
+  .covSkip()
+  obs <- data.frame(time = c(8, 12, 14), evid = 0, amt = 0, rate = 0, W2 = c(1, 1, 0.7))
+  # nothing is read between the dose and the reset, where the clearance changes
+  one <- function(evid, rate) {
+    rbind(
+      data.frame(time = c(0, 6), evid = c(1, evid), amt = c(60, 60 * (evid == 4)), rate = rate, W2 = c(1, 0.4)),
+      obs
+    )
+  }
+  lag <- .covClear("alag(central)", 1L, "exp(t1)", "W2")
+  f <- .covClear("f(central)", 0L, "exp(t0)", "W2")
+  for (evid in 3:4) {
+    z <- .covClearRead(lag, c(cl0 = 0.4, v = 3, t1 = -0.4), "t1", one(evid, 0))
+    expect_equal(z$s, z$fd, tolerance = 1e-5)
+    z <- .covClearRead(f, c(cl0 = 0.4, v = 3, t0 = -0.4), "t0", one(evid, c(20, 0)))
+    expect_equal(z$s, z$fd, tolerance = 1e-5)
+  }
+})

@@ -189,4 +189,13 @@ test_that("a model time that the states move leaves the derivatives right or NA"
       expect_equal(s[ok], fd[ok], tolerance = 1e-5)
     }
   }
+  # the row of a dose tied with a model time that moved
+  e <- data.frame(id = 1, time = c(2, 3, 3, 5), evid = c(1, 1, 0, 0), amt = c(50, 40, 0, 0), rate = c(-2, -2, 0, 0))
+  e <- cbind(e, cmt = "central", WT = c(0.5, 1, 0.3, 1))
+  dose <- c("f(central)=exp(t0+b0*WT)", "dur(central)=1.7+0.5*WT")
+  m <- .rx("rxode2")(.covLin(0L, c(dose, "mtime(m1)=2+0.05*cp", "mtime(m2)=3+0.1*cp")))
+  z <- function(d) .drRun(m, replace(.covPar, "t0", -0.1 + d), e, addDosing = TRUE)
+  fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
+  s <- z(0)$s1
+  expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
 })

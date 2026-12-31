@@ -602,6 +602,7 @@ struct LinCmtDoseFwd {
   std::vector<double> pw;
   std::vector<unsigned char> pHave;
   int pSeen = 0;
+  std::vector<std::pair<int, double> > mt;  // the model times: raw record, time at the start of the solve
   // dirs > 0: the lanes are that many directions; moded: that is settled
   int dirs = 0, oral = 0;
   bool moded = false;

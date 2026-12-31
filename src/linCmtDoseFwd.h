@@ -230,6 +230,15 @@ static inline void linCmtFwdStore(LinCmtDoseFwd &d, int idx, const std::vector<L
   d.have[idx] = 1;
 }
 
+// something moves in time here, with the parameters of o; met: it finds amounts or rates (linCmtFwdTurned())
+static void linCmtFwdMark(LinCmtDoseFwd &d, const LinCmtAmtOps &o, bool met) {
+  d.split = d.split || (d.moved && (d.gJump != o.g || d.kaJump != o.ka));
+  d.moved = true;
+  d.met = d.met || met;
+  d.gJump = o.g;
+  d.kaJump = o.ka;
+}
+
 // one event on (x, T)
 static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lck::DoseRec &r, LinCmtDoseFwd::Vec &x,
                                  std::vector<LinCmtDoseFwd::Vec> &T, const LinCmtAmtOps &o) {
@@ -238,11 +247,7 @@ static inline void linCmtFwdJump(LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const 
   const lck::DoseEv &e = s.q.ev.back();
   const double *b0 = s.q.rate(e.b0);
   if (std::any_of(e.t1, e.t1 + e.n, [](double t) { return t != 0.0; })) {
-    d.split = d.split || (d.moved && (d.gJump != o.g || d.kaJump != o.ka));
-    d.moved = true;
-    d.met = d.met || !x.isZero(0.0) || b0[0] != 0.0 || b0[1] != 0.0;
-    d.gJump = o.g;
-    d.kaJump = o.ka;
+    linCmtFwdMark(d, o, !x.isZero(0.0) || b0[0] != 0.0 || b0[1] != 0.0);
   }
   lck::doseJump(e, b0, s.q.rate(e.b1), d.n, x, T.data(), o);
 }
@@ -490,7 +495,10 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
     x.tail(d.m - d.oral).setZero();
     for (LinCmtDoseFwd::Vec &t : T) t.tail(d.m - d.oral).setZero();
   }
-  if (k.arrive >= 0) linCmtFwdJumps(d, k.arrive, k.arrive + 1, o, x, T);
+  if (k.arrive >= 0) {  // of a constant infusion
+    linCmtFwdJumps(d, k.arrive, k.arrive + 1, o, x, T);
+    linCmtFwdMark(d, o, true);
+  }
   d.x = k.replaces ? x : LinCmtDoseFwd::Vec(d.x + x);
   for (int l = 0; l < d.n; ++l) d.T[l] = k.replaces ? T[l] : LinCmtDoseFwd::Vec(d.T[l] + T[l]);
   d.ssNew = true;
@@ -524,6 +532,18 @@ static void linCmtFwdSsRecord(linCmtBind &b, rx_solving_options_ind *ind, rx_sol
   linCmtFwdSs(d, p, LinCmtAmtOps{o.lc, g, d.oral ? th(2 * ncmt) : 0.0, d.oral});
 }
 
+// Does the time of a dosing record that the solve did not apply move with a dose parameter?  Its row stays there, and
+// the parameters can change at it
+static bool linCmtFwdShifts(const LinCmtDoseFwd &d, int raw, int cmt) {
+  const bool stop = getDose(d.ind, raw) < 0.0;
+  for (int k = 0; k < 4; ++k) {
+    if (k != lck::DOSE_LAG && !stop) continue;
+    const double *w = d.dirs > 0 ? linCmtFwdAsRead(d, raw, cmt, k) : NULL;
+    for (int l = 0; l < d.n; ++l) if ((w != NULL ? w[l] : d.s->b.weight(cmt, k, l)) != 0.0) return true;
+  }
+  return false;
+}
+
 // record j's events: a reset acts before the interval that ends at j (own), everything else after it
 static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_options *op, int j, bool own,
                             const LinCmtAmtOps &o) {
@@ -535,7 +555,13 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   LinCmtDoseFwd::Seq &s = *d.s;
   const int kind = s.list.add(j, rec, op, d.m);
   if (kind == -2) d.bad = true;
-  if (kind < 0 || kind == lck::DoseRec::PUSHED) return;  // linCmtFwdDue() has those of a steady state
+  if (kind < 0 || kind == lck::DoseRec::PUSHED) {         // linCmtFwdDue() has those of a steady state
+    const int raw = IND(ind, ix)[j];
+    if (rec.evid >= 100 && raw >= 0 && rec.cmt >= 0 && rec.cmt < d.m && linCmtFwdShifts(d, raw, rec.cmt)) {
+      linCmtFwdMark(d, o, true);
+    }
+    return;
+  }
   if (kind == lck::DoseRec::STEADY) { linCmtFwdSsRecord(b, ind, op, j, rec, o); return; }
   const lck::DoseRec r = s.list.rec.back();
   linCmtFwdJump(d, s, r, d.x, d.T, o);

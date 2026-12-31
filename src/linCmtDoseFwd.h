@@ -147,7 +147,7 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
     if (same && !s.b.rereads(k, p)) return true;
   } else if (same) {
     return true;
-  } else if (d.dirs > 0 && s.b.rereads(k, still)) {
+  } else if (d.dirs > 0 && (s.b.rereads(k, still) || (_lcReread != NULL && _lcReread(d.ind, j, on) > j))) {
     return false;                                        // weights of the rows alone: not those of this read
   }
   if (ss) return false;                                  // the list has the stops of a steady state already

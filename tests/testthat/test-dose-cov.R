@@ -227,3 +227,50 @@ test_that("a rate() or dur() read again where its weight is not given is NA, not
     expect_true(all(is.na(z$s4[z$time >= 6])))
   }
 })
+
+test_that("an infusion that starts as another one stops has the f() of its own record", {
+  .covSkip()
+  cmd <- "f(depot)=exp(t0+b0*WT)\nalag(central)=exp(-0.4+0.4*WT)"
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, cl, v, %s, 0, 0, 0, 0.6)", w1, w2, v)
+  }
+  # alag() of central and f() of the depot; t0 and b0 are the directions 0 and 1
+  w <- c(call(-37, -1, "exp(t0+b0*WT)"), call(-37, -2, "exp(t0+b0*WT)*WT"), call(-37, -81))
+  m <- c(cmd, sprintf("w%d=%s", 1:3, w), sprintf("s%d=%s", 1:2, c(call(-16, 135), call(-16, 143))))
+  lin <- .rx("rxode2")(paste(m, collapse = "\n"))
+  ode <- .rx("rxode2")(paste(
+    c("d/dt(depot)=-0.6*depot", "d/dt(central)=0.6*depot-cl/v*central", "cp=central/v", cmd),
+    collapse = "\n"
+  ))
+  # with nocb the first one has a lag of 1 h: it stops at 16
+  e <- data.frame(time = c(14, 16, 21.229), evid = c(1, 1, 0), amt = c(20, 50, 0), rate = c(20, 20, 0))
+  e$cmt <- c("central", "depot", "central")
+  e$WT <- c(1, 1.3, 0.4)
+  p <- c(cl = 0.4, v = 3, t0 = -0.1, b0 = 0.2)
+  z <- .drRun(lin, p, e, addDosing = FALSE, covsInterpolation = "nocb")
+  for (i in 1:2) {
+    n <- c("t0", "b0")[i]
+    cp <- function(d) .drRun(ode, replace(p, n, p[[n]] + d), e, addDosing = FALSE, covsInterpolation = "nocb")$cp
+    expect_equal(z[[paste0("s", i)]], (cp(1e-4) - cp(-1e-4)) / 2e-4, tolerance = 1e-5)
+  }
+})
+
+test_that("a rate() of the next record whose weight is of the rows alone is NA, not wrong", {
+  .covSkip()
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
+  }
+  # the weight shares its line with a call that solves, so rate() does not run it
+  m <- .rx("rxode2")(paste(
+    c(
+      "rate(central)=exp(t2+b2*WT)",
+      paste0("cp=", call(-37, -33, "exp(t2+b2*WT)*WT"), "*0+", call(-1, -1)),
+      paste0("s1=", call(-16, 135))
+    ),
+    collapse = "\n"
+  ))
+  e <- data.frame(time = c(0, 1, 3, 5, 7, 9), evid = c(1, rep(0, 5)), amt = c(100, rep(0, 5)), rate = c(-1, rep(0, 5)))
+  e$WT <- c(0, 0, 0, 1, 1, 0.5)
+  z <- .drRun(m, c(cl = 0.4, v = 3, t2 = log(8), b2 = 0.6), e, addDosing = FALSE, nonmem = TRUE)
+  expect_true(all(is.na(z$s1[z$time >= 5])))
+})

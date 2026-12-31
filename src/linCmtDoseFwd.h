@@ -552,7 +552,7 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
   linCmtFwdMoves(d, d.at);
-  if (!d.bad) linCmtFwdStore(d, d.at, d.T);
+  if (!d.bad && !linCmtFwdTurned(d, o)) linCmtFwdStore(d, d.at, d.T);
   else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
 }
 

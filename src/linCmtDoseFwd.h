@@ -217,6 +217,22 @@ static void linCmtFwdForget(LinCmtDoseFwd &d) {
   d.pHave.clear();
 }
 
+// The model times of the subject.  One that the states move is sorted again: the solve then steps twice to one position,
+// and what is read at that time moves with the parameters
+static void linCmtFwdMt(LinCmtDoseFwd &d) {
+  d.mt.clear();
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(d.ind) : 0;
+  for (int i = 0; i < n; ++i) {
+    const int raw = IND(d.ind, ix)[i], evid = getEvid(d.ind, raw);
+    if (evid > 9 && evid < 100) d.mt.push_back(std::make_pair(raw, linCmtTime(d.ind, raw)));
+  }
+}
+
+static bool linCmtFwdMtMoved(const LinCmtDoseFwd &d) {
+  return std::any_of(d.mt.begin(), d.mt.end(),
+                     [&](const std::pair<int, double> &m) { return linCmtTime(d.ind, m.first) != m.second; });
+}
+
 static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int m, int oral) {
   double val[16];
   d.m = m; d.n = 0;
@@ -237,6 +253,7 @@ static void linCmtFwdStart(LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_sol
   d.T.assign(d.n, LinCmtDoseFwd::Vec::Zero(m));
   d.xEnd = d.x; d.tEnd = d.T;
   d.hist.clear(); d.have.clear();
+  linCmtFwdMt(d);
 }
 
 static inline void linCmtFwdStore(LinCmtDoseFwd &d, int idx, const std::vector<LinCmtDoseFwd::Vec> &T) {
@@ -709,13 +726,6 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   return linCmtFwdSameRate(d.s->b.rateNow(), v.r, o.oral);
 }
 
-// Does the interval of a record that has acted go on from its end?  A model time moved by the states is sorted again,
-// and the solve steps to the next record at the same position: what is kept there is not that record's
-static inline bool linCmtFwdAgain(const LinCmtDoseFwd &d, const LinCmtFwdIv &v) {
-  return v.idx == d.done && v.idx == d.solved && v.dt > 0.0 && d.end > d.from &&
-    v.from >= d.end - 1e-8 * std::max(1.0, std::fabs(d.end)) && v.idx < (int)d.have.size();
-}
-
 // Has the interval been taken, or leaves it nothing?  A record at the time of the one before it has no interval of its
 // own: a call repeated for it (a second read of the value) gives the interval before it again.  An interval up to a
 // reset leaves nothing
@@ -748,11 +758,14 @@ static void linCmtFwdRow(linCmtBind &wsp, stan::math::linCmtStan &lc, rx_solving
   LinCmtDoseFwd &d = wsp.fwd;
   if (!d.s) linCmtFwdStart(d, ind, op, ncmt + oral, oral);
   d.trans = trans;
+  if (linCmtFwdMtMoved(d)) {
+    d.bad = true;
+    if (v.idx < (int)d.have.size()) std::fill(d.have.begin() + v.idx, d.have.end(), 0);
+  }
   if ((int)th.size() != 2 * ncmt + oral) d.bad = true;
   if (d.bad) { d.solved = std::max(d.solved, v.idx); return; }
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};
-  if (linCmtFwdAgain(d, v)) { d.bad = true; d.have[v.idx] = 0; return; }
   if (linCmtFwdTaken(d, ind, v)) return;
   if (v.idx != d.solved || v.from != d.from) {
     if (!linCmtFwdBegin(wsp, ind, op, v, o)) { d.bad = true; d.solved = v.idx; return; }

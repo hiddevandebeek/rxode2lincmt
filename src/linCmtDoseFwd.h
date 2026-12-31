@@ -764,6 +764,13 @@ static bool linCmtFwdReady(linCmtBind &b, stan::math::linCmtStan &lc, rx_solving
   LinCmtDoseFwd &d = b.fwd;
   bool here = idx < (int)d.have.size() && d.have[idx];
   const bool own = idx == d.at && d.done < idx && IND(ind, _rxFlag) == 11;
+  // the doses of the record the state stands at have not acted: where a model time moves there, rxode2 can read the row
+  // before their parameters
+  if (idx == d.at && d.done < idx && getEvid(ind, IND(ind, ix)[idx]) >= 100 && (d.bad || linCmtFwdMtMoved(d))) {
+    d.bad = true;
+    d.have[idx] = 0;
+    return false;
+  }
   if (d.bad || (here && !own)) return here;
   const Eigen::Matrix<double, Eigen::Dynamic, 2> g = stan::math::macros2micros(th, ncmt, trans);
   const LinCmtAmtOps o{lc, g, oral ? th(2 * ncmt) : 0.0, oral};

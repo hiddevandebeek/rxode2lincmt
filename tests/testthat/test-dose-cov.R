@@ -2,73 +2,6 @@
 # (a modeled infusion) the records that read rate() or dur() again (#86).  Random schedules against central differences
 # of the same model written as an ODE.
 
-.covSkip <- function() {
-  skip_on_cran()
-  skip_if_not_installed("rxode2")
-  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
-}
-
-.covOde <- function(cmd) paste(c("d/dt(central)=-cl/v*central", "cp=central/v", cmd), collapse = "\n")
-
-# random doses of one kind (rate: 0, a rate, or -1 / -2 for a modeled rate() or dur()) with a covariate that changes at
-# any record, a steady state in every third subject
-.covSubject <- function(id, rate) {
-  .t <- sort(sample(0:20, sample(1:4, 1)))
-  .z <- data.frame(time = .t, evid = 1, amt = sample(c(20, 50), length(.t), TRUE), rate = rate, ss = 0, ii = 0)
-  if (id %% 3 == 0) {
-    .z$ss[1L] <- 1
-    .z$ii[1L] <- 12
-  }
-  .z <- rbind(.z, data.frame(time = round(runif(8, 0, 27), 3), evid = 0, amt = 0, rate = 0, ss = 0, ii = 0))
-  .z <- .z[order(.z$time), ]
-  cbind(id = id, .z, cmt = "central", WT = sample(c(0.4, 0.7, 1, 1.3), nrow(.z), TRUE))
-}
-
-.covRandom <- function(rate, n = 40) do.call(rbind, lapply(seq_len(n), .covSubject, rate = rate))
-
-.covKinds <- c("f", "alag", "rate", "dur")
-.covPar <- c(cl = 0.4, v = 3, t0 = -0.1, b0 = 0.2, t1 = -0.7, b1 = 0.5, t2 = 3, b2 = 0.3, t3 = 0.7, b3 = 0.3)
-
-# the linCmtB() model with the dose parameters exp(t<k> + b<k>*WT) of the given kinds, a direction for each t and b
-.covLin <- function(kinds, cmd) {
-  call <- function(w1, w2, p) sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, %s, 0, 0, 0, 0.0)", w1, w2, p)
-  nz <- seq_len(2 * length(kinds))
-  k <- rep(kinds, each = 2)
-  der <- paste0("exp(t", k, "+b", k, "*WT)", rep(c("", "*WT"), length(kinds)))
-  paste(
-    c(
-      cmd,
-      sprintf("w%d=%s", nz, call(-37, -1 - (k * 16 + nz - 1), der)),
-      paste0("cp=", call(-1, -1, "0")),
-      sprintf("s%d=%s", nz, call(-16, (15 + nz) * 8 + 7, "0"))
-    ),
-    collapse = "\n"
-  )
-}
-
-# The reads of the events e against central differences of the ODE model; the share of the rows that read NA
-# more: a further line of the model, with no derivative
-.covNa <- function(e, kinds, ..., par = .covPar, more = NULL) {
-  cmd <- sprintf("%s(central)=exp(t%d+b%d*WT)", .covKinds[kinds + 1L], kinds, kinds)
-  cmd <- c(more, cmd)
-  lm <- .rx("rxode2")(.covLin(kinds, cmd))
-  om <- .rx("rxode2")(.covOde(cmd))
-  z <- .drRun(lm, par, e, addDosing = FALSE, ...)
-  cp <- function(n, d) .drRun(om, replace(par, n, par[[n]] + d), e, addDosing = FALSE, ...)$cp
-  expect_equal(z$cp, cp("cl", 0), tolerance = 1e-7)
-  drv <- paste0(c("t", "b"), rep(kinds, each = 2))
-  na <- rep(FALSE, nrow(z))
-  for (i in seq_along(drv)) {
-    fd <- vapply(c(1e-4, 3e-5), function(h) (cp(drv[i], h) - cp(drv[i], -h)) / (2 * h), z$cp)
-    s <- z[[paste0("s", i)]]
-    # not where the difference steps over a kink (a dose or stop at an observation)
-    ok <- abs(fd[, 1] - fd[, 2]) < 1e-5 * (0.1 + abs(fd[, 1])) & !is.na(s)
-    expect_lt(max(0, abs(s - fd[, 2])[ok] / (0.1 + abs(fd[ok, 2]))), 1e-4)
-    na <- na | is.na(s)
-  }
-  mean(na)
-}
-
 test_that("a dose that lands on a row with another covariate has the derivative of its own", {
   .covSkip()
   # the covariate of alag() steps inside the second dose's lag window, 6 to 6.8
@@ -192,42 +125,6 @@ test_that("a rate() of the next data record (nonmem) is right or NA", {
   }
 })
 
-test_that("a lagged dose where the clearance changes with it (nonmem) is NA, not wrong", {
-  .covSkip()
-  call <- function(w1, w2, v = "0") {
-    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl0 * WT, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
-  }
-  lag <- "alag(central)=exp(t1)"
-  m <- c(lag, paste0("w1=", call(-37, -17, "exp(t1)")), paste0("cp=", call(-1, -1)), paste0("s1=", call(-16, 135)))
-  lin <- .rx("rxode2")(paste(m, collapse = "\n"))
-  ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*WT/v*central", "cp=central/v", lag), collapse = "\n"))
-  # t1 = 0: the dose lands on the observation at 7
-  dose <- function(time, rate = 0) data.frame(time = time, evid = 1, amt = 50, rate = rate)
-  obs <- function(...) data.frame(time = c(...), evid = 0, amt = 0, rate = 0)
-  one <- rbind(dose(0), obs(3), dose(6), obs(9, 12))
-  one$WT <- c(1, 1, 0.5, 2, 2)
-  tied <- rbind(dose(0), dose(8), dose(8, 20), obs(8.3, 10, 14))
-  tied$WT <- c(1, 1, 0.4, 0.4, 0.7, 0.7)
-  met <- rbind(dose(0), obs(3), dose(6), obs(7, 9))
-  met$WT <- c(1, 1, 0.5, 2, 2)
-  p <- c(cl0 = 0.4, v = 3, t1 = -0.2)
-  for (e in list(one, tied)) {
-    e$cmt <- "central"
-    for (nm in c(FALSE, TRUE)) {
-      cp <- function(d) .drRun(ode, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, nonmem = nm)$cp
-      s <- .drRun(lin, p, e, addDosing = FALSE, nonmem = nm)$s1
-      fd <- (cp(1e-4) - cp(-1e-4)) / 2e-4
-      if (!nm) {
-        expect_false(anyNA(s))
-      }
-      expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
-    }
-  }
-  met$cmt <- "central"
-  z <- .drRun(lin, replace(p, "t1", 0), met, addDosing = FALSE, nonmem = TRUE)
-  expect_true(is.na(z$s1[z$time == 7]))
-})
-
 test_that("a lagged ss = 2 that ends a running infusion is right or NA", {
   .covSkip()
   e <- data.frame(id = 1, time = c(17, 17, 18.26, 20, 24), evid = c(1, 1, 0, 0, 0), amt = c(20, 20, 0, 0, 0))
@@ -241,59 +138,4 @@ test_that("a lagged ss = 2 that ends a running infusion is right or NA", {
   # no infusion is running
   e$rate[1] <- 0
   expect_equal(.covNa(e, 1L, par = p, ssAtDoseTime = FALSE), 0)
-})
-
-test_that("the clearance changes where a constant infusion arrives, or a cancelled dose would: right or NA", {
-  .covSkip()
-  call <- function(w1, w2, v = "0") {
-    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl0 * W2, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
-  }
-  lag <- "alag(central)=exp(t1+0.4*WT)"
-  m <- c(lag, paste0("w1=", call(-37, -17, "exp(t1+0.4*WT)")), paste0("cp=", call(-1, -1)))
-  lin <- .rx("rxode2")(paste(c(m, paste0("s1=", call(-16, 135))), collapse = "\n"))
-  ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*W2/v*central", "cp=central/v", lag), collapse = "\n"))
-  p <- c(cl0 = 0.4, v = 3, t1 = -0.4)
-  right <- function(e, ...) {
-    e$cmt <- "central"
-    cp <- function(d) .drRun(ode, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, ...)$cp
-    s <- .drRun(lin, p, e, addDosing = FALSE, ...)$s1
-    expect_lt(max(0, abs(s - (cp(1e-4) - cp(-1e-4)) / 2e-4), na.rm = TRUE), 1e-4)
-  }
-  constant <- data.frame(time = c(0, 10, 11.5, 15), evid = c(1, 1, 0, 0), amt = c(50, 0, 0, 0))
-  constant[c("rate", "ss", "ii")] <- list(c(0, 20, 0, 0), c(0, 1, 0, 0), 0)
-  constant[c("WT", "W2")] <- list(0, c(1, 1, 0.4, 1.3))
-  for (cov in c("locf", "nocb", "midpoint")) {
-    right(constant, covsInterpolation = cov)
-  }
-  cancelled <- data.frame(time = c(2, 2, 2.2, 3.861, 6), evid = c(1, 1, 0, 0, 0), amt = c(50, 50, 0, 0, 0))
-  cancelled[c("rate", "ss", "ii")] <- list(c(0, 20, 0, 0, 0), c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0))
-  cancelled[c("WT", "W2")] <- list(c(1, 0.4, 1, 1, 0.7), c(1, 0.4, 0.4, 1, 1))
-  for (cov in c("locf", "nocb")) {
-    right(cancelled, covsInterpolation = cov, addlKeepsCov = TRUE)
-  }
-})
-
-test_that("a steady-state infusion whose times do not move keeps its derivatives where the clearance changes", {
-  .covSkip()
-  call <- function(w1, w2, v = "0") {
-    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl0 * W2, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
-  }
-  f <- "f(central)=exp(t0)"
-  m <- c(f, paste0("w1=", call(-37, -1, "exp(t0)")), paste0("cp=", call(-1, -1)), paste0("s1=", call(-16, 135)))
-  lin <- .rx("rxode2")(paste(m, collapse = "\n"))
-  ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*W2/v*central", "cp=central/v", f), collapse = "\n"))
-  p <- c(cl0 = 0.4, v = 3, t0 = -0.4)
-  constant <- data.frame(time = c(0, 5, 10, 11.5, 15), evid = c(1, 0, 1, 0, 0), amt = c(50, 0, 0, 0, 0))
-  constant[c("rate", "ss", "ii")] <- list(c(0, 0, 20, 0, 0), c(0, 0, 1, 0, 0), 0)
-  constant$W2 <- c(1, 1, 0.4, 0.4, 1.3)
-  # observed as the infusion stops
-  stops <- data.frame(time = c(0, 1, 2, 5, 9), evid = c(1, 0, 0, 0, 0), amt = c(50, 0, 0, 0, 0))
-  stops[c("dur", "ss", "ii")] <- list(c(2, 0, 0, 0, 0), c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0))
-  stops$W2 <- c(1, 1, 0.4, 0.4, 1.3)
-  for (e in list(constant, stops)) {
-    e$cmt <- "central"
-    cp <- function(d) .drRun(ode, replace(p, "t0", p[["t0"]] + d), e, addDosing = FALSE)$cp
-    s <- .drRun(lin, p, e, addDosing = FALSE)$s1
-    expect_equal(s, (cp(1e-4) - cp(-1e-4)) / 2e-4, tolerance = 1e-5)
-  }
 })

@@ -160,7 +160,13 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   } else if (d.dirs > 0 && (s.b.rereads(k, still) || (_lcReread != NULL && linCmtFwdReadAt(d, j, r.at, on) > j))) {
     return false;                                        // weights of the rows alone: not those of this read
   }
-  if (ss) return false;                                  // the list has the stops of a steady state already
+  const bool starts = linCmtTime(d.ind, on) == t;
+  if (ss) {                                              // the list has the stops of a steady state already
+    if (starts) std::fill(d.have.begin() + r.at, d.have.begin() + j + 1, 0);  // read again for its own state, too
+    return false;
+  }
+  // nonmem = TRUE: the start reads the next record's and moves with its lag, no change at a fixed time
+  if (!same && starts && s.b.lagged(k) && linCmtFwdReadAt(d, j, r.at, on) > j) return false;
   s.b.moveInf(k, r1, end - t, p);
   return true;
 }

@@ -408,6 +408,11 @@ namespace lck {
     bool anyModeled() const { return modeled; }
     double rateOf(int k) const { return inf[k].r; }
     int kindOf(int k) const { return inf[k].reread; }   // DOSE_RATE or DOSE_DUR
+    // does its start move with a parameter, by a lag?
+    bool lagged(int k) const {
+      const double *a = inf[k].w.data() + (size_t)DOSE_LAG * nz;
+      return std::any_of(a, a + nz, [](double x) { return x != 0.0; });
+    }
     // do the weights p[direction] of its rate() or dur() differ from those it runs with?
     bool rereads(int k, const double *p) const {
       const Inf& f = inf[k];

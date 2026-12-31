@@ -341,3 +341,28 @@ test_that("a model time that the states move leaves the derivatives right or NA"
     }
   }
 })
+
+test_that("a start read again at the next record (nonmem) is right or NA", {
+  .covSkip()
+  cmd <- c("alag(central)=exp(t1+b1*WT)", "rate(central)=exp(t2+b2*WT)")
+  p <- replace(.covPar, c("t1", "b1"), c(log(0.8), log(1.1 / 0.8)))
+  # a lagged start at 3.1, where an observation and a model time are
+  e <- data.frame(id = 1, time = c(2, 3.1, 4, 6, 9), evid = c(1, 0, 0, 0, 0), amt = c(40, 0, 0, 0, 0))
+  e$rate <- c(-1, 0, 0, 0, 0)
+  e$cmt <- "central"
+  e$WT <- c(1, 0.3, 0.5, 0.5, 0.5)
+  mt <- .rx("rxode2")(.covLin(1:2, c("mtime(m1)=3.1", cmd)))
+  z <- function(d) .drRun(mt, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, nonmem = TRUE)
+  fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
+  s <- z(0)
+  ok <- !is.na(s$s1) & s$time > 3.2
+  expect_lt(max(0, abs(s$s1 - fd)[ok]), 1e-4)
+  # the row of a steady-state dose has the rate of the next record, too
+  e <- data.frame(id = 1, time = c(1, 2, 3, 5), evid = c(0, 1, 0, 0), amt = c(0, 40, 0, 0), rate = c(0, -1, 0, 0))
+  e <- cbind(e, ss = c(0, 1, 0, 0), ii = c(0, 12, 0, 0), cmt = "central", WT = c(0.5, 0.5, 0.3, 1))
+  ss <- .rx("rxode2")(.covLin(2L, cmd[2]))
+  z <- function(d) .drRun(ss, replace(p, "b2", p[["b2"]] + d), e, addDosing = TRUE, nonmem = TRUE)
+  fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
+  s <- z(0)$s2
+  expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
+})

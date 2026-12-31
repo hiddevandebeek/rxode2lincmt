@@ -124,6 +124,7 @@ test_that("the reads without directions follow an infusion that is read again", 
       expect_lt(max(abs(z[[paste0("s", i)]] - fd[, 2])[ok] / (0.1 + abs(fd[ok, 2]))), 1e-4)
     }
   }
+})
 
 test_that("a weight that is not given where the parameter is read leaves the reads NA, not wrong", {
   .covSkip()
@@ -145,5 +146,4 @@ test_that("a weight that is not given where the parameter is read leaves the rea
   z <- .drRun(one, .covPar, e, addDosing = FALSE)
   expect_false(anyNA(z$s2))
   expect_equal(z[c("s1", "s2")], .drRun(two, .covPar, e, addDosing = FALSE)[c("s1", "s2")])
-
 })

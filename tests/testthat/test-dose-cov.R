@@ -242,3 +242,33 @@ test_that("a lagged ss = 2 that ends a running infusion is right or NA", {
   e$rate[1] <- 0
   expect_equal(.covNa(e, 1L, par = p, ssAtDoseTime = FALSE), 0)
 })
+
+test_that("the clearance changes where a constant infusion arrives, or a cancelled dose would: right or NA", {
+  .covSkip()
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl0 * W2, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
+  }
+  lag <- "alag(central)=exp(t1+0.4*WT)"
+  m <- c(lag, paste0("w1=", call(-37, -17, "exp(t1+0.4*WT)")), paste0("cp=", call(-1, -1)))
+  lin <- .rx("rxode2")(paste(c(m, paste0("s1=", call(-16, 135))), collapse = "\n"))
+  ode <- .rx("rxode2")(paste(c("d/dt(central)=-cl0*W2/v*central", "cp=central/v", lag), collapse = "\n"))
+  p <- c(cl0 = 0.4, v = 3, t1 = -0.4)
+  right <- function(e, ...) {
+    e$cmt <- "central"
+    cp <- function(d) .drRun(ode, replace(p, "t1", p[["t1"]] + d), e, addDosing = FALSE, ...)$cp
+    s <- .drRun(lin, p, e, addDosing = FALSE, ...)$s1
+    expect_lt(max(0, abs(s - (cp(1e-4) - cp(-1e-4)) / 2e-4), na.rm = TRUE), 1e-4)
+  }
+  constant <- data.frame(time = c(0, 10, 11.5, 15), evid = c(1, 1, 0, 0), amt = c(50, 0, 0, 0))
+  constant[c("rate", "ss", "ii")] <- list(c(0, 20, 0, 0), c(0, 1, 0, 0), 0)
+  constant[c("WT", "W2")] <- list(0, c(1, 1, 0.4, 1.3))
+  for (cov in c("locf", "nocb", "midpoint")) {
+    right(constant, covsInterpolation = cov)
+  }
+  cancelled <- data.frame(time = c(2, 2, 2.2, 3.861, 6), evid = c(1, 1, 0, 0, 0), amt = c(50, 50, 0, 0, 0))
+  cancelled[c("rate", "ss", "ii")] <- list(c(0, 20, 0, 0, 0), c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0))
+  cancelled[c("WT", "W2")] <- list(c(1, 0.4, 1, 1, 0.7), c(1, 0.4, 0.4, 1, 1))
+  for (cov in c("locf", "nocb")) {
+    right(cancelled, covsInterpolation = cov, addlKeepsCov = TRUE)
+  }
+})

@@ -633,11 +633,17 @@ static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, b
   return true;
 }
 
-// Are the amounts at observation idx (evid 0, 2 or a model time) other than the solve's?  No interval compared them
-// where the solve took none since the events of the same time
+// Are the amounts at record idx, an observation (evid 0, 2 or a model time) or a steady-state modeled infusion, other than
+// the solve's?  No interval compared those of an observation where the solve took none since the events of the same time;
+// with nonmem = TRUE the steady state has the rate of the next record
 static bool linCmtFwdStrays(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
-  const int evid = getEvid(ind, IND(ind, ix)[idx]);
-  if (idx == d.solved || !(evid == 0 || evid == 2 || (evid > 9 && evid < 100))) return false;
+  const int raw = IND(ind, ix)[idx], evid = getEvid(ind, raw);
+  if (evid >= 100) {
+    const linCmtDose r = linCmtDoseOf(ind, raw);
+    if (!r.ss.any || (r.whI != EVIDF_MODEL_RATE_ON && r.whI != EVIDF_MODEL_DUR_ON)) return false;
+  } else if (idx == d.solved || !(evid == 0 || evid == 2 || evid > 9)) {
+    return false;
+  }
   return !linCmtFwdSame(d.x, getAdvan(idx), d.ssNew, 0.0);
 }
 

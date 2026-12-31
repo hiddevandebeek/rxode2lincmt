@@ -341,8 +341,8 @@ test_that("a model time that the states move leaves the derivatives right or NA"
     }
   }
   # the row of a dose tied with a model time that moved
-  e <- data.frame(id = 1, time = c(2, 3, 3, 5), evid = c(1, 1, 0, 0), amt = c(50, 40, 0, 0), rate = c(-2, -2, 0, 0))
-  e <- cbind(e, cmt = "central", WT = c(0.5, 1, 0.3, 1))
+  e <- data.frame(id = 1, time = c(1.5, 2, 3, 13), evid = c(0, 1, 1, 0), amt = c(0, 50, 40, 0), rate = c(0, -2, -2, 0))
+  e <- cbind(e, cmt = "central", WT = c(1, 0.5, 1, 0.3))
   dose <- c("f(central)=exp(t0+b0*WT)", "dur(central)=1.7+0.5*WT")
   m <- .rx("rxode2")(.covLin(0L, c(dose, "mtime(m1)=2+0.05*cp", "mtime(m2)=3+0.1*cp")))
   z <- function(d) .drRun(m, replace(.covPar, "t0", -0.1 + d), e, addDosing = TRUE)
@@ -374,4 +374,25 @@ test_that("a start read again at the next record (nonmem) is right or NA", {
   fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
   s <- z(0)$s2
   expect_lt(max(0, abs(s - fd), na.rm = TRUE), 1e-4)
+})
+
+test_that("a steady-state rate() of the next record (nonmem) is right or NA with one weight, too", {
+  .covSkip()
+  e <- data.frame(id = 1, time = c(0, 1, 1.5, 3.5, 7.5), evid = c(1, 0, 1, 0, 0), amt = c(60, 0, 60, 0, 0))
+  e$rate <- c(-1, 0, -1, 0, 0)
+  e <- cbind(e, ss = c(0, 0, 1, 0, 0), ii = c(0, 0, 12, 0, 0), cmt = "central", WT = c(0, 1, 0, 1, 1))
+  call <- function(w1, w2, v = "0") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 0, %d, %d, 1, cl, v, %s, 0, 0, 0, 0.0)", w1, w2, v)
+  }
+  cp <- paste0("cp=", call(-1, -1))
+  m <- list(
+    direction = c("rate(central)=20+tr+5*WT", paste0("w=", call(-37, -33, "1")), cp, paste0("s=", call(-16, 135))),
+    none = c("rate(central)=(20+5*WT)*exp(tr)", cp, paste0("s=", call(-16, 23)))
+  )
+  for (k in names(m)) {
+    lin <- .rx("rxode2")(paste(m[[k]], collapse = "\n"))
+    z <- function(d) .drRun(lin, c(cl = 0.4, v = 3, tr = d), e, addDosing = TRUE, nonmem = TRUE)
+    fd <- (z(1e-5)$cp - z(-1e-5)$cp) / 2e-5
+    expect_lt(max(0, abs(z(0)$s - fd), na.rm = TRUE), 1e-4)
+  }
 })

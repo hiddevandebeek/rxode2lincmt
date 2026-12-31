@@ -142,6 +142,8 @@ static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
   const double r0 = s.b.rateOf(k), r1 = -getDose(d.ind, on + 1);
   // a steady state's stop record need not be the stop the solve has: another rate shows in the amounts (linCmtFwdSame())
   const bool ss = linCmtDoseOf(d.ind, on).ss.any, same = ss || std::fabs(r1 - r0) <= 1e-12 * r0;
+  // an rxode2 that does not tell where it reads again gives f() of the row where the infusion starts, too
+  if (_lcReread == NULL && !same) return false;
   const double *p = still;                               // no weight is given: it moves with no direction
   if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
     if (_lcReread == NULL || linCmtFwdPart(d)) return false;

@@ -52,8 +52,8 @@
   The derivative of a parameter may differ between the doses (a covariate or an
   occasion on `alag()`, an additive term): `linCmtB(which1 = -37)` with a
   negative `which2` gives it on each record, and `-16` then reads by direction.
-  It is `NA` while a steady-state infusion with a modeled `rate()` or `dur()` runs
-  over a record that changes its value or derivative.  `.linCmtCapabilities()` tells whether the
+  It is `NA` where rxode2 reads the modeled `rate()` or `dur()` of a steady-state
+  infusion again and gets another value or derivative.  `.linCmtCapabilities()` tells whether the
   installed rxode2 has what this needs (`"doseSens"`, `"doseDirs"`) (#58).
 
 - The weights of `linCmtB(which1 = -37)` are taken where rxode2 reads `f()`,

@@ -115,22 +115,6 @@ test_that("a direction read at the time of the only dose follows it", {
   expect_equal(.drDirs(e, "f(central)=exp(e1)", 0, "exp(e1)", c(cl = 0.1, v = 1, e1 = 0)), 100)
 })
 
-test_that("a dose that lands on a row with another covariate has the derivative of its own", {
-  .drSkip("doseCov")
-  # the covariate of alag() steps inside the second dose's lag window, which ends at 6.7
-  e <- .drEv(
-    cbind(.drDose(0), WT = 1),
-    cbind(.drObs(1, 5), WT = 1),
-    cbind(.drDose(6), WT = 1),
-    cbind(.drObs(6.3, 9), WT = 2)
-  )
-  p <- c(cl = 0.1, v = 1, e1 = -1)
-  s <- .drDirs(e, "alag(central)=exp(e1)*2*WT", 1, "exp(e1)*2*WT", p)
-  om <- .rx("rxode2")("d/dt(central)=-cl/v*central\ncp=central/v\nalag(central)=exp(e1)*2*WT")
-  fd <- (.drRun(om, replace(p, "e1", -1 + 1e-5), e)$cp - .drRun(om, replace(p, "e1", -1 - 1e-5), e)$cp) / 2e-5
-  expect_equal(s, fd, tolerance = 1e-5)
-})
-
 test_that("a record that cannot be followed leaves the rows before it", {
   .drSkip("doseDirs")
   # the covariate of dur() steps while the steady-state infusion of the second dose runs

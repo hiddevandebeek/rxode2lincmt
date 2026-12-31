@@ -236,7 +236,12 @@ test_that("an infusion that starts as another one stops has the f() of its own r
   }
   # alag() of central and f() of the depot; t0 and b0 are the directions 0 and 1
   w <- c(call(-37, -1, "exp(t0+b0*WT)"), call(-37, -2, "exp(t0+b0*WT)*WT"), call(-37, -81))
-  m <- c(cmd, sprintf("w%d=%s", 1:3, w), sprintf("s%d=%s", 1:2, c(call(-16, 135), call(-16, 143))))
+  m <- c(
+    cmd,
+    sprintf("w%d=%s", 1:3, w),
+    paste0("cp=", call(-1, -1)),
+    sprintf("s%d=%s", 1:2, c(call(-16, 135), call(-16, 143)))
+  )
   lin <- .rx("rxode2")(paste(m, collapse = "\n"))
   ode <- .rx("rxode2")(paste(
     c("d/dt(depot)=-0.6*depot", "d/dt(central)=0.6*depot-cl/v*central", "cp=central/v", cmd),

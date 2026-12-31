@@ -81,7 +81,7 @@ test_that("alag() that differs between the doses: exact, also with a covariate s
   expect_true(all(er < 1e-5))
 })
 
-test_that("modeled dur(): NA once a data record of the running infusion has another derivative", {
+test_that("modeled dur(): a data record of the running infusion with another derivative", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
@@ -94,8 +94,9 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
   er <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 6, c(0.3, 0.8)))
   expect_true(all(er < 1e-5))
   # and during the first one: with ad = 0 the two dur() are equal, d dur / d ad is not
-  z <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))
-  expect_true(all(is.na(z)))
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
+  er <- .dirsCompare(linMod, odeMod, c("tdur", "ad"), p, .dirsEvents(-2, 1, c(0.3, 0.8)))
+  expect_true(all(er < 1e-5))
 })
 
 test_that("alag() at a fixed infusion whose stop reads another covariate than its start", {
@@ -114,11 +115,11 @@ test_that("alag() at a fixed infusion whose stop reads another covariate than it
 })
 
 # random doses of one kind (rate: 0, a rate, or -1 / -2 for a modeled rate() or dur()) with a covariate that changes at
-# any record
+# any record; a steady state in every third subject, unless the infusion is a modeled one
 .dirsRandom <- function(id, rate) {
   .t <- sort(sample(0:20, sample(1:4, 1)))
   .z <- data.frame(time = .t, evid = 1, amt = sample(c(20, 50), length(.t), TRUE), rate = rate, ss = 0, ii = 0)
-  if (id %% 3 == 0) {
+  if (id %% 3 == 0 && rate >= 0) {
     .z$ss[1L] <- 1
     .z$ii[1L] <- 12
   }
@@ -148,13 +149,13 @@ test_that("alag() at a fixed infusion whose stop reads another covariate than it
 }
 
 # The reads of random subjects against central differences of the ODE model; the share of the rows that read NA
-.dirsRandomNa <- function(rate, kinds, n = 40) {
+.dirsRandomNa <- function(rate, kinds, n = 40, ...) {
   cmd <- sprintf("%s(central)=exp(t%d+b%d*WT)", .dirsKinds[kinds + 1L], kinds, kinds)
   lm <- .rx("rxode2")(.dirsRandomLin(kinds, cmd))
   om <- .rx("rxode2")(.dirsOde(cmd))
   e <- do.call(rbind, lapply(seq_len(n), .dirsRandom, rate = rate))
-  z <- .drRun(lm, .dirsPar, e, addDosing = FALSE)
-  cp <- function(n, d) .drRun(om, replace(.dirsPar, n, .dirsPar[[n]] + d), e, addDosing = FALSE)$cp
+  z <- .drRun(lm, .dirsPar, e, addDosing = FALSE, ...)
+  cp <- function(n, d) .drRun(om, replace(.dirsPar, n, .dirsPar[[n]] + d), e, addDosing = FALSE, ...)$cp
   expect_equal(z$cp, cp("cl", 0), tolerance = 1e-7)
   drv <- paste0(c("t", "b"), rep(kinds, each = 2))
   na <- rep(FALSE, nrow(z))
@@ -177,4 +178,20 @@ test_that("random boluses and fixed infusions with a covariate on f() and alag()
   expect_equal(.dirsRandomNa(0, 0:1), 0)
   expect_equal(.dirsRandomNa(20, 0:1), 0)
   expect_equal(.dirsRandomNa(20, 1L), 0)
+})
+
+test_that("random modeled infusions are followed through the records that read rate() or dur() again", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
+  set.seed(86)
+  for (dots in list(
+    list(),
+    list(covsInterpolation = "nocb"),
+    list(nonmem = TRUE),
+    list(rateAtDoseTime = TRUE, durAtDoseTime = TRUE)
+  )) {
+    expect_equal(do.call(.dirsRandomNa, c(list(-1, 0:2), dots)), 0)
+    expect_equal(do.call(.dirsRandomNa, c(list(-2, c(0, 1, 3)), dots)), 0)
+  }
 })

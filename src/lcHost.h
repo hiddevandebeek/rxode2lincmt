@@ -79,6 +79,9 @@ typedef int (*lcDoseRec_t)(rx_solving_options_ind *, int, double *);
 extern lcDoseRec_t _lcDoseRec;
 typedef int (*lcDoseCov_t)(rx_solving_options_ind *, int);
 extern lcDoseCov_t _lcDoseCovMoves;
+/* the sorted record whose rate() or dur() the infusion of a raw record has after a sorted one, -1: not read again */
+typedef int (*lcReread_t)(rx_solving_options_ind *, int, int);
+extern lcReread_t _lcReread;
 /* the dose interval of a raw record, by name as well */
 typedef double (*lcIndIi_t)(rx_solving_options_ind *, int);
 extern lcIndIi_t _lcIndIi;

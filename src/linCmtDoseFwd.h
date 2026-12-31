@@ -98,6 +98,9 @@ static bool linCmtFwdStopLag(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, cons
   const int stop = IND(d.ind, ix)[r.at], start = IND(d.ind, ix)[on.at], n = (int)d.wHave.size();
   if (stop == start) return true;  // of a steady state: all by its record
   if (on.type == lck::DoseRec::FIXED_RATE && (d.pSeen & (1 << lck::DOSE_F)) != 0) return true;
+  // a fixed duration: the rate it takes off has the f() of its own row, which is to move as the one the start added
+  const double *f = linCmtFwdAsRead(d, stop, r.cmt, lck::DOSE_F), *f0 = linCmtFwdAsRead(d, start, r.cmt, lck::DOSE_F);
+  if (f != NULL && f0 != NULL && !std::equal(f, f + d.dirs, f0)) return false;
   const double *lag = linCmtFwdAsRead(d, stop, r.cmt, lck::DOSE_LAG);
   if (lag != NULL) { s.b.stopLag(r.on, lag); return true; }
   if ((d.pSeen & (1 << lck::DOSE_LAG)) != 0) return true;  // read at the start only (doseAtRecord)
@@ -119,12 +122,35 @@ static bool linCmtFwdRec(const LinCmtDoseFwd &d, LinCmtDoseFwd::Seq &s, const lc
   return true;
 }
 
-// does sorted record j re-read a running infusion's rate() or dur() with other derivatives (DoseBuild::rereads())?
-static bool linCmtFwdRereads(const LinCmtDoseFwd &d, int j) {
-  if (d.dirs == 0 || j < 0) return false;
-  const int raw = IND(d.ind, ix)[j];
-  if (raw < 0 || raw >= (int)d.wHave.size() || !d.wHave[raw]) return false;
-  return d.s->b.rereads(&d.w[(size_t)raw * 16 * lck::DOSE_DIRS]);
+// The modeled infusion of record k of the list, as rxode2 left it after sorted record j.  false: not known
+static bool linCmtFwdMove(LinCmtDoseFwd &d, int j, int k) {
+  static const double still[lck::DOSE_DIRS] = {0.0};
+  LinCmtDoseFwd::Seq &s = *d.s;
+  const lck::DoseRec &r = s.list.rec[k];
+  const int on = IND(d.ind, ix)[r.at], kind = s.b.kindOf(k);
+  const double r0 = s.b.rateOf(k), r1 = -getDose(d.ind, on + 1);
+  const bool same = std::fabs(r1 - r0) <= 1e-12 * r0;
+  const double *p = still;                               // no weight is given: it moves with no direction
+  if (d.dirs > 0 && (d.pSeen & (1 << kind)) != 0) {
+    if (_lcReread == NULL) return false;
+    const int from = _lcReread(d.ind, j, on);
+    if (from >= 0) p = linCmtFwdAsRead(d, IND(d.ind, ix)[from], r.cmt, kind);
+    if (from < 0 || p == NULL) return same;
+    if (same && !s.b.rereads(k, p)) return true;
+  } else if (same) {
+    return true;
+  }
+  if (linCmtDoseOf(d.ind, on).ss.any) return false;      // the list has the stops of a steady state already
+  s.b.moveInf(k, r1, linCmtTime(d.ind, on + 1) - linCmtTime(d.ind, IND(d.ind, ix)[j]), p);
+  return true;
+}
+
+// the running modeled infusions after record j, which rxode2 may have read again there
+static void linCmtFwdMoves(LinCmtDoseFwd &d, int j) {
+  if (!d.s->b.anyModeled()) return;
+  for (int k = 0; k < (int)d.s->list.rec.size() && !d.bad; ++k) {
+    if (d.s->b.runs(k) && d.s->list.rec[k].at >= 0 && !linCmtFwdMove(d, j, k)) d.bad = true;
+  }
 }
 
 // Lanes or directions, settled at the first dosing record that acts: by then the model has run on it
@@ -294,7 +320,8 @@ static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::S
   const bool model = p.r.type == lck::DoseRec::MODEL_RATE || p.r.type == lck::DoseRec::MODEL_DUR;
   const int stop = linCmtFwdStopOf(ind, at, start, whI);
   if (stop < 0) return false;
-  p.len = linCmtTime(ind, stop) - linCmtTime(ind, start);
+  // the whole regimen has the alag() of its record, not the one of the stop's covariates
+  p.len = linCmtTimeFrom(ind, stop, start) - linCmtTime(ind, start);
   if (model) p.r.rate = -getDose(ind, stop);
   l.skip.push_back(stop);
   if (p.lagged) l.skip.push_back(start);
@@ -451,6 +478,7 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   d.done = d.at;
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
+  linCmtFwdMoves(d, d.at);
   if (!d.bad) linCmtFwdStore(d, d.at, d.T);
   else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
 }
@@ -538,8 +566,6 @@ static bool linCmtFwdBegin(linCmtBind &b, rx_solving_options_ind *ind, rx_solvin
   const double in = std::max(std::fabs(v.r[0]), std::fabs(v.r[o.oral])) * v.dt;
   if (d.bad || !linCmtFwdSame(d.x, v.a, d.ssNew, in)) return false;
   d.ssNew = false;                        // from here on the amounts are the solve's
-  // the interval's rates are those of the record before it (LOCF) or of the one that ends it
-  if (linCmtFwdRereads(d, v.idx - 1) || linCmtFwdRereads(d, v.idx)) return false;
   d.solved = v.idx;
   d.from = v.from;
   d.s->b.step(v.dt);

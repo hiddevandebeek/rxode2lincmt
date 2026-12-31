@@ -331,23 +331,6 @@ static double linCmtFwdSsTime(const LinCmtDoseList &l, int raw, int from) {
   return getTime(raw, l.ind);
 }
 
-// Is another infusion tied with the arrival `start` of the lagged steady state raw, alike but of another length?  Then
-// the table does not tell which of them is the arrival
-static bool linCmtFwdSsTied(const LinCmtDoseList &l, int at, int raw, int start, int whI, double amt) {
-  const int cmt = linCmtDoseOf(l.ind, start).cmt;
-  const double t = linCmtFwdSsTime(l, start, raw);
-  const auto len = [&](int k) {
-    const int stop = linCmtFwdStopOf(l.ind, at, k, whI);
-    return stop < 0 ? NAN : linCmtFwdSsTime(l, stop, k) - linCmtFwdSsTime(l, k, k);
-  };
-  const double own = len(start);
-  for (int k = start; (k = linCmtFwdFind(l.ind, k, cmt, whI, amt)) >= 0;) {
-    if (linCmtFwdSsTime(l, k, raw) != t) continue;
-    if (!(std::fabs(len(k) - own) <= 1e-9 * (1.0 + own))) return true;
-  }
-  return false;
-}
-
 // the infusion of a steady state: its stop and with it its length and a modeled rate
 static bool linCmtFwdSsInf(LinCmtDoseList &l, int at, int start, int whI, lck::SsDose &p) {
   rx_solving_options_ind *ind = l.ind;
@@ -414,9 +397,7 @@ static bool linCmtFwdSsRead(LinCmtDoseList &l, linCmtBind &b, rx_solving_options
   if (p.lagged && !linCmtFwdSsOne(b.fwd, raw, start, p.r.cmt)) return false;
   p.lag = p.lagged ? linCmtFwdSsTime(l, start, raw) - linCmtFwdSsTime(l, raw, raw) : 0.0;
   if (!(p.lag >= 0.0) || !R_FINITE(p.lag)) return false;
-  if (p.r.type == lck::DoseRec::BOLUS) return true;
-  if (p.lagged && linCmtFwdSsTied(l, p.r.at, raw, start, rec.whI, p.r.amt)) return false;
-  return linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
+  return p.r.type == lck::DoseRec::BOLUS || linCmtFwdSsInf(l, p.r.at, start, rec.whI, p);
 }
 
 // the starts and stops of a steady state due at the present time
@@ -555,6 +536,26 @@ static void linCmtFwdEvents(linCmtBind &b, rx_solving_options_ind *ind, rx_solvi
   for (int c = 0; c < d.m; ++c) d.x(c) = linCmtOriginIni0(ind, op, c);
 }
 
+// each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which
+// rxode2 may have iterated: to 1e-5, what its default ssRtol leaves (one stopped by 1e-2 reads NA); in: an amount
+// the doses bring in, beside which one that is washed out is rounding
+static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss, double in) {
+  double big = std::fabs(in);
+  for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
+  const double own = ss ? 1e-5 : 1e-8, all = ss ? 1e-9 : 1e-12;
+  for (int c = 0; c < x.size(); ++c) {
+    if (!(std::fabs(x(c) - a[c]) <= own * std::fabs(a[c]) + all * big + 1e-300)) return false;
+  }
+  return true;
+}
+
+// Are the amounts at data record idx other than the solve's?  No interval compared them where the solve took none since
+// the events of the same time
+static bool linCmtFwdStrays(const LinCmtDoseFwd &d, rx_solving_options_ind *ind, rx_solving_options *op, int idx) {
+  return idx != d.solved && getEvid(ind, IND(ind, ix)[idx]) == 0 &&
+    !linCmtFwdSame(d.x, getAdvan(idx), d.ssNew, 0.0);
+}
+
 // record d.at's events that follow its interval: what its row is read with (a dose is part of its row's value)
 static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_options *op,
                                   const LinCmtAmtOps &o) {
@@ -563,7 +564,7 @@ static inline void linCmtFwdAfter(linCmtBind &b, rx_solving_options_ind *ind, rx
   d.done = d.at;
   linCmtFwdEvents(b, ind, op, d.at, false, o);
   linCmtFwdDue(d, o);
-  if (!d.bad && !linCmtFwdTurned(d, o)) linCmtFwdStore(d, d.at, d.T);
+  if (!d.bad && !linCmtFwdTurned(d, o) && !linCmtFwdStrays(d, ind, op, d.at)) linCmtFwdStore(d, d.at, d.T);
   else if (d.at < (int)d.have.size()) d.have[d.at] = 0;  // the row of before its dose is not the record's
 }
 
@@ -596,19 +597,6 @@ static inline void linCmtFwdTo(linCmtBind &b, rx_solving_options_ind *ind, rx_so
     linCmtFwdEvents(b, ind, op, j, true, o);
     return true;
   });
-}
-
-// each amount to its own size (and the rounding of the largest); ss: a steady state since the last interval, which
-// rxode2 may have iterated: to 1e-5, what its default ssRtol leaves (one stopped by 1e-2 reads NA); in: an amount
-// the doses bring in, beside which one that is washed out is rounding
-static inline bool linCmtFwdSame(const LinCmtDoseFwd::Vec &x, const double *a, bool ss, double in) {
-  double big = std::fabs(in);
-  for (int c = 0; c < x.size(); ++c) big = std::max(big, std::fabs(a[c]));
-  const double own = ss ? 1e-5 : 1e-8, all = ss ? 1e-9 : 1e-12;
-  for (int c = 0; c < x.size(); ++c) {
-    if (!(std::fabs(x(c) - a[c]) <= own * std::fabs(a[c]) + all * big + 1e-300)) return false;
-  }
-  return true;
 }
 
 // do the infusions followed here give the solve's rates r (depot, central; central alone without a depot)?
@@ -724,7 +712,7 @@ static bool linCmtFwdTie(linCmtBind &b, rx_solving_options_ind *ind, rx_solving_
   }
   linCmtFwdEnd(d);
   linCmtFwdTo(b, ind, op, idx, o);
-  if (d.bad || linCmtFwdTurned(d, o)) return false;
+  if (d.bad || linCmtFwdTurned(d, o) || linCmtFwdStrays(d, ind, op, idx)) return false;
   linCmtFwdStore(d, idx, d.T);
   return true;
 }

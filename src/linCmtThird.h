@@ -90,8 +90,6 @@ namespace lck {
     return false;
   }
 
-  // Two times of q that are one: rounding apart, as in DoseBuild::isDue()
-  inline bool thirdSameTime(double a, double b) { return std::fabs(a - b) <= 1e-10 * (1.0 + std::fabs(a)); }
   // does e move in time with a lane, and change anything when it acts?
   inline bool thirdMoves(const DoseEv& e, const DoseSeq& q) {
     const auto set = [](double u) { return u != 0.0; };
@@ -101,28 +99,23 @@ namespace lck {
     const double *b = q.rate(e.b0);
     return !std::equal(b, b + q.width(), q.rate(e.b1));
   }
-  // does an event of step a, or the steady state before it, move?
-  inline bool thirdMoves(const DoseSeg& a, const DoseSeq& q) {
-    if (a.ss >= 0 && q.ss[a.ss].arrive >= 0 && thirdMoves(q.ev[q.ss[a.ss].arrive], q)) return true;
-    return std::any_of(q.ev.begin() + a.e0, q.ev.begin() + a.e1, [&](const DoseEv& e) { return thirdMoves(e, q); });
-  }
-  // Is an observation with a weight (w: [l][obs]) at the time of an event that moves with a lane?  The concentration
-  // has another derivative on either side of it, and the order of the two at one time is that of the records only.
-  // at [obs]: its step, -1: before the first
-  inline bool thirdTied(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW) {
-    const size_t nObs = at.size();
-    std::vector<double> end(1, 0.0), move;     // the time after every step (before the first); of the moving events
+  // Is an observation with a weight (time [obs]; w: [l][obs]) at the time of an event that moves with a lane?  The
+  // concentration has another derivative on either side of it, and the order of the two at one time is that of the
+  // records only
+  inline bool thirdTied(const DoseSeq& q, const double *time, size_t nObs, const double *w, int nW) {
+    std::vector<double> move;
+    const auto add = [&](const DoseEv& e) { if (thirdMoves(e, q)) move.push_back(e.time); };
     for (const DoseSeg& a : q.seg) {
-      if (thirdMoves(a, q)) move.push_back(end.back());
-      end.push_back(end.back() + a.dt);
+      if (a.ss >= 0 && q.ss[a.ss].arrive >= 0) add(q.ev[q.ss[a.ss].arrive]);
+      for (int i = a.e0; i < a.e1; ++i) add(q.ev[i]);
     }
-    size_t m = 0;
+    const auto tied = [&](double t) {
+      return std::any_of(move.begin(), move.end(), [t](double u) { return sameTime(t, u); });
+    };
     for (size_t o = 0; o < nObs; ++o) {
       bool used = false;
       for (int l = 0; l < nW; ++l) used = used || w[l * nObs + o] != 0.0;
-      const double t = end[at[o] + 1];
-      while (m < move.size() && move[m] < t && !thirdSameTime(t, move[m])) ++m;
-      if (used && m < move.size() && thirdSameTime(t, move[m])) return true;
+      if (used && tied(time[o])) return true;
     }
     return false;
   }

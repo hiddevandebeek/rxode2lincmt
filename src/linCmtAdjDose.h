@@ -34,6 +34,7 @@ namespace lck {
     double amt, rate;
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
+    double time = NAN;                                  // when the solve has it (NaN: not told)
   };
   // What r does to the amount x of its compartment, x+ = keep x + d, given its f(): linear in f, for any number type
   template <class T> void doseMap(const DoseRec& r, const T& f, T& keep, T& d) {
@@ -56,8 +57,11 @@ namespace lck {
     bool lagged = false, constant = false, adds = false;
     int reps = 0;                                       // > 0: the solve stopped after that many intervals
   };
+  // two times that are one but for rounding
+  inline bool sameTime(double a, double b) { return std::fabs(a - b) <= 1e-10 * (1.0 + std::fabs(a)); }
   struct DoseEv {
     int cmt = 0, n = 0, rec = -1;                       // rec: DoseRec::at
+    double time = 0.0;                                  // on the solve's clock (DoseBuild::tell())
     int lane[DOSE_DIRS] = {0};                          // the lanes that move this event
     double d = 0.0, drop[4] = {0.0, 0.0, 0.0, 0.0};
     // first derivatives: time, d and the kept share 1 - drop
@@ -230,6 +234,7 @@ namespace lck {
     std::vector<Inf> inf;                               // per record: the infusion it started
     int cur = 0;                                        // the running rates
     double clock = 0.0;
+    double shift = 0.0;                                 // the solve's clock less this one (tell())
     int held = 0;                                       // turned-off compartments (DoseEv::off0)
     int first = 0, ssNext = -1;                         // of the next step: its first event, its steady state
     // the starts and stops of steady states still to come: r at the time `at` and n - 1 more, ii apart
@@ -474,6 +479,9 @@ namespace lck {
       return false;
     }
     double now() const { return clock; }
+    // The next record is at the time t of the solve (NaN: not told).  The steps alone do not give it: the tape has no
+    // row for the interval up to a record that leaves nothing of the amounts
+    void tell(double t) { if (!std::isnan(t)) shift = t - clock; }
     const double *rateNow() const { return q.rate(cur); }
     // The steady state p of a record: what is there goes unless p adds to it, the infusions end with their stops, and
     // the periodic state comes in (DoseSs, at the next step).  A constant infusion's arrives at the lagged time of its
@@ -484,7 +492,7 @@ namespace lck {
       applied(p.r);
       DoseSs k;
       DoseEv e;
-      e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
+      e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held; e.time = clock + shift;
       k.depot = oral && cmt == 0 && (held & 2);
       k.reps = p.reps;
       k.replaces = p.reps > 0 && !p.adds;
@@ -541,7 +549,7 @@ namespace lck {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
       applied(r);
       DoseEv e;
-      e.cmt = r.cmt; e.rec = r.at; e.b0 = cur; e.off0 = held;
+      e.cmt = r.cmt; e.rec = r.at; e.b0 = cur; e.off0 = held; e.time = clock + shift;
       const double *wc = weightsOf(r.cmt);
       turn(r);
       e.off1 = held;

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <numeric>
 #include "linCmtAdj.h"
 #include "linCmtAdjObs.h"
 #include "linCmtThird.h"
@@ -267,6 +268,7 @@ namespace {
     void due() { for (lck::DoseRec r; b.isDue(r);) b.event(r); }
     void one(lck::DoseRec r) {
       num.push_back((int)b.records());
+      if (r.type != lck::DoseRec::PUSHED) b.tell(r.time);
       if (r.type == lck::DoseRec::STEADY) {
         b.steady(ss[r.on]);
       } else if (r.type != lck::DoseRec::PUSHED) {
@@ -296,7 +298,7 @@ namespace {
       return true;
     }
     // the rows of the tape up to the last observation; the reason when refused
-    int tape(const lck::TapeRow *tr, int nt, int central) {
+    int rows(const lck::TapeRow *tr, int nt, int central) {
       for (int k = 0; k < nt; ++k) {
         if (!obs(tr[k].idx)) return 1;
         if (o == nObs) return 0;  // nothing behind the last observation is read, as in the list of dosing records
@@ -314,6 +316,12 @@ namespace {
       while (e < nEv) one(ev[e++]);
       if (q.ev.size() > n) step(0.0, NAN);
     }
+    // rows(), and with `ties` behind()
+    int tape(const lck::TapeRow *tr, int nt, int central, bool ties) {
+      const int bad = rows(tr, nt, central);
+      if (bad == 0 && ties) behind();
+      return bad;
+    }
   };
   // the model of a call; its slots are the first mk lanes
   template <class Args> lck::AdjIn modelIn(const Args *a, int mk) {
@@ -325,10 +333,10 @@ namespace {
   }
   // run(in, q, row, end) over the tape as events and steps; the reason when refused.  ev NULL: only slots among the
   // lanes, the doses of the rows are the amounts the solve added; else the dosing records apart, with their lanes
-  // (behind: also those after the last observation)
+  // (ties: also those after the last observation)
   template <class Args, class Run>
   int overTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss, const Args *a,
-               Run run, bool behind = false) {
+               Run run, bool ties = false) {
     const lck::TapeRow *tr = (const lck::TapeRow*)rows;
     if (nt < 1 || a->nObs < 1 || !a->obsRow || !a->lane || !modelOk(a)) return 1;
     if (ev != nullptr) {
@@ -337,8 +345,7 @@ namespace {
       lck::DoseSeq q;
       lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
       DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, ss, q, b, std::vector<int>(a->nObs), {}, {}};
-      const int bad = m.tape(tr, nt, a->oral);
-      if (bad == 0 && behind) m.behind();
+      const int bad = m.tape(tr, nt, a->oral, ties);
       return bad != 0 ? bad : run(modelIn(a, mk), q, m.row, m.end.data());
     }
     static thread_local std::vector<lck::Rec> rec;  // kept between subjects
@@ -442,14 +449,15 @@ namespace {
     std::vector<double> y(end, end + q.seg.size());
     return mix.run(q, row, a->w, a->nW, a->out, &y) && sameAmounts(y, end, q.iterated ? 1e-5 : 1e-8);
   }
+  // time [obs] (not read without dose lanes): when the solve has the observations
   int thirdRun(const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end,
-               linCmtThirdArgs *a) {
+               const double *time, linCmtThirdArgs *a) {
     static thread_local std::vector<lck::ThirdRow> rows;  // kept between subjects
     static thread_local std::vector<double> M;
     double lam[3], ka;
     if (!intervalsOk(q)) return 4;
     if (!lck::thirdRates(in, lam, ka)) return 6;
-    if (q.m > q.mk && lck::thirdTied(q, row, a->w, a->nW)) return 7;
+    if (q.m > q.mk && lck::thirdTied(q, time, row.size(), a->w, a->nW)) return 7;
     const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
     lck::ThirdRun run(in, lam, ka, kaSlot, rows);
     const lck::Ser3Alg alg(q.m, a->order);
@@ -468,11 +476,11 @@ namespace {
 }  // namespace
 
 extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
-                               linCmtThirdArgs *a) {
+                               const double *time, linCmtThirdArgs *a) {
   a->why = 1;
   if (!thirdArgsOk(a)) return 0;
-  const auto run = [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end) {
-    return thirdRun(in, q, row, end, a);
+  const auto run = [&](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end) {
+    return thirdRun(in, q, row, end, time, a);
   };
   a->why = overTape(rows, nt, ev, nEv, ss, a, run, true);
   return a->why == 0;
@@ -494,7 +502,7 @@ extern "C" SEXP _rxode2lincmt_lcThird(SEXP ncmt, SEXP oral, SEXP th, SEXP lane, 
     a.nObs = n; a.nW = Rf_ncols(w); a.w = REAL(w); a.out = REAL(r); a.order = 3;
     lck::DoseSeq q;
     lck::RecSeq(h.rec, N, q, row);
-    why = thirdRun(h.in, q, row, nullptr, &a);
+    why = thirdRun(h.in, q, row, nullptr, nullptr, &a);
   }
   if (why != 0) (Rf_error)("lcThird: refused (%d)", why);
   UNPROTECT(2);
@@ -576,7 +584,9 @@ extern "C" SEXP _rxode2lincmt_lcThirdDose(SEXP ncmt, SEXP oral, SEXP th, SEXP la
     lck::DoseBuild b(q, a.oral, a.lane, a.laneVal, a.nLane);
     std::vector<int> row(a.nObs);
     hookEvents(ev, dt, b, row);
-    a.why = thirdRun(modelIn(&a, mk), q, row, nullptr, &a);
+    std::vector<double> time(REAL(dt), REAL(dt) + a.nObs);
+    std::partial_sum(time.begin(), time.end(), time.begin());
+    a.why = thirdRun(modelIn(&a, mk), q, row, nullptr, time.data(), &a);
   }
   UNPROTECT(1);
   return a.why == 0 ? r : R_NilValue;

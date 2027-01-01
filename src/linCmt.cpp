@@ -5991,15 +5991,13 @@ static int linCmtTimeEnd(rx_solving_options_ind *ind, int at) {
   const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
   const double t = linCmtTime(ind, IND(ind, ix)[at]);
   int end = at + 1;
-  while (end < n && linCmtTime(ind, IND(ind, ix)[end]) - t <= 1e-10 * (1.0 + std::fabs(t))) ++end;
+  while (end < n && lck::sameTime(t, linCmtTime(ind, IND(ind, ix)[end]))) ++end;
   return end;
 }
 // A sweep (run, linCmtAdjHook.cpp) over the subject's tape: 1 ok, 0 with a->why set.  With dose parameters the dosing
-// records come apart, up to the last observation (ties: and those behind it at its time).
-template <class Args>
-static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
-                         int (*run)(const void *, int, const lck::DoseRec *, int, const lck::SsDose *, Args *),
-                         bool ties = false) {
+// records come apart, up to the last observation (ties: and those behind it at its time; they get their times).
+template <class Args, class Run>
+static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a, Run run, bool ties = false) {
   a->why = 1;
   const int m = a->ncmt + a->oral;
   if (m < 1 || m > lck::TAPE_N || (a->oral & ~1) != 0 || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
@@ -6018,6 +6016,7 @@ static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
   l.ind = ind;
   const int last = a->obsRow[a->nObs - 1];
   if (!linCmtFwdAll(l, wsp, op, m, a->oral, ties ? linCmtTimeEnd(ind, last) : last)) { a->why = 4; return 0; }
+  for (lck::DoseRec &r : l.rec) if (ties && r.at >= 0) r.time = linCmtTime(ind, IND(ind, ix)[r.at]);
   l.rec.reserve(1);  // never NULL: that is the sweep without dose parameters
   return run(wsp.tape.data(), (int)wsp.tape.size(), l.rec.data(), (int)l.rec.size(),
              l.ss.data(), a);
@@ -6029,8 +6028,14 @@ extern "C" int linCmtAdjObs(rx_solving_options_ind *ind, linCmtAdjObsArgs *a) {
 }
 extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }
 extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
-                               linCmtThirdArgs *a);
+                               const double *time, linCmtThirdArgs *a);
 extern "C" int linCmtThird(rx_solving_options_ind *ind, linCmtThirdArgs *a) {
-  return linCmtTapeRun(ind, a, linCmtThirdTape, true);
+  const auto run = [ind](const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
+                         linCmtThirdArgs *b) {
+    std::vector<double> time(ev == NULL ? 0 : b->nObs);  // of the observations
+    for (size_t o = 0; o < time.size(); ++o) time[o] = linCmtTime(ind, IND(ind, ix)[b->obsRow[o]]);
+    return linCmtThirdTape(rows, nt, ev, nEv, ss, time.data(), b);
+  };
+  return linCmtTapeRun(ind, a, run, true);
 }
 extern "C" int linCmtThirdLayout(void) { return LINCMT_THIRD_LAYOUT; }

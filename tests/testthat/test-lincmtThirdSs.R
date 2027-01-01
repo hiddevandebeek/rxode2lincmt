@@ -55,6 +55,10 @@ test_that("steady states with a depot, and one stopped early, beside estimated d
   .third(.depot, two = TRUE, dose = c("F", "LAG"))
   .third(list(.ahRec(0, 1, 60, 1), .ahRec(2.2, 1, 0, rate = 9, ss = 1)), two = TRUE, dose = c("F", "LAG"))
   .third(.tsDose(1, 24), dose = "F", maxSS = 5)
+  # one whose infusion is longer than the interval has unlike cycles: refused
+  for (.s in 1:2) {
+    .third(.tsDose(.s, 11), dose = "F", maxSS = 5, why = 4L)
+  }
 })
 
 test_that("a fixed dur() of 0 is a bolus", {

@@ -96,7 +96,7 @@
   }
   # the sum of the concentrations: each order against differences of the one before it (the value: the ODE model's)
   # line: other lines of the dose parameters; two: two compartments and a depot (dose parameters still of central);
-  # lane: the lanes of the slots; why: the reason code
+  # slots: their lanes; why: the reason code; th: a factor on the slots that the solve does not have
   .third <- function(
     records,
     extra = NULL,
@@ -106,7 +106,8 @@
     line = .line,
     two = FALSE,
     slots = if (two) 0:4 else 0:1,
-    why = 0L
+    why = 0L,
+    th = 1
   ) {
     expect_identical(diff(thirdHostLayout()), 0L)
     .p <- replace(c(.par, if (two) c(q = 0.9, vp = 6.1, ka = 0.8)), names(par), par)
@@ -120,7 +121,7 @@
     .n <- length(.prm)
     .sums <- function(p) {
       .val <- c(numeric(length(slots)), p[dose])
-      thirdHostArm(rxode2::.rxode2ptrs(), 1L + two, as.integer(two), p[.slot], .lanes, .val)
+      thirdHostArm(rxode2::.rxode2ptrs(), 1L + two, as.integer(two), th * p[.slot], .lanes, .val)
       on.exit(thirdHostDisarm())
       .solve(.ml, p, .ev, maxSS)
       .r <- thirdHostDisarm()

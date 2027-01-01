@@ -100,7 +100,10 @@ namespace lck {
   // record.  With central off nothing but the depot is left
   template <class Run> void thirdSteady(Run& r, const DoseSeq& q, const DoseSs& k) {
     for (int i = k.lead; i < k.c0; ++i) thirdStep(r, q, q.cyc[i]);
-    for (int n = std::max(k.reps, 1); n-- > 0;) for (int i = k.c0; i < k.c1; ++i) thirdStep(r, q, q.cyc[i]);
+    for (int n = std::max(k.reps, 1); n-- > 0;) {
+      r.noRates();                         // every interval starts its own infusions
+      for (int i = k.c0; i < k.c1; ++i) thirdStep(r, q, q.cyc[i]);
+    }
     if (k.reps == 0) r.fixedPoint(k);
     if (k.depot) r.emptyCentral();
     for (int i = k.c1; i < k.c2; ++i) thirdStep(r, q, q.cyc[i]);
@@ -234,6 +237,7 @@ namespace lck {
       if (e.d != 0.0) dose(e.cmt, e.d);
     }
     void stepped(size_t) const {}
+    void noRates() const {}                // a step has its rates
     void clear() { std::fill(&z[0][0][0], &z[0][0][0] + 48, 0.0); std::fill(d, d + 4, 0.0); }
     // x = x / (1 - e), e the coefficients of e^(-x0) over a cycle
     static void cycle(const double *e, double x0, double *x, int step, int k) {
@@ -593,20 +597,13 @@ namespace lck {
       t.v[0] = 0.0;
       if (lag >= 0) t.v[1 + e.lane[lag]] += e.t1[lag];
     }
-    // no infusion runs at the rates b1 behind those of b0: no rate and no derivative (f() = 0) is left but rounding
-    static bool stopped(const DoseSeq& q, const double *b0, const double *b1, int c) {
-      bool none = std::fabs(b1[c]) <= 1e-13 * std::fabs(b0[c]);
-      for (int z = 0; z < q.m - q.mk; ++z)
-        none = none && std::fabs(DoseSeq::r1(b1, z)[c]) <= 1e-13 * std::fabs(DoseSeq::r1(b0, z)[c]);
-      return none;
-    }
     // the rates behind the event: q's sets of rates b0 before and b1 after it
     void rates(const DoseEv& e, const DoseSeq& q) {
       if (e.b0 == e.b1) return;
       const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
       const int by = laneOfKind(e, DOSE_DUR);
       for (int c = 0; c < 2; ++c) {
-        if (stopped(q, b0, b1, c)) { g.constant(rate[c], 0.0); continue; }
+        if (e.idle & (1 << c)) { g.constant(rate[c], 0.0); continue; }   // no rounding is left of a derivative
         double c1[DOSE_DIRS] = {0.0}, c2[DOSE_DIRS] = {0.0};
         for (int k = 0; k < e.n; ++k) {
           const int z = e.lane[k] - q.mk;
@@ -661,7 +658,8 @@ namespace lck {
     // an event with estimated parameters: to its time, the event, and back
     void jumpDose(const DoseEv& e, const DoseSeq& q) {
       // an infusion of length 0 is a bolus to first order in dur() only; at f() = 0 one of any length looks like it
-      if (e.zeroDur && (laneOfKind(e, DOSE_DUR) >= 0 || e.d == 0.0)) { ok = false; return; }
+      const bool noF = e.d == 0.0 && std::any_of(e.d1, e.d1 + e.n, [](double u) { return u != 0.0; });
+      if (e.zeroDur && (laneOfKind(e, DOSE_DUR) >= 0 || noF)) { ok = false; return; }
       Ser3 t, x, a;
       shiftOf(e, t);
       const bool late = moves(t);
@@ -716,12 +714,13 @@ namespace lck {
       }
     }
     void emptyCentral() { for (int i = 0; i < n; ++i) g.constant(y[i], 0.0); }
+    void noRates() { for (Ser3& x : rate) g.constant(x, 0.0); }
     void steadyAt(const DoseSeq& q, const DoseSs& k) {  // added to the amounts; the interval has its own rates
       Ser3 was[6];
       Ser3 *now[6] = {&y[0], &y[1], &y[2], &d, &rate[0], &rate[1]};
       for (int i = 0; i < 6; ++i) { was[i] = *now[i]; if (k.reps == 0 || i > 3) g.constant(*now[i], 0.0); }
       thirdSteady(*this, q, k);
-      for (Ser3& x : rate) g.constant(x, 0.0);
+      noRates();
       if (k.arrive >= 0) jump(q.ev[k.arrive], q);
       for (int i = 0; i < 6; ++i) if (was[i].len > 0 && !(k.replaces && i < 4)) g.axpy(*now[i], 1.0, was[i]);
     }

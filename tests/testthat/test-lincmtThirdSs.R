@@ -49,10 +49,25 @@ test_that("two compartments and a depot on a solve, to the third order", {
   .third(.two[c(1, 2, 5, 6)], two = TRUE, dose = c("F", "DUR"), line = .tvLine)
 })
 
+test_that("steady states with a depot, and one stopped early, beside estimated dose parameters", {
+  .third <- .ahChecker(TRUE)
+  .depot <- list(.ahRec(0, 1, 60, 1), .ahRec(1.5, 1, 50, 1, ii = 3, ss = 2), .ahRec(5, 1, 40))
+  .third(.depot, two = TRUE, dose = c("F", "LAG"))
+  .third(list(.ahRec(0, 1, 60, 1), .ahRec(2.2, 1, 0, rate = 9, ss = 1)), two = TRUE, dose = c("F", "LAG"))
+  .third(.tsDose(1, 24), dose = "F", maxSS = 5)
+})
+
+test_that("a fixed dur() of 0 is a bolus", {
+  .third <- .ahChecker(TRUE)
+  .third(.tvDose(-2), "dur(central)=0", dose = c("F", "LAG"))
+})
+
 test_that("what linCmtThird() does not follow is refused", {
   .third <- .ahChecker(TRUE)
   # a dur() of 0, a modeled dur() at f() = 0, and a slot twice
   .third(.tvDose(-2), dose = "DUR", par = c(DUR = 0), why = 6L)
   .third(.tvDose(-2), "dur(central)=2", dose = "F", par = c(F = 0), why = 6L)
   .third(.tvDose(0), slots = c(0L, 0L), why = 1L)
+  # slots that are not those of the solve
+  .third(.tvDose(0), dose = "F", th = c(1.01, 1), why = 6L)
 })

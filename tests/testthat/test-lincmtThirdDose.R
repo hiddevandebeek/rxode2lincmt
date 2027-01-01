@@ -143,3 +143,14 @@ test_that("an estimated f() of 0: the sum is a polynomial in f(), its derivative
     }
   }
 })
+
+test_that("nothing is left of an infusion behind a reset, whatever ran before it", {
+  # a large one next to a small one: the running rate keeps the rounding of the large
+  .rec <- list(.drec(0, "fixedDur", 0, 1000, 2), .drec(1, "fixedDur", 0, 0.01, 4), .drec(3, "reset", 0, 0))
+  .v <- .dval[1, , drop = FALSE]
+  .s <- .dseq(.rec, .v, c(2.5, 4, 6, 9))
+  .run <- function(w) .lcThirdDose(1, 0, .dth(1, 0), c(0, 1, 7), c(0, 0, .v[1]), .s$ev, .s$dt, w)
+  .w <- replace(numeric(length(.s$dt)), .s$obs[-1], 1)
+  expect_lt(max(abs(.run(.w))), 1e-12)
+  expect_gt(max(abs(.run(replace(0 * .w, .s$obs[1], 1)))), 1)
+})

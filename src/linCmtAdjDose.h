@@ -66,6 +66,7 @@ namespace lck {
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
     bool drops = false;                                 // any drop
     bool zeroDur = false;                               // a modeled infusion of length 0 (DoseRec::ZERO_DUR)
+    int idle = 0;                                       // no infusion runs behind it (bit 0 into the depot, 1 central)
     int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central; STILL)
   };
   enum { STILL = 4 };                                   // nothing flows
@@ -336,6 +337,11 @@ namespace lck {
     void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
       for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -f.n); f.on = false; }
     }
+    int idle() const {
+      int bits = 3;
+      for (const Inf& f : inf) if (f.on) bits &= oral && f.cmt == 0 ? ~1 : ~2;
+      return bits;
+    }
     // the compartments on and off after record r
     void turn(const DoseRec& r) {
       if (r.type == DoseRec::OFF) held |= bit(r.cmt);
@@ -488,7 +494,7 @@ namespace lck {
       due.erase(std::remove_if(due.begin(), due.end(),
                                [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());
       held &= ~bit(cmt);
-      e.b1 = cur; e.off1 = held;
+      e.b1 = cur; e.off1 = held; e.idle = idle();
       if (p.constant) lanes(e, weightsOf(cmt), lag, nullptr, none, none);
       q.ev.push_back(e);
       step(0.0);
@@ -562,7 +568,7 @@ namespace lck {
       }
       inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
       kind.push_back(r.type);
-      e.b1 = cur;
+      e.b1 = cur; e.idle = idle();
       for (double x : e.drop) e.drops = e.drops || x != 0.0;
       q.ev.push_back(e);
     }

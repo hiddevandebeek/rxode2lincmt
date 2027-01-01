@@ -90,6 +90,13 @@ static int cb3(rx_solving_options_ind *ind, int id, void *ctx) {
   a.nW = 1; a.w = w.data(); a.out = sums.data(); a.order = 3;
   third(ind, &a);
   why = a.why;
+  // the second order alone gives the same numbers
+  std::vector<double> two(1 + m + m * (m + 1) / 2);
+  a.order = 2; a.out = two.data();
+  third(ind, &a);
+  if (a.why != why) why = -2;
+  for (size_t i = 0; why == 0 && i < two.size(); ++i)
+    if (std::fabs(two[i] - sums[i]) > 1e-10 * (std::fabs(sums[i]) + 1e-6)) why = -3;
   return 0;
 }
 // [[Rcpp::export]]

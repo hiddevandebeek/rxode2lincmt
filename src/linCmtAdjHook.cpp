@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include "linCmtAdj.h"
 #include "linCmtAdjObs.h"
 #include "linCmtThird.h"
@@ -418,7 +419,11 @@ extern "C" SEXP _rxode2lincmt_lcAdjObs(SEXP ncmt, SEXP oral, SEXP trans, SEXP th
 namespace {
   bool thirdArgsOk(const linCmtThirdArgs *a) {
     const bool order = a->order == 2 || a->order == 3;
-    return a->trans == 1 && order && a->nW > 0 && a->w && a->out && a->nLane <= lck::Ser3::MAXN;
+    const bool sums = a->nW > 0 && a->w && a->out;
+    if (a->trans != 1 || !order || !sums || a->nLane > lck::Ser3::MAXN || !a->lane) return false;
+    for (int e = 1; e < a->nLane; ++e)       // each lane once: ThirdMap keeps one per slot
+      if (std::count(a->lane, a->lane + e, a->lane[e]) > 0) return false;
+    return true;
   }
   // q: the events and steps; its lanes, the slots (those of in) first
   // false: not smooth here, or the events do not give the solve's amounts (end, as in obsRunF())
@@ -441,8 +446,9 @@ namespace {
     const lck::ThirdMap map(in, lam, alg);
     const size_t nOut = (size_t)a->nW * alg.len;
     if (lck::thirdMixes(q, in)) {
-      lck::ThirdMix mix(run, map, q.m > q.mk ? a->lane : nullptr, q.m > q.mk ? a->laneVal : nullptr);
-      return thirdMixed(mix, q, row, end, a) && allFinite(a->out, nOut) ? 0 : 6;
+      // on the heap: 0.4 MB is much for the stack of a thread
+      const std::unique_ptr<lck::ThirdMix> mix(new lck::ThirdMix(run, map, q.m > q.mk ? a->lane : nullptr));
+      return thirdMixed(*mix, q, row, end, a) && allFinite(a->out, nOut) ? 0 : 6;
     }
     M.assign((size_t)a->nW * in.ncmt * 16, 0.0);
     run.run(q, row, a->w, a->nW, M.data());

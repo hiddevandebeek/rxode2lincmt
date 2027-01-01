@@ -22,3 +22,37 @@ test_that("a lagged steady state, and one that rxode2 iterated or stopped early,
     .third(.tsDose(.s), "f(central)=-0.5", maxSS = 5)
   }
 })
+
+# f(), rate() and dur() that differ between the doses: the lanes' values are those of the first ones
+.tvLine <- c(
+  F = "f(central)=F+0.2*(t>3)",
+  LAG = "alag(central)=LAG",
+  RTE = "rate(central)=RTE+5*(t>3)",
+  DUR = "dur(central)=DUR+0.7*(t>3)"
+)
+.tvDose <- function(rate) list(.ahRec(0, 1, 40, rate = rate), .ahRec(4, 1, 60, rate = rate))
+
+test_that("dose parameters that differ between the doses, to the third order", {
+  .third <- .ahChecker(TRUE)
+  .third(.tvDose(0), dose = c("F", "LAG"), line = .tvLine)
+  .third(.tvDose(-1), dose = c("F", "RTE"), line = .tvLine)
+  .third(.tvDose(-2), dose = c("F", "DUR"), line = .tvLine)
+})
+
+test_that("two compartments and a depot on a solve, to the third order", {
+  .third <- .ahChecker(TRUE)
+  .two <- c(
+    list(.ahRec(0, 1, 60, 1), .ahRec(1.5, 1, 30, 3), .ahRec(4, 6, 0.6, 3), .ahRec(5, 1, 50, 1, ii = 3, ss = 2)),
+    .tvDose(-2)
+  )
+  .third(.two[1:4], two = TRUE)
+  .third(.two[c(1, 2, 5, 6)], two = TRUE, dose = c("F", "DUR"), line = .tvLine)
+})
+
+test_that("what linCmtThird() does not follow is refused", {
+  .third <- .ahChecker(TRUE)
+  # a dur() of 0, a modeled dur() at f() = 0, and a slot twice
+  .third(.tvDose(-2), dose = "DUR", par = c(DUR = 0), why = 6L)
+  .third(.tvDose(-2), "dur(central)=2", dose = "F", par = c(F = 0), why = 6L)
+  .third(.tvDose(0), slots = c(0L, 0L), why = 1L)
+})

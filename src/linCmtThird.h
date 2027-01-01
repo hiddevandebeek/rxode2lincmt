@@ -399,8 +399,7 @@ namespace lck {
     const Ser3Alg& g;
     const int n, oral, nb;
     Ser3 mono[3][4][4], al[3], y[3], d;    // mono: dlambda_i^a dka^b
-    // with dose parameters: the lanes' values and the running rates into the depot and central
-    const double *val = nullptr;
+    // with dose parameters (else NULL): the lanes, and the running rates into the depot and central
     const int *lane = nullptr;
     Ser3 rate[2];
     std::vector<double> *mid = nullptr;
@@ -496,15 +495,15 @@ namespace lck {
       if (c == 0) { g.mul(q, s.dd, rate[c]); g.axpy(d, 1.0, q); }
     }
     void step(double dt, double rd, double rc, int off) {
-      if (val != nullptr) { rd = 0.0; rc = 0.0; }
+      if (lane != nullptr) { rd = 0.0; rc = 0.0; }
       if (off) {
         Ser3 r0, r1;
         g.constant(r0, rd); g.constant(r1, rc);
-        held(dt, val ? rate[0] : r0, val ? rate[1] : r1, off);
+        held(dt, lane ? rate[0] : r0, lane ? rate[1] : r1, off);
         return;
       }
       advance(stepOf(dt, rd, rc));
-      for (int c = oral ? 0 : 1; val != nullptr && c < 2; ++c) stepRate(dt, c);
+      for (int c = oral ? 0 : 1; lane != nullptr && c < 2; ++c) stepRate(dt, c);
     }
     void advance(const Step& s) {
       Ser3 q;
@@ -556,50 +555,66 @@ namespace lck {
       for (int c = 0; c < n; ++c) if (share[c] != 0.0) { if (c == 0) central(x[0]); else peripheral(c - 1, x[c]); }
       for (int c = 0; c < n; ++c) if (share[c] != 0.0) add(c, -share[c], &x[c]);
     }
-    // Every quantity of a dose is a product of powers of f(), rate() and dur(): an amount f a, a rate f a / dur or
-    // rate, a length f a / rate or dur.  The series of v prod_k (1 + delta_k / p_k)^sign_k, given the first
-    // derivatives d1 of the lanes that move it; the lag is added to a time
-    void power(const DoseEv& e, const double *d1, const int *sign, double v, Ser3& x) const {
-      g.constant(x, v);
-      for (int k = 0; k < e.n; ++k) {
-        const int kind = (lane[e.lane[k]] - LANE_DOSE) % 4;
-        if (kind == DOSE_LAG || d1[k] == 0.0) continue;
-        Ser3 q;
-        g.constant(q, 1.0);
-        q.v[1 + e.lane[k]] = 1.0 / val[e.lane[k]];
-        if (sign[kind] < 0) g.inv(q, q);
-        g.mul(x, x, q);
-      }
+    int kindOf(const DoseEv& e, int k) const { return (lane[e.lane[k]] - LANE_DOSE) % 4; }
+    // A rate or a length of a dose: f a / dur, rate, f a / rate or dur, so linear in the lanes but one, which divides
+    // it.  All of it comes from the event's own derivatives, as a record can have another f(), rate() or dur() than
+    // the lane's value.  The lane (-1: none) is the one of this kind, and the quantity is
+    //   (v + sum_k c1[k] delta_k) / (1 + u delta_by),   u = 1 / (the parameter of the lane `by`)
+    int laneOfKind(const DoseEv& e, int kind) const {
+      for (int k = 0; k < e.n; ++k) if (kindOf(e, k) == kind) return k;
+      return -1;
     }
-    // the time of the event next to its place in the list
+    // u from the first derivatives c1 and the second c2[k] in the lanes (k, by); 0: not divided by it
+    static double divisor(const double *c1, const double *c2, int n, int by) {
+      if (by < 0) return 0.0;
+      if (c1[by] != 0.0) return -c2[by] / (2.0 * c1[by]);
+      for (int k = 0; k < n; ++k) if (k != by && c1[k] != 0.0) return -c2[k] / c1[k];   // v = 0: f() = 0
+      return 0.0;
+    }
+    void quantity(const DoseEv& e, const double *c1, int by, double u, double v, Ser3& x) const {
+      g.constant(x, v);
+      for (int k = 0; k < e.n; ++k) if (k != by || u == 0.0) x.v[1 + e.lane[k]] = c1[k];
+      if (u == 0.0) return;
+      Ser3 q;
+      g.slot(q, 1.0, e.lane[by]);
+      q.v[1 + e.lane[by]] = u;
+      g.inv(q, q);
+      g.mul(x, x, q);
+    }
+    // the time of the event next to its place in the list: the lag and the length of an infusion that stops
     void shiftOf(const DoseEv& e, Ser3& t) const {
-      static const int sign[4] = {1, 0, -1, 1};
-      double len = 0.0;
-      for (int k = 0; k < e.n; ++k) {
-        const int kind = (lane[e.lane[k]] - LANE_DOSE) % 4;
-        if (kind != DOSE_LAG && e.t1[k] != 0.0) len = e.t1[k] * val[e.lane[k]] * sign[kind];
-      }
-      power(e, e.t1, sign, len, t);
+      const int by = laneOfKind(e, DOSE_RATE), lag = laneOfKind(e, DOSE_LAG);
+      double c1[DOSE_DIRS], c2[DOSE_DIRS] = {0.0};
+      std::copy(e.t1, e.t1 + e.n, c1);
+      if (lag >= 0) c1[lag] = 0.0;
+      for (int k = 0; by >= 0 && k < std::min(e.n, 4); ++k) c2[k] = e.t2[k][by];
+      const double u = divisor(c1, c2, e.n, by);
+      quantity(e, c1, by, u, u != 0.0 ? -c1[by] / u : 0.0, t);
       t.v[0] = 0.0;
-      for (int k = 0; k < e.n; ++k)
-        if ((lane[e.lane[k]] - LANE_DOSE) % 4 == DOSE_LAG) t.v[1 + e.lane[k]] += e.t1[k];
+      if (lag >= 0) t.v[1 + e.lane[lag]] += e.t1[lag];
+    }
+    // no infusion runs at the rates b1 behind those of b0: no rate and no derivative (f() = 0) is left but rounding
+    static bool stopped(const DoseSeq& q, const double *b0, const double *b1, int c) {
+      bool none = std::fabs(b1[c]) <= 1e-13 * std::fabs(b0[c]);
+      for (int z = 0; z < q.m - q.mk; ++z)
+        none = none && std::fabs(DoseSeq::r1(b1, z)[c]) <= 1e-13 * std::fabs(DoseSeq::r1(b0, z)[c]);
+      return none;
     }
     // the rates behind the event: q's sets of rates b0 before and b1 after it
     void rates(const DoseEv& e, const DoseSeq& q) {
-      static const int sign[4] = {1, 0, 1, -1};
-      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
       if (e.b0 == e.b1) return;
+      const double *b0 = q.rate(e.b0), *b1 = q.rate(e.b1);
+      const int by = laneOfKind(e, DOSE_DUR);
       for (int c = 0; c < 2; ++c) {
-        // an event without lanes that ends every infusion (a reset, a compartment turned off)
-        if (std::fabs(b1[c]) <= 1e-13 * std::fabs(b0[c])) { g.constant(rate[c], 0.0); continue; }
-        if (b1[c] == b0[c]) continue;
-        double r1[4];
+        if (stopped(q, b0, b1, c)) { g.constant(rate[c], 0.0); continue; }
+        double c1[DOSE_DIRS] = {0.0}, c2[DOSE_DIRS] = {0.0};
         for (int k = 0; k < e.n; ++k) {
           const int z = e.lane[k] - q.mk;
-          r1[k] = DoseSeq::r1(b1, z)[c] - DoseSeq::r1(b0, z)[c];
+          c1[k] = DoseSeq::r1(b1, z)[c] - DoseSeq::r1(b0, z)[c];
+          if (by >= 0) c2[k] = q.r2(b1, z, e.lane[by] - q.mk)[c] - q.r2(b0, z, e.lane[by] - q.mk)[c];
         }
         Ser3 x;
-        power(e, r1, sign, b1[c] - b0[c], x);
+        quantity(e, c1, by, divisor(c1, c2, e.n, by), b1[c] - b0[c], x);
         g.axpy(rate[c], 1.0, x);
       }
     }
@@ -645,12 +660,13 @@ namespace lck {
     }
     // an event with estimated parameters: to its time, the event, and back
     void jumpDose(const DoseEv& e, const DoseSeq& q) {
-      static const int sign[4] = {1, 0, 0, 0};
+      // an infusion of length 0 is a bolus to first order in dur() only; at f() = 0 one of any length looks like it
+      if (e.zeroDur && (laneOfKind(e, DOSE_DUR) >= 0 || e.d == 0.0)) { ok = false; return; }
       Ser3 t, x, a;
       shiftOf(e, t);
       const bool late = moves(t);
       if (late) flow(t, 1.0, e.off0);
-      power(e, e.d1, sign, e.d, a);
+      quantity(e, e.d1, -1, 0.0, e.d, a);  // linear in f()
       g.constant(x, 0.0);                  // the kept share is linear in f(): sum_k m1 delta_k
       for (int k = 0; k < e.n; ++k) x.v[1 + e.lane[k]] = e.m1[k];
       if (moves(x)) {
@@ -670,8 +686,8 @@ namespace lck {
       else peripheral(cmt - oral - 1, x);
     }
     void jump(const DoseEv& e, const DoseSeq& q) {
-      if (val != nullptr && e.n > 0) { jumpDose(e, q); return; }
-      if (val != nullptr) rates(e, q);
+      if (lane != nullptr && e.n > 0) { jumpDose(e, q); return; }
+      if (lane != nullptr) rates(e, q);
       if (e.drops) drop(e);
       if (e.d == 0.0) return;
       if (oral && e.cmt == 0) d.v[0] += e.d;
@@ -711,9 +727,9 @@ namespace lck {
     }
 
   public:
-    // lane, value: the lanes with dose parameters behind the slots, and the values of these (NULL without)
-    ThirdMix(ThirdRun& run, const ThirdMap& map, const int *lanes = nullptr, const double *value = nullptr)
-      : r(run), m(map), g(map.g), n(run.n), oral(run.in.oral), nb(run.nb), val(value), lane(lanes) {
+    // lanes: with dose parameters behind the slots (NULL without)
+    ThirdMix(ThirdRun& run, const ThirdMap& map, const int *lanes = nullptr)
+      : r(run), m(map), g(map.g), n(run.n), oral(run.in.oral), nb(run.nb), lane(lanes) {
       for (Ser3& x : rate) g.constant(x, 0.0);
       Ser3 dl, dk;
       g.slot(dk, 0.0, oral ? m.laneOf[2 * n] : -1);

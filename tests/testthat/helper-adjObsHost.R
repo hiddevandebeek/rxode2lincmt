@@ -18,6 +18,13 @@
 
   .lin <- "cp=linCmtB(rx__PTR__, t, 0, 1, 0, -1, -1, 1, cl, v, 0,0,0,0, 0.0)"
   .ode <- "d/dt(central)=-cl/v*central\ncp=central/v"
+  .lin2 <- "cp=linCmtB(rx__PTR__, t, 0, 2, 1, -1, -1, 1, cl, v, q, vp, 0, 0, ka)"
+  .ode2 <- c(
+    "d/dt(depot)=-ka*depot",
+    "d/dt(central)=ka*depot-(cl+q)/v*central+q/vp*peripheral1",
+    "d/dt(peripheral1)=q/v*central-q/vp*peripheral1",
+    "cp=central/v"
+  )
   .par <- c(cl = 0.37, v = 2.7, LAG = 0.5, F = 0.74, RTE = 21, DUR = 2.3)
   # the dose parameters of the central compartment: their lanes and lines of the model
   .lane <- c(F = 7L, LAG = 8L, RTE = 9L, DUR = 10L)
@@ -88,21 +95,37 @@
     expect_equal(matrix(.r$H, length(.prm)), unname(.diff(function(p) colSums(.sweep(p)$g))), tolerance = 1e-5)
   }
   # the sum of the concentrations: each order against differences of the one before it (the value: the ODE model's)
-  .third <- function(records, extra = NULL, dose = NULL, par = NULL, maxSS = 5000) {
-    .p <- replace(.par, names(par), par)
-    .ml <- .model(c(.lin, extra, .line[dose]))
-    .mo <- .model(c(.ode, extra, .line[dose]))
+  # line: other lines of the dose parameters; two: two compartments and a depot (dose parameters still of central);
+  # lane: the lanes of the slots; why: the reason code
+  .third <- function(
+    records,
+    extra = NULL,
+    dose = NULL,
+    par = NULL,
+    maxSS = 5000,
+    line = .line,
+    two = FALSE,
+    slots = if (two) 0:4 else 0:1,
+    why = 0L
+  ) {
+    expect_identical(diff(thirdHostLayout()), 0L)
+    .p <- replace(c(.par, if (two) c(q = 0.9, vp = 6.1, ka = 0.8)), names(par), par)
+    .ml <- .model(c(if (two) .lin2 else .lin, extra, line[dose]))
+    .mo <- .model(c(if (two) .ode2 else .ode, extra, line[dose]))
+    .slot <- if (two) c("cl", "v", "q", "vp", "ka") else c("cl", "v")
+    .lanes <- c(slots, .lane[dose] + if (two) 4L else 0L)
     .ev <- do.call(rbind, c(records, lapply(.obs, .ahRec, evid = 0)))
     .ev <- .ev[order(.ev$time), ]
-    .prm <- c("cl", "v", dose)
+    .prm <- c(.slot[slots + 1], dose)
     .n <- length(.prm)
     .sums <- function(p) {
-      thirdHostArm(rxode2::.rxode2ptrs(), 1L, 0L, p[c("cl", "v")], c(0L, 1L, .lane[dose]), c(0, 0, p[dose]))
+      .val <- c(numeric(length(slots)), p[dose])
+      thirdHostArm(rxode2::.rxode2ptrs(), 1L + two, as.integer(two), p[.slot], .lanes, .val)
       on.exit(thirdHostDisarm())
       .solve(.ml, p, .ev, maxSS)
       .r <- thirdHostDisarm()
       on.exit()
-      expect_identical(.r$why, 0L)
+      expect_identical(.r$why, why)
       .r$S
     }
     # the entries of derivative orders 1 to 3, highest lane first
@@ -112,6 +135,9 @@
       1 + .n + .n * (.n + 1) / 2 + (.o[1] - 1) * .o[1] * (.o[1] + 1) / 6 + .o[2] * (.o[2] - 1) / 2 + .o[3]
     }
     .s <- .sums(.p)
+    if (why != 0L) {
+      return(invisible())
+    }
     .total <- function(p) sum(.solve(.mo, p, .ev, maxSS)$cp)
     expect_equal(.s[1], .total(.p), tolerance = 1e-7)
     for (.j in seq_len(.n)) {

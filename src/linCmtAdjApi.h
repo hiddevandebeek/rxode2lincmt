@@ -51,7 +51,9 @@ typedef struct {
   int nW;
   const double *w;         /* [l][obs] */
   double *out;             /* [l][.] */
-  int why;                 /* as in linCmtAdjArgs; 6: two rates of the disposition (nearly) coincide */
+  int why;                 /* as in linCmtAdjObsArgs (never 5); 6 also: two rates of the disposition, or one of them and
+                              k21 or k31 with peripheral amounts in use, within 1 % of each other; a rate of 0; a
+                              dur() of 0 among the lanes, or a modeled dur() at f() = 0; a result that is not finite */
   /* dose parameters as lanes behind the slots, as in linCmtAdjObsArgs; at most 15 lanes with them */
   const double *laneVal;
   int order;               /* 3, or 2: out has no third derivatives (sums of single observations are then cheap) */

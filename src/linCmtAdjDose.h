@@ -65,6 +65,7 @@ namespace lck {
     double t2[4][4] = {{0.0}};                          // second derivatives of the time (d, drop linear), n <= 4
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
     bool drops = false;                                 // any drop
+    bool zeroDur = false;                               // a modeled infusion of length 0 (DoseRec::ZERO_DUR)
     int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central; STILL)
   };
   enum { STILL = 4 };                                   // nothing flows
@@ -352,6 +353,7 @@ namespace lck {
     void zeroDur(DoseEv& e, const double *wc, const double *d1) const {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
       const double half[4] = {0.0, 1.0, 0.0, relative ? 0.0 : 0.5};
+      e.zeroDur = true;
       lanes(e, wc, half, nullptr, d1, none);
     }
     // the end of the infusion r.on started

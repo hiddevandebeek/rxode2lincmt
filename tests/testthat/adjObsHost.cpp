@@ -100,6 +100,12 @@ void thirdHostArm(SEXP ptrs, int ncmt_, int oral_, std::vector<double> th_, std:
   ncmt = ncmt_; oral = oral_; th = th_; lane = lane_; val = val_; why = -1;
   rxode2LinCmtAdjArm(cb3, NULL);
 }
+// the layout number of the entry, and the one of the struct above
+// [[Rcpp::export]]
+std::vector<int> thirdHostLayout() {
+  typedef int (*layout_f)(void);
+  return {((layout_f) R_GetCCallable("rxode2lincmt", "linCmtThirdLayout"))(), 2000 + (int)sizeof(linCmtThirdArgs)};
+}
 // [[Rcpp::export]]
 Rcpp::List thirdHostDisarm() {
   rxode2LinCmtAdjArm(NULL, NULL);

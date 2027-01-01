@@ -64,7 +64,7 @@
 
 .dirsOde <- function(cmd) paste(c("d/dt(central)=-cl/v*central", "cp=central/v", cmd), collapse = "\n")
 
-test_that("alag() that differs between the doses: exact, NA with a covariate step inside the lag window", {
+test_that("alag() that differs between the doses: exact, also with a covariate step inside the lag window", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
   skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
@@ -75,8 +75,10 @@ test_that("alag() that differs between the doses: exact, NA with a covariate ste
   p <- c(cl = 0.4, v = 3, e1 = -0.7, e2 = -0.4, bl = 0.25)
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 6, c(0.3, 0.8)))
   expect_true(all(er < 1e-5))
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
+  # the dose lands where WT is another one than at its record, which alag() was read with (#86)
   er <- .dirsCompare(linMod, odeMod, c("e1", "e2", "bl"), p, .dirsEvents(0, 0.1, c(0.3, 0.8)))
-  expect_true(all(is.na(er)))
+  expect_true(all(er < 1e-5))
 })
 
 test_that("modeled dur(): NA once a data record of the running infusion has another derivative", {
@@ -96,10 +98,10 @@ test_that("modeled dur(): NA once a data record of the running infusion has anot
   expect_true(all(is.na(z)))
 })
 
-test_that("alag() at a fixed infusion whose stop reads another covariate than its start: NA from the stop on", {
+test_that("alag() at a fixed infusion whose stop reads another covariate than its start", {
   skip_on_cran()
   skip_if_not_installed("rxode2")
-  skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
+  skip_if_not("doseCov" %in% .linCmtCapabilities(), "needs an rxode2 that gives the weights where it reads")
   cmd <- "alag(central)=exp(-0.7+bl*WT)"
   m <- .rx("rxode2")(.dirsLin(1, "exp(-0.7+bl*WT)*WT", cmd))
   p <- c(cl = 0.4, v = 3, bl = 0.25)
@@ -107,10 +109,22 @@ test_that("alag() at a fixed infusion whose stop reads another covariate than it
   for (wt in list(c(0.8, 0.8, 0.8, 0.3), c(0.8, 0.5, 0.1, -0.7), c(0.8, 0.5, 0.8, 0.8))) {
     e <- data.frame(time = c(0, 1, 1.7, 3), evid = c(1, 0, 0, 0), amt = c(75, 0, 0, 0), rate = c(50, 0, 0, 0), WT = wt)
     e$cmt <- "central"
-    if (wt[2L] == 0.8) {
-      expect_lt(.dirsCompare(m, .rx("rxode2")(.dirsOde(cmd)), "bl", p, e), 1e-5)
-    } else {
-      expect_equal(is.na(.drRun(m, p, e)$s1), c(FALSE, FALSE, TRUE))
-    }
+    expect_lt(.dirsCompare(m, .rx("rxode2")(.dirsOde(cmd)), "bl", p, e), 1e-5)
+  }
+})
+
+test_that("a steady-state infusion whose stop has another covariate than its start: right or NA", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("doseDirs" %in% .linCmtCapabilities(), "needs an rxode2 with the weighted dose reads")
+  cmd <- "alag(central)=exp(e1+0.5*WT)"
+  m <- .dirsLin(1, "exp(e1+0.5*WT)", cmd)
+  # with a weight beside a call that solves, rxode2 gives none where it reads alag()
+  .both <- sub("cp=", "cp=0*linCmtB(rx__PTR__, t, 0, 1, 0, -37, -18, 1, cl, v, 0, 0, 0, 0, 0.0)+", m, fixed = TRUE)
+  e <- data.frame(time = c(1, 1, 1.2, 6, 9), evid = c(1, 0, 0, 0, 0), amt = c(20, 0, 0, 0, 0), rate = c(20, 0, 0, 0, 0))
+  e[c("ss", "ii", "cmt", "WT")] <- list(c(1, 0, 0, 0, 0), c(12, 0, 0, 0, 0), "central", c(0.4, 0.4, 0.7, 0.7, 0.7))
+  for (x in c(m, .both)) {
+    z <- .dirsCompare(.rx("rxode2")(x), .rx("rxode2")(.dirsOde(cmd)), "e1", c(cl = 0.4, v = 3, e1 = -0.7), e)
+    expect_true(all(is.na(z) | z < 1e-5))
   }
 })

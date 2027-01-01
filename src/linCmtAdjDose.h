@@ -35,6 +35,12 @@ namespace lck {
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
   };
+  // does a record of the type move with the parameter of that kind?
+  inline bool doseUses(int type, int kind) {
+    if (kind == DOSE_RATE) return type == DoseRec::MODEL_RATE;
+    if (kind == DOSE_DUR) return type == DoseRec::MODEL_DUR || type == DoseRec::ZERO_DUR;
+    return true;
+  }
   // What r does to the amount x of its compartment, x+ = keep x + d, given its f(): linear in f, for any number type
   template <class T> void doseMap(const DoseRec& r, const T& f, T& keep, T& d) {
     keep = T(1.0); d = T(0.0);
@@ -184,7 +190,7 @@ namespace lck {
   // o: the coordinates of an amount vector X (flow, hold, drop, add1, amount, axpy); T: its derivatives in the m lanes.
   // A turned-off compartment does not flow, and the others see it empty (hold() zeroes its coordinates).
   // One set of parameters serves both sides: a covariate changes them at a time of the data (rxode2 keeps the data time
-  // of a lagged dose as a record), never at the moving time of an event.
+  // of a lagged dose as a record), never at the moving time of an event, unless nonmem = TRUE (linCmtFwdTurned()).
   template <class X, class Ops> X flowOff(const Ops& o, X x, const double *b, int off) {
     if (off) o.hold(off, x);
     X f = o.flow(x, b);
@@ -453,13 +459,18 @@ namespace lck {
       for (int k = 0; k < 4; ++k)
         std::copy(p + k * DOSE_DIRS, p + k * DOSE_DIRS + nz, w.begin() + (size_t)(4 * cmt + k) * nz);
     }
+    // those of alag() for the stop of the infusion that record `on` started, p[direction]: read for the stop itself
+    void stopLag(int on, const double *p) {
+      if (inf[on].on) std::copy(p, p + nz, inf[on].w.begin() + (size_t)DOSE_LAG * nz);
+    }
     double weight(int cmt, int kind, int z) const { return weightsOf(cmt)[(size_t)kind * nz + z]; }
     // rxode2 re-reads a modeled rate() or dur() at each data record while the infusion runs (rxode2#1586), this list
     // keeps the start's.  p: the weights of such a record, as weights() takes them, all compartments.  true: they
-    // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal
-    bool rereads(const double *p) const {
+    // differ from those of a running infusion, so its derivatives are not the solve's, even where the rates are equal.
+    // have: the kinds p knows, a bit each
+    bool rereads(const double *p, int have = 15) const {
       for (const Inf& f : inf) {
-        if (!f.on || f.reread < 0) continue;
+        if (!f.on || f.reread < 0 || (have & (1 << f.reread)) == 0) continue;
         const double *a = f.w.data() + (size_t)f.reread * nz, *b = p + (size_t)(4 * f.cmt + f.reread) * DOSE_DIRS;
         if (!std::equal(a, a + nz, b)) return true;
       }

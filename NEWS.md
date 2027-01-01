@@ -83,11 +83,31 @@
   The derivative of a parameter may differ between the doses (a covariate or an
   occasion on `alag()`, an additive term): `linCmtB(which1 = -37)` with a
   negative `which2` gives it on each record, and `-16` then reads by direction.
-  It is `NA` where the row on which the dose acts reads other covariates than
-  the dose record, and while a modeled `rate()` or `dur()` infusion runs over a
-  record that changes its value or derivative.  `.linCmtCapabilities()` tells
-  whether the installed rxode2 has what this needs (`"doseSens"`, `"doseDirs"`)
-  (#58).
+  It is `NA` while a modeled `rate()` or `dur()` infusion runs over a record that
+  changes its value or derivative.  `.linCmtCapabilities()` tells whether the
+  installed rxode2 has what this needs (`"doseSens"`, `"doseDirs"`) (#58).
+
+- The weights of `linCmtB(which1 = -37)` are taken where rxode2 reads `f()`,
+  `alag()`, `rate()` and `dur()`, so they have the covariates of that read.  A
+  covariate that changes between a dose record and the arrival of its dose, or
+  the stop of its infusion, no longer makes `which1 = -16` `NA`, except
+  where the stop of an infusion of a fixed duration reads another `f()` than its
+  start.  It needs an rxode2 that runs these calls there (`"doseCov"` in
+  `.linCmtCapabilities()`) (#86).
+
+- The derivatives by a dose parameter are `NA` where the clearance, a volume or
+  `ka` changes at a time that moves with `alag()`, such as a lagged dose with
+  `nonmem = TRUE`; they missed that the change moves with the dose.  They are
+  also `NA` after a lagged `ss = 2` dose that ends a running infusion with
+  `ssAtDoseTime = FALSE` (#86).
+
+- The derivatives by a dose parameter were wrong when an `mtime()` was the first
+  time after the first dose, and at the record after an `mtime()` that the
+  states move; from there on they are now `NA` (#86).
+
+- The derivatives at the row of a steady-state dose with a modeled `rate()` were
+  wrong with `nonmem = TRUE` when the next record gives another rate; they are
+  now `NA` (#86).
 
 - The depot and central compartments can be turned off (`evid = 2`, negative
   `cmt`): the amount (0, or a constant initial amount) is held and the other

@@ -55,7 +55,10 @@
 
 - `linCmtThird()` returns weighted sums of the concentration with their
   derivatives to the third order (`order = 2`: to the second), from the same tape
-  and dosing records as `linCmtAdjObs()` (#64).
+  and dosing records as `linCmtAdjObs()` (#64).  A subject with an observation
+  exactly at a dose, a start or a stop that moves with an estimated `f()`,
+  `alag()`, `rate()` or `dur()` is refused (`why = 7`): the derivatives jump
+  there (#84).
 
 - `linCmtB()` `which1 = -9`, and with it the other reads by compartment, is
   right after a steady state that rxode2 iterates (beside a `d/dt()`), and on

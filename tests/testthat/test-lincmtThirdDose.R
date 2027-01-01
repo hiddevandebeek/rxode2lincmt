@@ -154,3 +154,42 @@ test_that("nothing is left of an infusion behind a reset, whatever ran before it
   expect_lt(max(abs(.run(.w))), 1e-12)
   expect_gt(max(abs(.run(replace(0 * .w, .s$obs[1], 1)))), 1)
 })
+
+test_that("an observation at the time of an event that moves with a lane is refused", {
+  .th <- .dth(2, 1)
+  # bolus into the depot at 0.35 and 4.35 (f, alag); an infusion into central from 2.25 to 4.35 (f, alag, rate, dur)
+  .rec <- list(.drec(0, "bolus", 0, 100), .drec(2, "modelDur", 1, 60), .drec(4, "bolus", 0, 50))
+  .run <- function(obs, kinds, w = rep(1, length(obs)), rec = .rec, order = 3L) {
+    .s <- .dseq(rec, .dval, obs)
+    .val <- .dval[cbind(kinds %/% 4 + 1, kinds %% 4 + 1)]
+    .w <- replace(numeric(length(.s$dt)), .s$obs, w)
+    .lcThirdDose(2, 1, .th, c(0:4, 7 + kinds), c(.th, .val), .s$ev, .s$dt, .w, order)
+  }
+  .lag <- 1
+  .lagCentral <- 5
+  .dur <- 7
+  for (.order in 2:3) {
+    expect_null(.run(c(1, 4.35, 8), .lag, order = .order))
+    expect_null(.run(c(1, 2.25, 8), .lagCentral, order = .order))
+    expect_null(.run(c(1, 4.35, 8), .dur, order = .order))
+  }
+  # to rounding
+  expect_null(.run(c(1, 4.35 * (1 - 1e-15), 8), .lag))
+  expect_null(.run(c(1, 4.35 * (1 + 1e-15), 8), .lag))
+  expect_type(.run(c(1, 4.35 + 1e-6, 8), .lag), "double")
+  # one without a weight, and events that stay where they are
+  expect_type(.run(c(1, 4.35, 8), .lag, w = c(1, 0, 1)), "double")
+  expect_type(.run(c(1, 2.25, 8), .dur), "double")
+  expect_type(.run(c(1, 4.35, 8), 0, rec = .rec[c(1, 3)]), "double")
+  # the stop of an infusion of a given rate moves with f()
+  .fixed <- list(.drec(0, "fixedRate", 0, 15, 3))
+  .stop <- .dval[1, 2] + 3 * .dval[1, 1]
+  expect_null(.run(c(1, .stop, 8), 0, rec = .fixed))
+  expect_type(.run(c(.dval[1, 2], 1, 8), 0, rec = .fixed), "double")
+  # the observation behind the event: a step of no length after it
+  .ev <- cbind(c(0, 1), 0, 0, c(100, 50), 0, -1)
+  .both <- function(w) .lcThirdDose(2, 1, .th, c(0:4, 8), c(.th, 0.35), .ev, c(4, 0, 2), w)
+  expect_null(.both(c(0, 1, 1)))
+  expect_null(.both(c(1, 0, 1)))
+  expect_type(.both(c(0, 0, 1)), "double")
+})

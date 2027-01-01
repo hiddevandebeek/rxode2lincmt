@@ -75,3 +75,28 @@ test_that("what linCmtThird() does not follow is refused", {
   # slots that are not those of the solve
   .third(.tvDose(0), dose = "F", th = c(1.01, 1), why = 6L)
 })
+
+test_that("an observation at the time of a dose, a start or a stop that moves with a lane is refused", {
+  .third <- .ahChecker(TRUE)
+  # the observations are at 0.9, 2.45, 3.1, 4.7, 7.6 and 9.1
+  .at <- function(time, rate = 0) list(.ahRec(0, 1, 40), .ahRec(time, 1, 60, rate = rate))
+  .third(.at(2.6), dose = "LAG", why = 7L)
+  .third(.at(2.4, -2), dose = "DUR", why = 7L)
+  .third(.at(2.7, 30), dose = "F", par = c(F = 1), why = 7L)
+  # the last observation, the dose at its time or behind it by rounding
+  .third(.at(8.6), dose = "LAG", why = 7L)
+  .third(.at(8.6), dose = "LAG", par = c(LAG = 0.5 + 4e-15), why = 7L)
+  # doses and starts that stay where they are
+  .third(.at(3.1), dose = "F")
+  .third(.at(3.1, -2), dose = "DUR")
+  for (.s in 1:2) {
+    .ss <- function(time, rate = 0, amt = 60, ii = 3) {
+      list(.ahRec(0, 1, 40), .ahRec(time, 1, amt, rate = rate, ii = ii, ss = .s))
+    }
+    .third(.ss(3.1), dose = "LAG", par = c(LAG = 0), why = 7L)
+    .third(.ss(2.6), dose = "LAG", why = 7L)
+    .third(.ss(6.8, -2), dose = "DUR", why = 7L)
+    # a constant infusion
+    .third(.ss(2.6, 9, 0, 0), dose = "LAG", why = 7L)
+  }
+})

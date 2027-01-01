@@ -90,6 +90,43 @@ namespace lck {
     return false;
   }
 
+  // Two times of q that are one: rounding apart, as in DoseBuild::isDue()
+  inline bool thirdSameTime(double a, double b) { return std::fabs(a - b) <= 1e-10 * (1.0 + std::fabs(a)); }
+  // does e move in time with a lane, and change anything when it acts?
+  inline bool thirdMoves(const DoseEv& e, const DoseSeq& q) {
+    const auto set = [](double u) { return u != 0.0; };
+    if (std::none_of(e.t1, e.t1 + e.n, set)) return false;
+    if (e.d != 0.0 || e.drops || e.off0 != e.off1) return true;
+    if (std::any_of(e.d1, e.d1 + e.n, set) || std::any_of(e.m1, e.m1 + e.n, set)) return true;
+    const double *b = q.rate(e.b0);
+    return !std::equal(b, b + q.width(), q.rate(e.b1));
+  }
+  // does an event of step a, or the steady state before it, move?
+  inline bool thirdMoves(const DoseSeg& a, const DoseSeq& q) {
+    if (a.ss >= 0 && q.ss[a.ss].arrive >= 0 && thirdMoves(q.ev[q.ss[a.ss].arrive], q)) return true;
+    return std::any_of(q.ev.begin() + a.e0, q.ev.begin() + a.e1, [&](const DoseEv& e) { return thirdMoves(e, q); });
+  }
+  // Is an observation with a weight (w: [l][obs]) at the time of an event that moves with a lane?  The concentration
+  // has another derivative on either side of it, and the order of the two at one time is that of the records only.
+  // at [obs]: its step, -1: before the first
+  inline bool thirdTied(const DoseSeq& q, const std::vector<int>& at, const double *w, int nW) {
+    const size_t nObs = at.size();
+    std::vector<double> end(1, 0.0), move;     // the time after every step (before the first); of the moving events
+    for (const DoseSeg& a : q.seg) {
+      if (thirdMoves(a, q)) move.push_back(end.back());
+      end.push_back(end.back() + a.dt);
+    }
+    size_t m = 0;
+    for (size_t o = 0; o < nObs; ++o) {
+      bool used = false;
+      for (int l = 0; l < nW; ++l) used = used || w[l * nObs + o] != 0.0;
+      const double t = end[at[o] + 1];
+      while (m < move.size() && move[m] < t && !thirdSameTime(t, move[m])) ++m;
+      if (used && m < move.size() && thirdSameTime(t, move[m])) return true;
+    }
+    return false;
+  }
+
   // the events, steady states and steps of q in order; obs(o) after the step of every observation o
   template <class Run> void thirdStep(Run& r, const DoseSeq& q, const DoseSeg& a) {
     for (int e = a.e0; e < a.e1; ++e) r.jump(q.ev[e], q);

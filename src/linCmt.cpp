@@ -5986,11 +5986,20 @@ static bool linCmtObsRowsOk(rx_solving_options_ind *ind, const int *obsRow, int 
 template <class Args> static bool linCmtDoseLanes(const Args *a) {
   return a->nLane > 0 && a->lane && a->lane[a->nLane - 1] >= lck::LANE_DOSE;
 }
+// the sorted position behind the last record at the time of the one at `at` (to rounding)
+static int linCmtTimeEnd(rx_solving_options_ind *ind, int at) {
+  const int n = _lcIndNAllTimes != NULL ? _lcIndNAllTimes(ind) : 0;
+  const double t = linCmtTime(ind, IND(ind, ix)[at]);
+  int end = at + 1;
+  while (end < n && linCmtTime(ind, IND(ind, ix)[end]) - t <= 1e-10 * (1.0 + std::fabs(t))) ++end;
+  return end;
+}
 // A sweep (run, linCmtAdjHook.cpp) over the subject's tape: 1 ok, 0 with a->why set.  With dose parameters the dosing
-// records come apart, up to the last observation.
+// records come apart, up to the last observation (ties: and those behind it at its time).
 template <class Args>
 static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
-                         int (*run)(const void *, int, const lck::DoseRec *, int, const lck::SsDose *, Args *)) {
+                         int (*run)(const void *, int, const lck::DoseRec *, int, const lck::SsDose *, Args *),
+                         bool ties = false) {
   a->why = 1;
   const int m = a->ncmt + a->oral;
   if (m < 1 || m > lck::TAPE_N || (a->oral & ~1) != 0 || !linCmtObsRowsOk(ind, a->obsRow, a->nObs)) return 0;
@@ -6007,7 +6016,8 @@ static int linCmtTapeRun(rx_solving_options_ind *ind, Args *a,
   if (a->why == 4 || wsp.tape.empty()) return 0;
   LinCmtDoseList l;
   l.ind = ind;
-  if (!linCmtFwdAll(l, wsp, op, m, a->oral, a->obsRow[a->nObs - 1])) { a->why = 4; return 0; }
+  const int last = a->obsRow[a->nObs - 1];
+  if (!linCmtFwdAll(l, wsp, op, m, a->oral, ties ? linCmtTimeEnd(ind, last) : last)) { a->why = 4; return 0; }
   l.rec.reserve(1);  // never NULL: that is the sweep without dose parameters
   return run(wsp.tape.data(), (int)wsp.tape.size(), l.rec.data(), (int)l.rec.size(),
              l.ss.data(), a);
@@ -6021,6 +6031,6 @@ extern "C" int linCmtAdjObsLayout(void) { return LINCMT_ADJ_OBS_LAYOUT; }
 extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss,
                                linCmtThirdArgs *a);
 extern "C" int linCmtThird(rx_solving_options_ind *ind, linCmtThirdArgs *a) {
-  return linCmtTapeRun(ind, a, linCmtThirdTape);
+  return linCmtTapeRun(ind, a, linCmtThirdTape, true);
 }
 extern "C" int linCmtThirdLayout(void) { return LINCMT_THIRD_LAYOUT; }

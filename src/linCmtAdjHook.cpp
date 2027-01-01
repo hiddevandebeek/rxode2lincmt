@@ -307,6 +307,13 @@ namespace {
       }
       return obs(INT_MAX) ? 0 : 1;
     }
+    // what else is at the time of the last observation: no observation reads it
+    void behind() {
+      const size_t n = q.ev.size();
+      due();
+      while (e < nEv) one(ev[e++]);
+      if (q.ev.size() > n) step(0.0, NAN);
+    }
   };
   // the model of a call; its slots are the first mk lanes
   template <class Args> lck::AdjIn modelIn(const Args *a, int mk) {
@@ -318,9 +325,10 @@ namespace {
   }
   // run(in, q, row, end) over the tape as events and steps; the reason when refused.  ev NULL: only slots among the
   // lanes, the doses of the rows are the amounts the solve added; else the dosing records apart, with their lanes
+  // (behind: also those after the last observation)
   template <class Args, class Run>
   int overTape(const void *rows, int nt, const lck::DoseRec *ev, int nEv, const lck::SsDose *ss, const Args *a,
-               Run run) {
+               Run run, bool behind = false) {
     const lck::TapeRow *tr = (const lck::TapeRow*)rows;
     if (nt < 1 || a->nObs < 1 || !a->obsRow || !a->lane || !modelOk(a)) return 1;
     if (ev != nullptr) {
@@ -330,6 +338,7 @@ namespace {
       lck::DoseBuild b(q, a->oral, a->lane, a->laneVal, a->nLane);
       DoseMerge m{a->obsRow, a->nObs, ev, nEv, 0, 0, ss, q, b, std::vector<int>(a->nObs), {}, {}};
       const int bad = m.tape(tr, nt, a->oral);
+      if (bad == 0 && behind) m.behind();
       return bad != 0 ? bad : run(modelIn(a, mk), q, m.row, m.end.data());
     }
     static thread_local std::vector<lck::Rec> rec;  // kept between subjects
@@ -440,6 +449,7 @@ namespace {
     double lam[3], ka;
     if (!intervalsOk(q)) return 4;
     if (!lck::thirdRates(in, lam, ka)) return 6;
+    if (q.m > q.mk && lck::thirdTied(q, row, a->w, a->nW)) return 7;
     const bool kaSlot = in.oral && std::count(in.lane, in.lane + in.nLane, 2 * in.ncmt) > 0;
     lck::ThirdRun run(in, lam, ka, kaSlot, rows);
     const lck::Ser3Alg alg(q.m, a->order);
@@ -464,7 +474,7 @@ extern "C" int linCmtThirdTape(const void *rows, int nt, const lck::DoseRec *ev,
   const auto run = [a](const lck::AdjIn& in, const lck::DoseSeq& q, const std::vector<int>& row, const double *end) {
     return thirdRun(in, q, row, end, a);
   };
-  a->why = overTape(rows, nt, ev, nEv, ss, a, run);
+  a->why = overTape(rows, nt, ev, nEv, ss, a, run, true);
   return a->why == 0;
 }
 

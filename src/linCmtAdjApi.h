@@ -51,7 +51,16 @@ typedef struct {
   int nW;
   const double *w;         /* [l][obs] */
   double *out;             /* [l][.] */
-  int why;                 /* as in linCmtAdjArgs; 6: two rates of the disposition (nearly) coincide */
+  int why;                 /* 0 ok; 1 bad arguments (also a lane twice); 3 no tape; 4 an event or dose the run does not
+                              follow; 6 the dosing records do not give the amounts of the solve (looked at with dose
+                              lanes only: th must be that of the whole solve), or no series here: two rates of the
+                              disposition, or one of them and k21 or k31 with peripheral amounts in use, within 1 % of
+                              each other; a rate that is complex or not above 0; a dur() of 0 among the lanes; an
+                              estimated f() of 0 on a fixed rate or a modeled dur() (4 for these at a steady state);
+                              a result that is not finite;
+                              7 an observation with a weight at the time (to rounding) of a dose, a start or a stop that
+                              moves with a dose lane: the derivatives jump there, and which side the record order takes
+                              is not that of a model of ODEs */
   /* dose parameters as lanes behind the slots, as in linCmtAdjObsArgs; at most 15 lanes with them */
   const double *laneVal;
   int order;               /* 3, or 2: out has no third derivatives (sums of single observations are then cheap) */

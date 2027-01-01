@@ -34,6 +34,7 @@ namespace lck {
     double amt, rate;
     int on;
     double f = NAN;                                     // the f() the solve applied to it (NaN: not told)
+    double time = NAN;                                  // when the solve has it (NaN: not told)
   };
   // does a record of the type move with the parameter of that kind?
   inline bool doseUses(int type, int kind) {
@@ -62,8 +63,11 @@ namespace lck {
     bool lagged = false, constant = false, adds = false;
     int reps = 0;                                       // > 0: the solve stopped after that many intervals
   };
+  // two times that are one but for rounding
+  inline bool sameTime(double a, double b) { return std::fabs(a - b) <= 1e-10 * (1.0 + std::fabs(a)); }
   struct DoseEv {
     int cmt = 0, n = 0, rec = -1;                       // rec: DoseRec::at
+    double time = 0.0;                                  // on the solve's clock (DoseBuild::tell())
     int lane[DOSE_DIRS] = {0};                          // the lanes that move this event
     double d = 0.0, drop[4] = {0.0, 0.0, 0.0, 0.0};
     // first derivatives: time, d and the kept share 1 - drop
@@ -71,6 +75,8 @@ namespace lck {
     double t2[4][4] = {{0.0}};                          // second derivatives of the time (d, drop linear), n <= 4
     int b0 = 0, b1 = 0;                                 // the rates before and after (DoseSeq::rate)
     bool drops = false;                                 // any drop
+    bool zeroDur = false;                               // a modeled infusion of length 0 (DoseRec::ZERO_DUR)
+    int idle = 0;                                       // no infusion runs behind it (bit 0 into the depot, 1 central)
     int off0 = 0, off1 = 0;                             // turned off before and after (bit 0 depot, 1 central; STILL)
   };
   enum { STILL = 4 };                                   // nothing flows
@@ -236,6 +242,7 @@ namespace lck {
     std::vector<Inf> inf;                               // per record: the infusion it started
     int cur = 0;                                        // the running rates
     double clock = 0.0;
+    double shift = 0.0;                                 // the solve's clock less this one (tell())
     int held = 0;                                       // turned-off compartments (DoseEv::off0)
     bool modeled = false;                               // was there an infusion with a modeled rate() or dur()?
     int first = 0, ssNext = -1;                         // of the next step: its first event, its steady state
@@ -345,6 +352,11 @@ namespace lck {
     void off(int cmt) {                                 // the infusions into cmt (-1: all) end without a stop
       for (Inf& f : inf) if (f.on && (cmt < 0 || f.cmt == cmt)) { addRate(f, -f.n); f.on = false; }
     }
+    int idle() const {
+      int bits = 3;
+      for (const Inf& f : inf) if (f.on) bits &= oral && f.cmt == 0 ? ~1 : ~2;
+      return bits;
+    }
     // the compartments on and off after record r
     void turn(const DoseRec& r) {
       if (r.type == DoseRec::OFF) held |= bit(r.cmt);
@@ -362,6 +374,7 @@ namespace lck {
     void zeroDur(DoseEv& e, const double *wc, const double *d1) const {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0};
       const double half[4] = {0.0, 1.0, 0.0, relative ? 0.0 : 0.5};
+      e.zeroDur = true;
       lanes(e, wc, half, nullptr, d1, none);
     }
     // the stop of an infusion that was read again
@@ -529,6 +542,9 @@ namespace lck {
       addRate(f, 1.0);
     }
     double now() const { return clock; }
+    // The next record is at the time t of the solve (NaN: not told).  The steps alone do not give it: the tape has no
+    // row for the interval up to a record that leaves nothing of the amounts
+    void tell(double t) { if (!std::isnan(t)) shift = t - clock; }
     const double *rateNow() const { return q.rate(cur); }
     // The steady state p of a record: what is there goes unless p adds to it, the infusions end with their stops, and
     // the periodic state comes in (DoseSs, at the next step).  A constant infusion's arrives at the lagged time of its
@@ -539,7 +555,7 @@ namespace lck {
       applied(p.r);
       DoseSs k;
       DoseEv e;
-      e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
+      e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held; e.time = clock + shift;
       k.depot = oral && cmt == 0 && (held & 2);
       k.reps = p.reps;
       k.replaces = p.reps > 0 && !p.adds;
@@ -549,7 +565,7 @@ namespace lck {
       due.erase(std::remove_if(due.begin(), due.end(),
                                [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());
       held &= ~bit(cmt);
-      e.b1 = cur; e.off1 = held;
+      e.b1 = cur; e.off1 = held; e.idle = idle();
       if (p.constant) lanes(e, weightsOf(cmt), lag, nullptr, none, none);
       q.ev.push_back(e);
       step(0.0);
@@ -596,7 +612,7 @@ namespace lck {
       static const double none[4] = {0.0, 0.0, 0.0, 0.0}, lag[4] = {0.0, 1.0, 0.0, 0.0};
       applied(r);
       DoseEv e;
-      e.cmt = r.cmt; e.rec = r.at; e.b0 = cur; e.off0 = held;
+      e.cmt = r.cmt; e.rec = r.at; e.b0 = cur; e.off0 = held; e.time = clock + shift;
       const double *wc = weightsOf(r.cmt);
       turn(r);
       e.off1 = held;
@@ -624,7 +640,7 @@ namespace lck {
       }
       inf.push_back(r.type >= DoseRec::FIXED_RATE && r.type < DoseRec::STOP ? f : Inf());
       kind.push_back(r.type);
-      e.b1 = cur;
+      e.b1 = cur; e.idle = idle();
       for (double x : e.drop) e.drops = e.drops || x != 0.0;
       q.ev.push_back(e);
     }

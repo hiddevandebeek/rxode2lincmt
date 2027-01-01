@@ -90,6 +90,13 @@ static int cb3(rx_solving_options_ind *ind, int id, void *ctx) {
   a.nW = 1; a.w = w.data(); a.out = sums.data(); a.order = 3;
   third(ind, &a);
   why = a.why;
+  // the second order alone gives the same numbers
+  std::vector<double> two(1 + m + m * (m + 1) / 2);
+  a.order = 2; a.out = two.data();
+  third(ind, &a);
+  if (a.why != why) why = -2;
+  for (size_t i = 0; why == 0 && i < two.size(); ++i)
+    if (std::fabs(two[i] - sums[i]) > 1e-10 * (std::fabs(sums[i]) + 1e-6)) why = -3;
   return 0;
 }
 // [[Rcpp::export]]
@@ -99,6 +106,12 @@ void thirdHostArm(SEXP ptrs, int ncmt_, int oral_, std::vector<double> th_, std:
   third = (third_f) R_GetCCallable("rxode2lincmt", "linCmtThird");
   ncmt = ncmt_; oral = oral_; th = th_; lane = lane_; val = val_; why = -1;
   rxode2LinCmtAdjArm(cb3, NULL);
+}
+// the layout number of the entry, and the one of the struct above
+// [[Rcpp::export]]
+std::vector<int> thirdHostLayout() {
+  typedef int (*layout_f)(void);
+  return {((layout_f) R_GetCCallable("rxode2lincmt", "linCmtThirdLayout"))(), 2000 + (int)sizeof(linCmtThirdArgs)};
 }
 // [[Rcpp::export]]
 Rcpp::List thirdHostDisarm() {

@@ -3110,6 +3110,17 @@ static inline void linCmtBcarryEvent(rx_solving_options_ind *ind,
   if (idx <= 0) return;
   int kPrev = IND(ind, ix)[idx - 1];
   int wh, cmt, wh100, whI, wh0;
+  // an EVID0_OFF may have other records of its time behind it; emptying again changes nothing
+  for (int j = idx - 2; j >= 0 && getEvid(ind, IND(ind, ix)[j]) != 0; --j) {
+    const int raw = IND(ind, ix)[j];
+    getWh(getEvid(ind, raw), &wh, &cmt, &wh100, &whI, &wh0);
+    if (wh0 != EVID0_OFF) continue;
+    if (linCmtTime(ind, raw) != linCmtTime(ind, kPrev)) break;
+    const int c = cmt - OPT(op, linOffset);
+    if (c < 0 || c >= m) continue;
+    for (int p = 0; p < v.npair; ++p) v.at(c, p) = 0.0;
+    IND(ind, linCmtCarryVarying) = 2;
+  }
   getWh(getEvid(ind, kPrev), &wh, &cmt, &wh100, &whI, &wh0);
   if (wh0 == EVID0_OFF) whI = EVIDF_REPLACE;  // turned off: rxode2 empties the compartment
   if (whI != EVIDF_REPLACE && whI != EVIDF_MULT) return;

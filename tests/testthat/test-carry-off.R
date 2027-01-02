@@ -162,3 +162,39 @@ test_that("a steady state into central leaves a turned-off depot with its initia
     }
   }
 })
+
+test_that("the -5 carry empties a turned-off compartment with other records at that time behind it", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("compOff" %in% .linCmtCapabilities(), "needs an rxode2 that tells which compartments are off")
+  l <- function(w1, w2, x = 0, p = "cl, v") {
+    sprintf("linCmtB(rx__PTR__, t, 0, 1, 1, %d, %d, 1, %s, %s, 0, 0, 0, ka)", w1, w2, p, x)
+  }
+  pre <- "cl = 0.37*exp(e)*WT\nv = 2.7\nka = 1.2"
+  lin <- .rx("rxode2")(paste(
+    c(
+      pre,
+      paste0("cp = ", l(-1, -1)),
+      paste0("adv = ", l(-5, 0)),
+      sprintf("j%d = %s", 0:1, c(l(0, 0, p = "0, 0"), l(1, 0, p = "0, 0"))),
+      sprintf("p%d = %s", 0:1, c(l(-6, 2, p = "0, 0"), l(-6, 3, p = "0, 0"))),
+      sprintf("s%d = %s", 0:1, c(l(-7, 0, "cl*(j0 - p0)", "0, 0"), l(-7, 1, "cl*(j1 - p1)", "0, 0"))),
+      sprintf("u%d = %s", 0:1, c(l(-7, 2, "j0 - p0", "0, 0"), l(-7, 3, "j1 - p1", "0, 0"))),
+      "d = s1/v"
+    ),
+    collapse = "\n"
+  ))
+  ode <- .rx("rxode2")(paste0(pre, "\nd/dt(depot) = -ka*depot\nd/dt(central) = ka*depot - cl/v*central\ncp = central/v"))
+  rec <- function(time, evid = 0, amt = 0, cmt = "central") {
+    data.frame(time = time, evid = evid, amt = amt, cmt = cmt)
+  }
+  e <- rbind(rec(0, 1, 100, "depot"), rec(2, 2, cmt = "-central"), rec(2, 2, cmt = "depot"), rec(4, 2), rec(c(1, 3, 6, 9)))
+  e <- e[order(e$time), ]
+  e$WT <- seq(0.7, 1.4, length.out = nrow(e))
+  run <- function(m, eta) {
+    .rx("rxSolve")(m, c(e = eta), e, returnType = "data.frame", covsInterpolation = "nocb", atol = 1e-12,
+                   rtol = 1e-12, cores = 1L)
+  }
+  h <- 1e-4
+  expect_equal(run(lin, 0.2)$d, (run(ode, 0.2 + h)$cp - run(ode, 0.2 - h)$cp) / (2 * h), tolerance = 1e-5)
+})

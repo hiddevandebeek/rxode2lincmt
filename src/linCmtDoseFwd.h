@@ -353,6 +353,10 @@ static void linCmtFwdSs(LinCmtDoseFwd &d, const lck::SsDose &p, const LinCmtAmtO
     x.tail(d.m - d.oral).setZero();
     for (LinCmtDoseFwd::Vec &t : T) t.tail(d.m - d.oral).setZero();
   }
+  if (k.keep >= 0) {  // not part of the periodic state: what was there stays
+    x(k.keep) = k.replaces ? d.x(k.keep) : 0.0;
+    for (int l = 0; l < d.n; ++l) T[l](k.keep) = k.replaces ? d.T[l](k.keep) : 0.0;
+  }
   if (k.arrive >= 0) linCmtFwdJumps(d, k.arrive, k.arrive + 1, o, x, T);
   d.x = k.replaces ? x : LinCmtDoseFwd::Vec(d.x + x);
   for (int l = 0; l < d.n; ++l) d.T[l] = k.replaces ? T[l] : LinCmtDoseFwd::Vec(d.T[l] + T[l]);

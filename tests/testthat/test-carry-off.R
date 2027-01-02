@@ -142,3 +142,23 @@ test_that("a steady state with central off leaves nothing in the peripheral comp
     .coAsOde(lin, ode, e, inits = c(central = 7, peripheral1 = 5))
   }
 })
+
+test_that("a steady state into central leaves a turned-off depot with its initial amount", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("compOff" %in% .linCmtCapabilities(), "needs an rxode2 that tells which compartments are off")
+  pre <- "k = 0.1\nv = 3\nka = 0.5\ndepot(0) = 5"
+  lin <- .rx("rxode2")(paste0(pre, "\ncp = linCmt()"))
+  ode <- .rx("rxode2")(paste0(pre, "\nd/dt(depot) = -ka*depot\nd/dt(central) = ka*depot - k*central\ncp = central/v"))
+  for (ss in 1:2) {
+    for (back in c(4, 15)) {
+      e <- rbind(
+        .coRec(1, 2, cmt = "-depot"),
+        .coRec(3, 1, 100, ss, 12),
+        .coRec(c(2, 3.5, 5, 14, 16, 20, 30)),
+        .coRec(back, 2, cmt = "depot")
+      )
+      .coAsOde(lin, ode, e)
+    }
+  }
+})

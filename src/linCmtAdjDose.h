@@ -80,6 +80,7 @@ namespace lck {
     int c0 = 0, c1 = 0, arrive = -1;
     int reps = 0;
     bool replaces = false, constant = false, depot = false;  // depot: central is off, nothing but the depot
+    int keep = -1;  // the turned-off compartment that keeps its amount
   };
 
   struct DoseSeq {
@@ -395,10 +396,12 @@ namespace lck {
       DoseEv e;
       e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
       k.depot = oral && cmt == 0 && (held & 2);
+      k.keep = (oral && cmt != 0 && (held & 1)) ? 0 : -1;
       k.reps = p.reps;
       k.replaces = p.reps > 0 && !p.adds;
       e.drops = !p.adds && p.reps == 0;
       if (e.drops) std::fill(e.drop, e.drop + 4, 1.0);
+      if (k.keep >= 0) e.drop[k.keep] = 0.0;
       off(-1);
       due.erase(std::remove_if(due.begin(), due.end(),
                                [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());

@@ -896,7 +896,8 @@ namespace stan {
         const bool ok = type_ == linCmtSsBolus ? linCmtSteadyBolus<T>(dp, y)
                                                : linCmtSteadyInf<T>(dp, y);
         for (int i = 0; i < ncmt_ + oral0_; i++)
-          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(i == oral0_ ? linCmtHeldAt(i) : 0.0) : y[i];
+          ret(i) = !ok ? T(NA_REAL) : (off_ == lck::OFF_SS && i >= oral0_) ? T(i == oral0_ ? linCmtHeldAt(i) : 0.0)
+            : (i < oral0_ && (off_ & 1)) ? T(linCmtHeldAt(i)) : y[i];
       }
 
       // The state a solve of type_ ends in, whatever the number type.
@@ -1528,8 +1529,9 @@ namespace stan {
               etaPeriodic<jet2t>(dp, ss, d, ret);
             }
             etaStages<jet2t>(dp, ss.seq, ss.cmt, d, ret);
-            const bool depot = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off == lck::OFF_SS;
-            for (int i = oral0_; depot && i < ret.size(); i++) ret(i) = jet2t(0.0);
+            const int off = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off;
+            for (int i = oral0_; off == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
+            if (oral0_ && (off & 1)) ret(0) = jet2t(linCmtHeldAt(0));
           });
         });
         type_ = linCmtNormal;

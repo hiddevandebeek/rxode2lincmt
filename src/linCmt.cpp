@@ -42,13 +42,14 @@ extern "C" double linCmtB(rx_solve *rx, int id,
 #define isSameTime(xout, xp) (fabs((xout)-(xp)) <= 2.0*DBL_EPSILON*max2(fabs(xout),fabs(xp)))
 
 // The linCmt() compartments rxode2 has turned off (lck::Micro::off); with an rxode2 whose table does not give
-// ind->on, 0.  A steady state solve holds nothing: with central off it is lck::OFF_SS, where only the depot fills.
+// ind->on, 0.  In a steady state solve with central off it is lck::OFF_SS, where only the depot fills.
 static inline int linCmtOffMask(rx_solving_options_ind *ind, rx_solving_options *op, int oral0) {
   // oral0 is the model's: a call with another one is refused further down
   if (oral0 < 0 || oral0 > 1 || !LC_HAS(ind, on) || IND(ind, on) == NULL) return 0;
   const int *on = IND(ind, on) + OPT(op, linOffset);
   if (on[oral0] && (!oral0 || on[0])) return 0;  // nothing off, the usual record
-  if (IND(ind, linSS) != 0) return on[oral0] ? 0 : lck::OFF_SS;
+  // on[oral0] here: only the depot is off, and a dose into central leaves it held
+  if (IND(ind, linSS) != 0) return on[oral0] ? 1 : lck::OFF_SS;
   return (oral0 && !on[0] ? 1 : 0) | (on[oral0] ? 0 : 2);
 }
 
@@ -4386,6 +4387,7 @@ static bool linCmtBssSolve(stan::math::linCmtStan &lc, linCmtBind &wsp, rx_solvi
                            double *S1, double *S2, const double *S0 = NULL, const double *H0 = NULL) {
   if (idx >= (int)wsp.ssRec.size() || !linCmtBssClose(wsp.ssRec[idx], ind, op, idx)) return false;
   linCmtBind::ssRec_s &rec = wsp.ssRec[idx];
+  lc.held_ = linCmtHeld(op);
   rec.made = -1;
   double in = std::fabs(rec.ss.amt);  // what the doses bring in
   for (const lcSsSeq *c : {&rec.ss.cycle, &rec.ss.seq}) {

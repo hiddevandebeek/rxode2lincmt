@@ -1,7 +1,7 @@
 # The eta-space carry (linCmtB() which1 = -30 .. -38) beside dosing records that the stand-in solver of
 # test-etaCarry.R does not have, against differences of the same model written as ODEs: one eta on every parameter.
 
-.erModels <- function(nc, oral, eF) {
+.erModels <- function(nc, oral, eF, before = NULL, extra = NULL) {
   l <- function(w1, w2, p = c("0,0,0,0", "q,vp,0,0")[nc]) {
     sprintf(
       "linCmtB(rx__PTR__, t, 0, %d, %d, %d, %d, 1, cl, v, %s, %s)",
@@ -20,7 +20,7 @@
     vapply(names(slot), function(n) paste0("g", n, "=", l(-30, slot[n] * 16, sprintf("%s*%s,0,0,0", b[n], n))), ""),
     vapply(names(slot), function(n) paste0("h", n, "=", l(-31, slot[n] * 256, sprintf("(%s)^2*%s,0,0,0", b[n], n))), "")
   )
-  pre <- c("cl=0.37*exp(e)", "v=2.7*exp(0.3*e)", if (oral) "ka=1.2*exp(-0.5*e)")
+  pre <- c(before, "cl=0.37*exp(e)", "v=2.7*exp(0.3*e)", if (oral) "ka=1.2*exp(-0.5*e)")
   f <- if (eF) sprintf("f(%s)=exp(0.5*e)", if (oral) "depot" else "central")
   if (eF) {
     put <- c(put, paste0("gf=", l(-37, 0, "0.5*exp(0.5*e),0,0,0")), paste0("hf=", l(-38, 0, "0.25*exp(0.5*e),0,0,0")))
@@ -34,15 +34,15 @@
   read <- c(paste0("c1=", l(-33, 0)), paste0("c2=", l(-34, 0)))
   list(
     lin = .rx("rxode2")(paste(
-      c(pre, paste0("cp=", l(-1, -1)), f, put, paste0("a=", l(-32, 0)), read),
+      c(pre, paste0("cp=", l(-1, -1)), f, put, paste0("a=", l(-32, 0)), read, extra),
       collapse = "\n"
     )),
-    ode = .rx("rxode2")(paste(c(pre, ode, f), collapse = "\n"))
+    ode = .rx("rxode2")(paste(c(pre, ode, f, extra), collapse = "\n"))
   )
 }
 
-.erExpect <- function(e, nc, oral, eF = FALSE) {
-  m <- .erModels(nc, oral, eF)
+.erExpect <- function(e, nc, oral, eF = FALSE, pre = NULL, extra = NULL) {
+  m <- .erModels(nc, oral, eF, pre, extra)
   p <- c(q = 0.4, vp = 3, e = 0.1)
   z <- .erRun(m$lin, p, e)
   h <- 1e-3
@@ -216,5 +216,19 @@ test_that("the eta carry follows replace and multiply records of a compartment w
     for (nc in 1:2) {
       .erExpect(e, nc, oral, TRUE)
     }
+  }
+})
+
+test_that("the eta carry follows a steady state beside a central compartment held at its initial amount", {
+  .erSkip()
+  e <- rbind(
+    .erRec(5, 2, cmt = "-central"),
+    .erRec(10, 1, 100, ss = 1, ii = 6, cmt = "depot"),
+    .erRec(c(7, 10, 11, 17, 22)),
+    .erRec(20, 2),
+    .erRec(30)
+  )
+  for (beside in list(NULL, "d/dt(eff)=cp-eff")) {
+    .erExpect(e, 1L, 1L, pre = "central(0)=7", extra = beside)
   }
 })

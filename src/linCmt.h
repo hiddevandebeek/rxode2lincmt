@@ -1530,7 +1530,9 @@ namespace stan {
             }
             etaStages<jet2t>(dp, ss.seq, ss.cmt, d, ret);
             const int off = (ss.cycle.empty() ? ss.seq : ss.cycle)[0].off;
-            for (int i = oral0_; off == lck::OFF_SS && i < ret.size(); i++) ret(i) = jet2t(0.0);
+            for (int i = oral0_; off == lck::OFF_SS && i < ret.size(); i++) {
+              ret(i) = jet2t(i == oral0_ ? linCmtHeldAt(i) : 0.0);
+            }
             if (oral0_ && (off & 1)) ret(0) = jet2t(linCmtHeldAt(0));
           });
         });

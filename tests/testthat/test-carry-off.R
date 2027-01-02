@@ -98,3 +98,47 @@ test_that("a steady state leaves a turned-off central compartment with its initi
     expect_equal(run(lin), run(ode), tolerance = 1e-6, info = n)
   }
 })
+
+# linCmt() against the ODE model at tight tolerances, for the events e
+.coAsOde <- function(lin, ode, e, ...) {
+  run <- function(m) {
+    .rx("rxSolve")(
+      m,
+      e[order(e$time), ],
+      returnType = "data.frame",
+      atol = 1e-12,
+      rtol = 1e-12,
+      ssAtol = 1e-12,
+      ssRtol = 1e-12,
+      cores = 1L,
+      ...
+    )$cp
+  }
+  expect_equal(run(lin), run(ode), tolerance = 1e-6)
+}
+
+.coRec <- function(time, evid = 0, amt = 0, ss = 0, ii = 0, cmt = "central") {
+  data.frame(time = time, evid = evid, amt = amt, ss = ss, ii = ii, cmt = cmt)
+}
+
+test_that("a steady state with central off leaves nothing in the peripheral compartment", {
+  skip_on_cran()
+  skip_if_not_installed("rxode2")
+  skip_if_not("compOff" %in% .linCmtCapabilities(), "needs an rxode2 that tells which compartments are off")
+  pre <- "k = 0.1\nv = 3\nka = 0.5\nk12 = 0.2\nk21 = 0.3"
+  lin <- .rx("rxode2")(paste0(pre, "\ncp = linCmt()"))
+  ode <- .rx("rxode2")(paste0(
+    pre,
+    "\nd/dt(depot) = -ka*depot\nd/dt(central) = ka*depot - (k + k12)*central + k21*peripheral1",
+    "\nd/dt(peripheral1) = k12*central - k21*peripheral1\ncp = central/v"
+  ))
+  for (ss in 1:2) {
+    e <- rbind(
+      .coRec(5, 2, cmt = "-central"),
+      .coRec(10, 1, 100, ss, 6, "depot"),
+      .coRec(c(7, 10.5, 17, 22, 30)),
+      .coRec(20, 2)
+    )
+    .coAsOde(lin, ode, e, inits = c(central = 7, peripheral1 = 5))
+  }
+})

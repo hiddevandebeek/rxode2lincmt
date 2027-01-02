@@ -36,6 +36,15 @@
   three-compartment oral model is about 40 % cheaper, an eta-carry step
   (time-varying parameters) about 50 %.  Results agree to round-off.
 
+## Turned-off compartments
+
+- A steady state beside a turned-off compartment: the peripheral compartments
+  end empty with central off, a depot turned off keeps its initial amount, and
+  the eta carry and `which1 = -16` keep a held central amount (they read `NA`).
+
+- The eta carry and the `-5` carry are right when several records turn
+  compartments on or off at one time.
+
 ## New features
 
 - `linCmtB()` `which1 = -9`, and with it the other reads by compartment, is

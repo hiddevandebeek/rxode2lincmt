@@ -184,16 +184,33 @@ test_that("the -5 carry empties a turned-off compartment with other records at t
     ),
     collapse = "\n"
   ))
-  ode <- .rx("rxode2")(paste0(pre, "\nd/dt(depot) = -ka*depot\nd/dt(central) = ka*depot - cl/v*central\ncp = central/v"))
+  ode <- .rx("rxode2")(paste0(
+    pre,
+    "\nd/dt(depot) = -ka*depot\nd/dt(central) = ka*depot - cl/v*central\ncp = central/v"
+  ))
   rec <- function(time, evid = 0, amt = 0, cmt = "central") {
     data.frame(time = time, evid = evid, amt = amt, cmt = cmt)
   }
-  e <- rbind(rec(0, 1, 100, "depot"), rec(2, 2, cmt = "-central"), rec(2, 2, cmt = "depot"), rec(4, 2), rec(c(1, 3, 6, 9)))
+  e <- rbind(
+    rec(0, 1, 100, "depot"),
+    rec(2, 2, cmt = "-central"),
+    rec(2, 2, cmt = "depot"),
+    rec(4, 2),
+    rec(c(1, 3, 6, 9))
+  )
   e <- e[order(e$time), ]
   e$WT <- seq(0.7, 1.4, length.out = nrow(e))
   run <- function(m, eta) {
-    .rx("rxSolve")(m, c(e = eta), e, returnType = "data.frame", covsInterpolation = "nocb", atol = 1e-12,
-                   rtol = 1e-12, cores = 1L)
+    .rx("rxSolve")(
+      m,
+      c(e = eta),
+      e,
+      returnType = "data.frame",
+      covsInterpolation = "nocb",
+      atol = 1e-12,
+      rtol = 1e-12,
+      cores = 1L
+    )
   }
   h <- 1e-4
   expect_equal(run(lin, 0.2)$d, (run(ode, 0.2 + h)$cp - run(ode, 0.2 - h)$cp) / (2 * h), tolerance = 1e-5)

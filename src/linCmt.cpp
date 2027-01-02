@@ -5513,10 +5513,11 @@ static inline bool linCmtBetaRestart(linCmtBind &wsp, rx_solving_options_ind *in
 static inline int linCmtBetaIvRec(const linCmtBind &wsp, rx_solving_options_ind *ind, int idx, int from) {
   if (from < 0) return idx;
   const int *ix = IND(ind, ix);
-  int k = idx;
-  while (k - 1 > from && k - 1 < (int)wsp.iv.size() && wsp.iv[k - 1].have &&
-         linCmtTime(ind, ix[k - 1]) == linCmtTime(ind, ix[idx])) k--;
-  return k;
+  int first = idx;  // the earliest record of this time that advanced; those tied behind it did not
+  for (int k = idx - 1; k > from && linCmtTime(ind, ix[k]) == linCmtTime(ind, ix[idx]); --k) {
+    if (k < (int)wsp.iv.size() && wsp.iv[k].have) first = k;
+  }
+  return first;
 }
 
 // The interval the solve advanced to record idx, or NULL when there is no

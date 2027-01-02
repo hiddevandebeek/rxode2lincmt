@@ -232,3 +232,16 @@ test_that("the eta carry follows a steady state beside a central compartment hel
     .erExpect(e, 1L, 1L, pre = "central(0)=7", extra = beside)
   }
 })
+
+test_that("the eta carry with several records turning compartments on at an observation's time", {
+  .erSkip()
+  e <- rbind(
+    .erRec(0, 1, 100, cmt = "depot"),
+    .erRec(1),
+    .erRec(2, 2, cmt = "-central"),
+    .erRec(4, 2, cmt = "central"),
+    .erRec(4, 2, cmt = "depot"),
+    .erRec(c(4, 6))
+  )
+  .erExpect(e, 1L, 1L)
+})

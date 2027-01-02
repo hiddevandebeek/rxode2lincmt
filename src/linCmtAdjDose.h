@@ -385,6 +385,14 @@ namespace lck {
     }
     double now() const { return clock; }
     const double *rateNow() const { return q.rate(cur); }
+    // the turned-off compartment a steady state dosed into cmt leaves as it is (-1: none)
+    int steadyKeeps(bool depot, int cmt) const {
+      if (depot) return 1;
+      return (oral && cmt != 0 && (held & 1)) ? 0 : -1;
+    }
+    static void dropAllBut(double* drop, int keep) {
+      for (int i = 0; i < 4; ++i) drop[i] = i == keep ? 0.0 : 1.0;
+    }
     // The steady state p of a record: what is there goes unless p adds to it, the infusions end with their stops, and
     // the periodic state comes in (DoseSs, at the next step).  A constant infusion's arrives at the lagged time of its
     // record and so moves with the lag; the doses of any other are due at their own times (nextDue(), isDue())
@@ -396,12 +404,11 @@ namespace lck {
       DoseEv e;
       e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
       k.depot = oral && cmt == 0 && (held & 2);
-      k.keep = k.depot ? 1 : (oral && cmt != 0 && (held & 1)) ? 0 : -1;
+      k.keep = steadyKeeps(k.depot, cmt);
       k.reps = p.reps;
       k.replaces = p.reps > 0 && !p.adds;
       e.drops = !p.adds && p.reps == 0;
-      if (e.drops) std::fill(e.drop, e.drop + 4, 1.0);
-      if (k.keep >= 0) e.drop[k.keep] = 0.0;
+      if (e.drops) dropAllBut(e.drop, k.keep);
       off(-1);
       due.erase(std::remove_if(due.begin(), due.end(),
                                [&](const Due& d) { return !p.adds || d.r.type == DoseRec::STOP; }), due.end());

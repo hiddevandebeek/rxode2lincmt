@@ -396,7 +396,7 @@ namespace lck {
       DoseEv e;
       e.cmt = cmt; e.rec = p.r.at; e.b0 = cur; e.off0 = held;
       k.depot = oral && cmt == 0 && (held & 2);
-      k.keep = (oral && cmt != 0 && (held & 1)) ? 0 : -1;
+      k.keep = k.depot ? 1 : (oral && cmt != 0 && (held & 1)) ? 0 : -1;
       k.reps = p.reps;
       k.replaces = p.reps > 0 && !p.adds;
       e.drops = !p.adds && p.reps == 0;

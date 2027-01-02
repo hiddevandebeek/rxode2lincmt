@@ -770,3 +770,24 @@ test_that("second derivatives beside an ODE at an added steady-state infusion st
   }
   expect_equal(z$h, (run(1e-4)$g - run(-1e-4)$g) / 2e-4, tolerance = 1e-5)
 })
+
+test_that("the dose reads follow a steady state beside a central compartment held at its initial amount", {
+  .drSkip()
+  pre <- "k=0.1\nv=3\nka=0.5\ncl=k*v\ncentral(0)=7\nf(depot)=exp(tF)"
+  lm <- .rx("rxode2")(paste0(
+    pre,
+    "\ncp=linCmtB(rx__PTR__, t, 0, 1, 1, -1, -1, 1, cl, v, 0,0,0,0, ka)",
+    "\ns=linCmtB(rx__PTR__, t, 0, 1, 1, -16, 7, 1, cl, v, 0,0,0,0, ka)"
+  ))
+  om <- .rx("rxode2")(paste0(pre, "\nd/dt(depot)=-ka*depot\nd/dt(central)=ka*depot-k*central\ncp=central/v"))
+  e <- .drEv(
+    .drRec(5, 2, cmt = "-central"),
+    .drRec(10, 1, 100, ss = 1, ii = 6, cmt = "depot"),
+    .drObs(3, 7, 11, 17, 22, 30),
+    .drRec(20, 2)
+  )
+  z <- .drRun(lm, c(tF = 0), e)
+  h <- 1e-5
+  expect_equal(z$cp, .drRun(om, c(tF = 0), e)$cp, tolerance = 1e-6)
+  expect_equal(z$s, (.drRun(om, c(tF = h), e)$cp - .drRun(om, c(tF = -h), e)$cp) / (2 * h), tolerance = 1e-5)
+})
